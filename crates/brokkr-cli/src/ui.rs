@@ -32,6 +32,8 @@ use crate::local_transcript::{self, Discovery};
 use crate::run_pages;
 use limits::{Deadline, Exceeded, Limits, Slots, Unread};
 
+mod words;
+
 const PAGE: &str = include_str!("ui.html");
 
 /// Where the page's `ENDING_TONE` table is written as it is served.
@@ -43,6 +45,7 @@ const FORMAT_MARKS_SLOT: &str = "(?!format-marks)(?!)";
 /// terminal renderer's character ranges for visible format marks.
 pub(crate) fn page() -> String {
     PAGE.replacen(ENDING_TONE_SLOT, &crate::render::ending::ending_tones(), 1)
+        .replacen("/* view-palette */{}", &words::palette(), 1)
         .replacen(
             FORMAT_MARKS_SLOT,
             &crate::render::display_format_pattern(),
@@ -222,9 +225,13 @@ fn participant_transcript(db: &Path, store: &Store, rest: &str) -> Response {
     };
     // The browser reads one journal, so its subject is hearth zero's.
     let subject = brokkr_view::Subject::of(0, None, run_id.clone(), &participant);
-    let read = local_transcript::read_local(&subject, crate::local_projects_home().as_deref());
     let pinned = local_transcript::pinned_store(store, &run_id);
-    let read = local_transcript::mask_run_secrets(read, pinned.as_ref().map(Option::as_deref), db);
+    let read = local_transcript::read_local_masked(
+        &subject,
+        crate::local_projects_home().as_deref(),
+        pinned.as_ref().map(Option::as_deref),
+        db,
+    );
     Response {
         status: if read.is_readable() {
             "200 OK"

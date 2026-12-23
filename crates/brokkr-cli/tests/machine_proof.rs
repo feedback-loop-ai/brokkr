@@ -2335,7 +2335,7 @@ fn compare_aligns_two_runs_and_finds_the_review_divergence() {
     assert_eq!(code, Some(0), "stderr: {stderr}");
 
     // Per-run sections: identity, fold summary, trail, numbers present.
-    // Fake-driver checkpoints carry no cost, so assert presence/type only.
+    // Fake-driver checkpoints carry no cost, and an unpriced run is never 0.
     for id in [&run_a, &run_b] {
         let run = &report["runs"][id.as_str()];
         assert_eq!(run["feature"], "proof feature");
@@ -2344,7 +2344,7 @@ fn compare_aligns_two_runs_and_finds_the_review_divergence() {
         assert_eq!(run["status"], "completed");
         assert_eq!(run["phase"], "done");
         assert_eq!(run["park_reason"], Value::Null);
-        assert!(run["total_cost_usd"].is_number(), "run {id}: {run}");
+        assert_eq!(run["total_cost_usd"], "not reported", "run {id}: {run}");
         assert!(run["events"].as_u64().unwrap() > 0);
         assert!(run["first_recorded_at"].is_string(), "run {id}: {run}");
         assert!(run["last_recorded_at"].is_string(), "run {id}: {run}");
@@ -2380,7 +2380,7 @@ fn compare_aligns_two_runs_and_finds_the_review_divergence() {
     assert_eq!(cmp["first_divergence"]["index"], 3, "comparison: {cmp}");
     assert_eq!(cmp["first_divergence"]["a"], "REVIEW-CLEAN-NO-FIXES");
     assert_eq!(cmp["first_divergence"]["b"], "REVIEW-RESIDUAL-OK");
-    assert!(cmp["cost_delta_usd"].is_number(), "comparison: {cmp}");
+    assert_eq!(cmp["cost_delta_usd"], "not reported", "comparison: {cmp}");
     assert!(cmp["attempts_delta"].is_number(), "comparison: {cmp}");
 
     // Either run missing is a clear exit-1 error naming the run.

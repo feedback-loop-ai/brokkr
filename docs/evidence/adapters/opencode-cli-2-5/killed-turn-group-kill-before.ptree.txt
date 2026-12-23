@@ -1,0 +1,17 @@
+2026-12-12T17:10:14Z
+3382710 3382690 3382690 3381629 Sl         00:02 opencode run --standalone --format json --title killed-turn-group-kill -m deepseek/deepseek-flash run it
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/killed-turn-group-kill
+    env-names: DEEPSEEK_API_KEY HOME OPENCODE_CONFIG_CONTENT PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+3382859 3382710 3382859 3382859 Ssl        00:02 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/killed-turn-group-kill
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen tcp 127.0.0.1:43679
+3386481 3382859 3386481 3386481 Ssl        00:01 /var/tmp/probe-opencode2/homes/kill/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty daemon --runtime-dir /var/tmp/probe-opencode2/homes/kill/.local/state/opencode/pty --name df6b2073-4cba-4c63-aa75-b0d5524db67f
+    exe=/var/tmp/probe-opencode2/homes/kill/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty
+    cwd=/var/tmp/probe-opencode2/work/killed-turn-group-kill
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen u_str /tmp/opencode-pty-1000/c7b1aa7aacf886376ed8b0675c2f79fc.sock
+    child: 3386667 3386481 3386667 3386481 S          00:02 /usr/bin/bash -c sleep 45 && echo slept > slept.txt
+      grandchild: 3386673 3386667 3386667 3386481 S          00:02 sleep 45

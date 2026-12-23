@@ -42,6 +42,44 @@ fn claudes_thinking_is_a_subset_of_its_output_or_it_is_left_out() {
     assert_eq!(folded(&[(50, 50)]), (Some(json!(50)), Some(json!(50))));
     assert_eq!(folded(&[(43, 900)]), (Some(json!(43)), None));
     assert_eq!(folded(&[(43, 0)]), (Some(json!(43)), None));
+    // A result reporting zero output leaves no output total in the record
+    // (claude_usage drops an explicit zero), so with no live assistant
+    // estimate the v9 fence compares present pairs only and keeps the
+    // positive thinking count.
+    assert_eq!(folded(&[(0, 40)]), (None, Some(json!(40))));
+}
+
+#[test]
+fn a_result_that_reports_zero_output_keeps_the_live_output_bound_on_thinking() {
+    for (live_output, expected) in [(10u64, None), (50u64, Some(json!(40)))] {
+        let stream = [
+            json!({"type": "assistant", "message": {"id": "msg_a",
+                "model": "claude-sonnet-5-5",
+                "usage": {"input_tokens": 2, "output_tokens": live_output},
+                "content": [{"type": "text"}]}}),
+            json!({"type": "result", "num_turns": 1, "usage": {"input_tokens": 4,
+                "output_tokens": 0,
+                "output_tokens_details": {"thinking_tokens": 40}}}),
+        ];
+        let mut fold = ClaudeFold::default();
+        let mut meta = Map::new();
+        let mut transcript = Transcript::resolve(TranscriptKind::ClaudeSession).unwrap();
+        for event in &stream {
+            fold_stream_event(
+                &Row::new(event, &[]),
+                Claude,
+                &mut fold,
+                &mut meta,
+                &mut transcript,
+                &mut |_| {},
+            );
+        }
+        // The explicit zero result output is dropped, so the live assistant
+        // estimate remains the output total the record carries and bounds
+        // the settled thinking count.
+        assert_eq!(meta["output_tokens"], live_output);
+        assert_eq!(meta.get("reasoning_output_tokens").cloned(), expected);
+    }
 }
 
 #[test]

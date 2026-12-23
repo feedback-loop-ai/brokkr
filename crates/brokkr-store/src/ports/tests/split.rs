@@ -825,7 +825,7 @@ fn split_journal_end_to_end_ndjson_parity_and_projection_lag_healing() {
     let proj = SqliteProjectionStore::open(dir.path().join("index.db")).unwrap();
     let coord = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
     let lagging = FailingProjectionStore::toggleable(&proj);
-    let journal = Journal::new(&fs_log, &lagging, &coord);
+    let journal = Journal::new(&fs_log, &lagging, &coord).unwrap();
     let manifest = sample_manifest("split-e2e");
 
     journal.create_run("split-1", &manifest).unwrap();
@@ -936,7 +936,8 @@ fn assert_split_export_import_parity(
         FsEventLog::open(base.join("runs-dest")).unwrap(),
         SqliteProjectionStore::open(base.join("index-dest.db")).unwrap(),
         SqliteCoordinationStore::open(base.join("queue-dest.db")).unwrap(),
-    );
+    )
+    .unwrap();
     assert_eq!(
         dest_journal
             .import_ndjson("split-1", manifest, &exported)

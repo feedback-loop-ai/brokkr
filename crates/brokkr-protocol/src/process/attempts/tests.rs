@@ -1398,7 +1398,7 @@ fn a_deadline_found_past_at_the_fork_spawns_nothing() {
         None
     };
     let by = By {
-        kill: Instant::now() + Duration::from_secs(30),
+        kill: crate::process::MonoInstant::now().saturating_add(Duration::from_secs(30)),
         left: &left,
     };
     let command = [dir.path().join("unspawnable").display().to_string()];
@@ -1419,14 +1419,15 @@ fn a_deadline_found_past_at_the_fork_spawns_nothing() {
 }
 
 /// When the watchdog signalled its driver's group: the first signal only.
-static WATCHDOG_SIGNALLED: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+static WATCHDOG_SIGNALLED: std::sync::Mutex<Option<crate::process::MonoInstant>> =
+    std::sync::Mutex::new(None);
 
 /// The real group kill, recording when it was first sent.
 fn signalled_group(group: Pid) -> rustix::io::Result<()> {
     let mut first = WATCHDOG_SIGNALLED
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    first.get_or_insert_with(Instant::now);
+    first.get_or_insert_with(crate::process::MonoInstant::now);
     drop(first);
     (Host::REAL.kill_group)(group)
 }
@@ -1441,9 +1442,9 @@ fn signalled_group(group: Pid) -> rustix::io::Result<()> {
 #[test]
 fn the_watchdog_kills_at_its_deadline_while_the_registry_is_held() {
     use crate::process::deadline::Arm;
-    use crate::process::{By, DriverProcess, Limits, SpawnEnv, Stdout};
+    use crate::process::{By, DriverProcess, Limits, MonoInstant, SpawnEnv, Stdout};
     let left = || Some(Duration::from_secs(2));
-    let kill = Instant::now() + Duration::from_millis(1_500);
+    let kill = MonoInstant::now().saturating_add(Duration::from_millis(1_500));
     let by = By { kill, left: &left };
     let host = Host {
         kill_group: signalled_group,
@@ -1461,15 +1462,19 @@ fn the_watchdog_kills_at_its_deadline_while_the_registry_is_held() {
     );
     let process = spawned.unwrap();
     let held = live();
-    let locked = Instant::now();
+    let locked = MonoInstant::now();
     assert!(
         locked < kill,
         "the registry was taken only after the deadline"
     );
     let closed = process.stdout.recv_timeout(Duration::from_secs(30));
-    let released = Instant::now();
+    let released = MonoInstant::now();
     drop(held);
-    assert!(matches!(closed, Ok(Stdout::Eof)), "{:?}", released - locked);
+    assert!(
+        matches!(closed, Ok(Stdout::Eof)),
+        "{:?}",
+        released.saturating_duration_since(locked)
+    );
     let signalled = WATCHDOG_SIGNALLED
         .lock()
         .unwrap()
@@ -1480,9 +1485,9 @@ fn the_watchdog_kills_at_its_deadline_while_the_registry_is_held() {
         "signalled only once the registry was free"
     );
     assert!(
-        signalled - kill < Duration::from_millis(500),
+        signalled.saturating_duration_since(kill) < Duration::from_millis(500),
         "signalled {:?} after the deadline",
-        signalled - kill
+        signalled.saturating_duration_since(kill)
     );
     let input = serde_json::json!({});
     let report = process.run_attempt("test", "effect", "attempt", "seat", input, |_| {});

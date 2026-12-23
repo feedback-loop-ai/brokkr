@@ -8,8 +8,8 @@ use brokkr_store::Store;
 
 use super::Report;
 use crate::folder::{DoctorDefaults, FolderError};
-use crate::store_target::read::{report_doctor, PortTarget};
-use crate::store_target::{StoreTarget, StoreTargetError};
+use crate::store_target::read::{report_doctor, DoctorTarget};
+use crate::store_target::{http, StoreTarget, StoreTargetError};
 
 mod trees;
 
@@ -22,6 +22,7 @@ pub(super) enum ResolvedStore<'a> {
     SqliteReadOnly(PathBuf),
     Fs(PathBuf),
     Postgres(brokkr_store_pg::PgConfig),
+    Http(brokkr_store_http::Endpoint),
     Invalid(StoreTargetError),
 }
 
@@ -32,6 +33,7 @@ impl<'a> ResolvedStore<'a> {
             Self::SqliteReadOnly(db) => StoreProbe::SqliteReadOnly(db),
             Self::Fs(dir) => StoreProbe::Fs(dir),
             Self::Postgres(cfg) => StoreProbe::Postgres(cfg),
+            Self::Http(endpoint) => StoreProbe::Http(endpoint),
             Self::Invalid(err) => StoreProbe::Invalid(err),
         }
     }
@@ -43,6 +45,7 @@ pub(super) enum StoreProbe<'a> {
     SqliteReadOnly(&'a Path),
     Fs(&'a Path),
     Postgres(&'a brokkr_store_pg::PgConfig),
+    Http(&'a brokkr_store_http::Endpoint),
     Invalid(&'a StoreTargetError),
 }
 
@@ -63,6 +66,7 @@ pub(super) fn resolve_store<'a>(
             Ok(StoreTarget::Sqlite(path)) => ResolvedStore::SqliteReadOnly(path),
             Ok(StoreTarget::Fs(dir)) => ResolvedStore::Fs(dir),
             Ok(StoreTarget::Postgres(cfg)) => ResolvedStore::Postgres(cfg),
+            Ok(StoreTarget::Http(endpoint)) => ResolvedStore::Http(endpoint),
             Err(err) => ResolvedStore::Invalid(err),
         };
     }
@@ -89,12 +93,33 @@ pub(super) struct Paths<'a> {
 /// Dispatch doctor's store health check across SQLite, `sqlite:`, `fs:<dir>`,
 /// and `postgres://` targets without creating files or mutating schema on
 /// `--store` / `BROKKR_STORE_URL` probes.
-pub(super) fn report_store(report: &mut Report, store: StoreProbe<'_>) {
+pub(super) fn report_store(
+    report: &mut Report,
+    store: StoreProbe<'_>,
+    secrets: &Result<
+        brokkr_runtime::places::SecretsStore,
+        brokkr_runtime::places::SecretsStoreError,
+    >,
+) {
     match store {
         StoreProbe::Sqlite(db) => report_database(report, db),
         StoreProbe::SqliteReadOnly(db) => report_sqlite_read_only(report, db),
-        StoreProbe::Fs(dir) => report_doctor(report, PortTarget::Fs(dir)),
-        StoreProbe::Postgres(cfg) => report_doctor(report, PortTarget::Postgres(cfg)),
+        StoreProbe::Fs(dir) => report_doctor(report, DoctorTarget::Fs(dir)),
+        StoreProbe::Postgres(cfg) => report_doctor(report, DoctorTarget::Postgres(cfg)),
+        StoreProbe::Http(endpoint) => {
+            report.ok(
+                "database",
+                format!("{} (HTTP store target)", http::label(endpoint)),
+            );
+            let name = brokkr_hands::secret::STORE_TOKEN_NAME;
+            match secrets {
+                Ok(place) => match http::token(place) {
+                    Ok(_) => report.ok(name, format!("resolves from '{}'", place.path.display())),
+                    Err(err) => report.missing(name, err.to_string()),
+                },
+                Err(err) => report.missing(name, err.to_string()),
+            }
+        }
         StoreProbe::Invalid(err) => report.missing("database", err.to_string()),
     }
 }

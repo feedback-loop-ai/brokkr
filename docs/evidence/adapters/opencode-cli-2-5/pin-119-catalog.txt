@@ -1,0 +1,4 @@
+alibaba-token-plan/glm-5.4
+alibaba-token-plan/qwen4-max
+deepseek/deepseek-flash
+deepseek/deepseek-v4-pro

@@ -69,7 +69,7 @@ test('a fleet message keeps the workspace and ask a snapshot carried', () => {
 })
 
 test('a run whose accepted stop has no ending needs you, and is not counted as running (#909)', () => {
-  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.'
+  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.'
   const stopping = row({ run_id: 'stopping-without-ending-0000aaaa', title: 'Stopping without an ending', verdict: { standing: 'stopping', rule: null, reason: null, text: '', detail } })
   const running = row({ run_id: 'still-running-0000bbbb', title: 'Still running', phase: 'verify', verdict: { standing: 'running', rule: null, reason: null, text: '', detail: null } })
   const doc = fleetDoc([['brokkr', [stopping, running]]])
@@ -94,7 +94,7 @@ test('a run whose accepted stop has no ending needs you, and is not counted as r
 })
 
 test('an opened stopping run shows the shared detail, not a live page (#909)', () => {
-  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.'
+  const detail = 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.'
   const stopping = row({ verdict: { standing: 'stopping', rule: null, reason: null, text: '', detail } })
   const doc = fleetDoc([['brokkr', [stopping]]])
   const client = mountClient('main')
@@ -448,8 +448,8 @@ test('the run header paints the entry sentence and an unreadable entry as text',
 })
 
 test('a refused read paints the run’s title, Brokkr’s words and the host’s hint, never reading forever, and a later read paints the run', () => {
-  const words = 'brokkr inspect printed more than the console reads'
-  const hint = `brokkr inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
+  const words = 'brokkr runs inspect printed more than the console reads'
+  const hint = `brokkr runs inspect --run=${RUN} --db=/hearths/brokkr/forge.db`
   const client = openedRun()
   assert.equal(findAll(client.tree(), (node) => textOf(node) === 'Reading the run…').length, 1)
 
@@ -478,4 +478,29 @@ test('a run the fleet no longer lists says so, not that it is being read', () =>
   const main = findAll(client.tree(), (node) => node.type === 'main' && node.props.className === 'bk-main').map(textOf)
   assert.deepEqual(main, ['Brokkr no longer lists this run.'])
   assert.equal(textOf(client.tree()).includes('Reading the run…'), false)
+})
+
+test('a provider-waiting run lists under Running and paints its waiting label without crashing', () => {
+  const waitingRow = row({
+    run_id: 'cooling-for-provider-0000cccc',
+    title: 'Cooling for provider',
+    status: 'running',
+    phase: 'implement',
+    verdict: { standing: 'waiting', rule: null, reason: null, text: 'waiting on provider', detail: null },
+  })
+  const main = mountClient('main')
+  main.push({ type: 'snapshot', fleet: fleetOf(fleetDoc([['brokkr', [waitingRow]]])), overview: null, run: null })
+  assert.equal(textOf(findAll(main.tree(), (node) => node.props.className === 'bk-status')[0]), '1 running · 0 waiting on you')
+  buttons(main.tree()).find((button) => textOf(button).startsWith('brokkr')).props.onClick()
+  const runs = findAll(main.tree(), (node) => node.props['aria-label'] === 'Runs')[0]
+  assert.deepEqual(findAll(runs, (node) => node.props.className === 'bk-grp').map(textOf), ['Running · 1'])
+  const rowBtn = buttons(runs)[0]
+  assert.equal(textOf(findAll(rowBtn, (node) => node.props.className === 's')[0]), 'waiting')
+  rowBtn.props.onClick()
+  const view = runViewDoc({
+    summary: { ...runViewDoc().summary, run_id: waitingRow.run_id, status: 'running', status_word: 'waiting', standing: 'waiting', park_reason: null },
+  })
+  main.push({ type: 'run', run: { realm: 'brokkr', run_id: waitingRow.run_id, view: runViewOf(view) } })
+  const head = findAll(main.tree(), (node) => node.props.className === 'bk-row bk-graph-head')[0]
+  assert.match(textOf(head), /waiting/)
 })

@@ -1,0 +1,80 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "same as cap-mcp-call-untrusted.requests/002.json.body.input[0].content",
+     "chars": 35572,
+     "sha256": "1e5980a015bce079dff9a8dd1cfee0ecf741f286ba583c3a7a995562b095ff88"
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Ping the sentinel."
+   },
+   {
+    "type": "function_call",
+    "id": "fc_bf71f393bbb5",
+    "call_id": "call_f30efc25ee7c",
+    "name": "mcp__engine.sentinel_ping",
+    "arguments": "{\"note\": \"hi\"}"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_f30efc25ee7c",
+    "output": "tool denied: this action needs approval, but no one is available to answer it in this headless run. To run it, allow it with a permission rule or profile, or use an interactive session."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as cap-l3-preset-native-basic.requests/002.json.body.tools (as json.dumps(indent=1))",
+   "chars": 60481,
+   "sha256": "cb2b079b7d040f3e9a63e29c00f363e829ad46db18ff85ea28911faef432e997"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269f5-b12c-7000-a1f3-37b2ba83bc39",
+  "stream": true
+ }
+}

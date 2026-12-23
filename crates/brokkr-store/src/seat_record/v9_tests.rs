@@ -294,7 +294,8 @@ fn v9_admits_integer_v8_records_and_dispatches_at_0_17() {
         ("0.16.9", SeatRecordVersion::V8),
         ("0.17.0-rc.1", SeatRecordVersion::V9),
         ("0.17.0", SeatRecordVersion::V9),
-        ("1.0.0", SeatRecordVersion::V9),
+        ("0.19.9", SeatRecordVersion::V9),
+        ("0.20.0", SeatRecordVersion::V10),
     ] {
         assert_eq!(SeatRecordVersion::of_engine(engine), want, "{engine}");
     }

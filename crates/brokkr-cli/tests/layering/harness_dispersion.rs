@@ -79,6 +79,9 @@ fn adapter_variant_name(kind: AdapterKind) -> &'static str {
         AdapterKind::Agy => "Agy",
         AdapterKind::Exec => "Exec",
         AdapterKind::Pi => "Pi",
+        AdapterKind::Grok => "Grok",
+        AdapterKind::Muse => "Muse",
+        AdapterKind::Vibe => "Vibe",
     }
 }
 
@@ -116,28 +119,6 @@ fn matches_harness_literal(inner: &str) -> bool {
     })
 }
 
-/// Shared sorted hit list for exhaustive two-match `AdapterKind` tables.
-const ALL_ADAPTER_KINDS_TWICE: &[&str] = &[
-    "AdapterKind::Agy",
-    "AdapterKind::Agy",
-    "AdapterKind::Claude",
-    "AdapterKind::Claude",
-    "AdapterKind::Codex",
-    "AdapterKind::Codex",
-    "AdapterKind::Dsh",
-    "AdapterKind::Dsh",
-    "AdapterKind::Exec",
-    "AdapterKind::Exec",
-    "AdapterKind::Lanetally",
-    "AdapterKind::Lanetally",
-    "AdapterKind::Opencode",
-    "AdapterKind::Opencode",
-    "AdapterKind::Pi",
-    "AdapterKind::Pi",
-    "AdapterKind::Qoder",
-    "AdapterKind::Qoder",
-];
-
 /// Exact bidirectional `(file, sorted_hits)` allowlist of production files
 /// outside [`EXEMPT_CRATES`] that currently reference a built-in harness
 /// literal or harness enum variant.
@@ -149,6 +130,8 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
             "literal \"agy-conversation\"",
             "literal \"opencode-session\"",
             "literal \"pi-session\"",
+            "literal \"qoder-session\"",
+            "literal \"vibe-session\"",
         ],
     ),
     (
@@ -185,26 +168,8 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     // brokkr-runtime: adapter-data, bundle-compile, MCP-policy, exec dispatch,
     // and capability-call replay boundary.
     (
-        "crates/brokkr-runtime/src/agents/kinds.rs",
-        ALL_ADAPTER_KINDS_TWICE,
-    ),
-    (
         "crates/brokkr-runtime/src/agents/load/route.rs",
         &["literal \"dsh\""],
-    ),
-    (
-        "crates/brokkr-runtime/src/agents/mcp.rs",
-        &[
-            "AdapterKind::Agy",
-            "AdapterKind::Claude",
-            "AdapterKind::Codex",
-            "AdapterKind::Dsh",
-            "AdapterKind::Exec",
-            "AdapterKind::Lanetally",
-            "AdapterKind::Opencode",
-            "AdapterKind::Pi",
-            "AdapterKind::Qoder",
-        ],
     ),
     ("crates/brokkr-runtime/src/argv.rs", &["literal \"exec\""]),
     (
@@ -230,10 +195,6 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     (
         "crates/brokkr-runtime/src/bundle/compose/folder.rs",
         &["literal \"exec\""],
-    ),
-    (
-        "crates/brokkr-runtime/src/bundle/mcp.rs",
-        ALL_ADAPTER_KINDS_TWICE,
     ),
     (
         "crates/brokkr-runtime/src/bundle/model_policy.rs",

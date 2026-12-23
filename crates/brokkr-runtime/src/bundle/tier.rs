@@ -26,6 +26,7 @@
 //! its say.
 
 use brokkr_core::realms::Realm;
+use brokkr_protocol::adapter_data::AdapterKind;
 use serde_json::Value;
 use thiserror::Error;
 
@@ -119,6 +120,8 @@ pub enum ProvisionalRefusal {
          (decision 0075 ruling 5)"
     )]
     Unpinned { seat: String, adapter: String },
+    #[error("seat '{seat}' dispatches '{harness}', which requires a named provisional office")]
+    InlineHarness { seat: String, harness: String },
     #[error(
         "seat '{seat}' pins '{value}' on {}, which is the id of no model the seat's own adapter \
          declares, and adapter '{adapter}' declares a provisional model; an alias or an \
@@ -166,6 +169,16 @@ pub(super) fn admitted(
 ) -> Result<SeatClass, CompileError> {
     let class = parse_class(what, raw)?;
     let command = command_parts(raw);
+    if let Some(harness) = dispatch_driver(&command).filter(|kind| {
+        AdapterKind::parse(kind).is_some_and(AdapterKind::requires_provisional_office)
+    }) {
+        return Err(CompileError::Provisional(
+            ProvisionalRefusal::InlineHarness {
+                seat: what.to_string(),
+                harness,
+            },
+        ));
+    }
     if let Some((adapters, offices)) = agents.for_tier(what, &command, candidates, class) {
         judge((what, &command), candidates, class, adapters, offices)?;
     }

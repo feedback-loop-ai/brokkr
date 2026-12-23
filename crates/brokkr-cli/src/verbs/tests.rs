@@ -109,6 +109,7 @@ fn conclude_resolves_latest_to_the_run_it_stops_and_refuses_an_empty_run() {
     let conclude = |run: &str| {
         Cmd::Conclude(ConcludeArgs {
             store: None,
+            secrets_file: None,
             run: run.into(),
             reason: "the engine moved on without it".into(),
             cause: Some("operator-stopped".into()),

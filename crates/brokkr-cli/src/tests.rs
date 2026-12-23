@@ -214,6 +214,7 @@ pub(crate) fn every_run(realms: Option<PathBuf>, db: Option<PathBuf>, json: bool
         read: ReadViewArgs {
             journal,
             store: None,
+            secrets_file: None,
             json,
         },
         ..RunsArgs::default()
@@ -444,6 +445,7 @@ pub(crate) fn read_at(db: &std::path::Path, json: bool) -> ReadViewArgs {
     ReadViewArgs {
         journal: at(db),
         store: None,
+        secrets_file: None,
         json,
     }
 }
@@ -2094,7 +2096,7 @@ fn a_unique_hearth_does_not_discard_another_hearths_ambiguous_prefix() {
 #[test]
 fn a_huge_turn_selector_cannot_wrap_into_a_retained_turn() {
     let turn = |text: &str| brokkr_view::transcript::Turn {
-        role: "assistant".to_string(),
+        role: brokkr_view::transcript::Role::Assistant,
         ts: String::new(),
         blocks: vec![brokkr_view::transcript::Block::text(text)],
     };
@@ -4460,7 +4462,7 @@ fn source_stamp_identity_covers_every_subject_field() {
 fn turn_selection_covers_both_bounds_and_the_truncated_explanation() {
     fn turn(text: &str) -> brokkr_view::transcript::Turn {
         brokkr_view::transcript::Turn {
-            role: "assistant".to_string(),
+            role: brokkr_view::transcript::Role::Assistant,
             ts: String::new(),
             blocks: vec![brokkr_view::transcript::Block::text(text)],
         }

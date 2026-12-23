@@ -18,7 +18,7 @@ use brokkr_runtime::{
     CitedStore, ConcludeRefusal, EngineError, FencedCommandOutcome, Named,
 };
 use brokkr_store::ports::{
-    ClaimOutcome, ClaimRequest, DynJournal, EventLog, FsEventLog, Journal, Judgement, NewEvent,
+    ClaimOutcome, ClaimRequest, DynJournal, EventLog, FsEventLog, Judgement, NewEvent,
     SqliteCoordinationStore, SqliteProjectionStore,
 };
 use brokkr_store::{EntryState, NewEntry, QueueRefusal, Store, StoreError};
@@ -119,11 +119,12 @@ fn open_with_coord(
     let coord = configure(RemoteLockCoord::local(
         SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap(),
     ));
-    Journal::new(
+    DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
         Box::new(coord),
     )
+    .unwrap()
 }
 
 fn run_pass(
@@ -151,7 +152,7 @@ fn open_lagging_at(
     fail_on_seq: &Arc<AtomicUsize>,
     tripped: &Arc<AtomicBool>,
 ) -> DynJournal {
-    Journal::new(
+    DynJournal::new(
         Box::new(FsEventLog::open(fs_root.join("runs")).unwrap()),
         Box::new(LaggingProjection {
             inner: SqliteProjectionStore::open(fs_root.join("index.db")).unwrap(),
@@ -160,6 +161,7 @@ fn open_lagging_at(
         }),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
     )
+    .unwrap()
 }
 
 fn run_contended_lock_pass(
@@ -325,14 +327,15 @@ fn item2_port_live_runs_fail_closed_and_single_census_per_pass() {
         .unwrap();
 
     let list_calls = Arc::new(AtomicUsize::new(0));
-    let counted: DynJournal = Journal::new(
+    let counted: DynJournal = DynJournal::new(
         Box::new(CountingLog {
             inner: FsEventLog::open(fs_root.join("runs")).unwrap(),
             list_calls: Arc::clone(&list_calls),
         }),
         Box::new(SqliteProjectionStore::open(fs_root.join("index.db")).unwrap()),
         Box::new(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap()),
-    );
+    )
+    .unwrap();
     let host = host_of(&host_file, &ws);
     let req = pass_req(Some(fs_root.clone()), Some(&host));
     let rep = run_pass(
@@ -1414,4 +1417,50 @@ fn assert_item12_missing_claim_gen_reclaimed(
     });
     let rep_n = run_pass_with_ok_host(dir, ws, fs_root, &hide_j, &disp3);
     assert_eq!(rep_n.reconciled_reclaimed, vec![e_none]);
+}
+
+#[test]
+fn judge_within_is_public_and_preserves_listing_order() {
+    use brokkr_runtime::admission::{judge, judge_within, judge_within_reporting};
+    use brokkr_store::Attribution;
+    use brokkr_store::{EntryId, QueueCommand};
+
+    let (dir, ws, bundle) = setup_adm_ws();
+    let db = dir.path().join("journal.db");
+    let mut store = Store::open(&db).unwrap();
+    let by = Attribution {
+        operator: "tester",
+        reason: "judge_within public api and order",
+    };
+    let payload = mk_adm_payload(&ws, &bundle, &db);
+    let entry = NewEntry {
+        payload: &payload,
+        priority: 0,
+        waits: &[],
+    };
+    let first = store.queue_add(entry, by).unwrap();
+    let second = store.queue_add(entry, by).unwrap();
+    store.queue_command(first, QueueCommand::Hold, by).unwrap();
+
+    let host_file = write_ok_host_file(dir.path());
+    let host = Host {
+        file: &host_file,
+        temp: &ws,
+        free: &free_ok_bytes,
+        machine: None,
+    };
+    let ids = |entries: Vec<brokkr_runtime::admission::Judged>| -> Vec<EntryId> {
+        entries.into_iter().map(|j| j.entry.id).collect()
+    };
+    assert_eq!(ids(judge(&mut store, by).unwrap()), [first, second]);
+    assert_eq!(
+        ids(judge_within_reporting(&mut store, &host, by, |_| {})
+            .unwrap()
+            .0),
+        [first, second]
+    );
+    assert_eq!(
+        ids(judge_within(&mut store, &host, by).unwrap().0),
+        [first, second]
+    );
 }

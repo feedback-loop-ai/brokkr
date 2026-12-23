@@ -25,6 +25,7 @@ pub(super) fn cooldowns(
     QueueCooldownsArgs {
         journal,
         backend,
+        secrets_file,
         json,
     }: QueueCooldownsArgs,
     out: &mut impl Write,
@@ -35,6 +36,7 @@ pub(super) fn cooldowns(
         journal.realms.as_deref(),
         backend.store.as_deref(),
         journal.db.clone(),
+        secrets_file.as_deref(),
     )?;
     let held = match named {
         Route::Port(coordination) => coordination.cooldowns(&write_millis(now)?)?,

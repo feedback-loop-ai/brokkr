@@ -1,0 +1,4 @@
+error: invalid value 'bogus' for '--output-format <OUTPUT_FORMAT>'
+  [possible values: plain, json, streaming-json, streaming-messages-json, stream-json]
+
+For more information, try '--help'.

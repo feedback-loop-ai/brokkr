@@ -56,10 +56,7 @@ fn started_edge_run() -> (MockPgServer, PgStore) {
 fn journal_end_to_end_over_split_pg_ports_and_unified_pg_store() {
     let srv = MockPgServer::start();
     let cfg = srv.config();
-    let log = PgEventLog::connect(&cfg).expect("pg event log");
-    let proj = PgProjectionStore::connect(&cfg).expect("pg projection");
-    let coord = PgCoordinationStore::connect(&cfg).expect("pg coordination");
-    let journal = Journal::new(log, proj, coord);
+    let journal = PgStore::connect(&cfg).expect("pg store").into_dyn_journal();
 
     let m = sample_manifest("slice-3-feature");
     journal.create_run("run-alpha", &m).expect("create run");
@@ -149,7 +146,7 @@ fn verify_unified_import_and_rebuild(m: &Value, ndjson: &str, expected_hash: &st
     // Import into a second server via unified PgStore + Journal<&PgStore, &PgStore, &PgStore>.
     let srv2 = MockPgServer::start();
     let unified = PgStore::connect(&srv2.config()).expect("unified pg store");
-    let unified_journal = Journal::new(&unified, &unified, &unified);
+    let unified_journal = Journal::new(&unified, &unified, &unified).unwrap();
     let imported = unified_journal
         .import_ndjson("run-alpha", m, ndjson)
         .expect("import ndjson");
@@ -680,11 +677,7 @@ fn verify_unstarted_metadata_and_rebuild(
 fn canonical_json_preserves_negative_zero_exponent_and_nul_alongside_jsonb() {
     let srv = MockPgServer::start();
     let cfg = srv.config();
-    let journal = Journal::new(
-        PgEventLog::connect(&cfg).unwrap(),
-        PgProjectionStore::connect(&cfg).unwrap(),
-        PgCoordinationStore::connect(&cfg).unwrap(),
-    );
+    let journal = PgStore::connect(&cfg).unwrap().into_dyn_journal();
     let manifest = json!({
         "engine": "0.15.2",
         "feature": "canon-json",
@@ -752,7 +745,7 @@ fn canonical_json_preserves_negative_zero_exponent_and_nul_alongside_jsonb() {
     assert!(ndjson.contains("\\u0000"));
     let srv2 = MockPgServer::start();
     let store2 = PgStore::connect(&srv2.config()).unwrap();
-    let j2 = Journal::new(&store2, &store2, &store2);
+    let j2 = Journal::new(&store2, &store2, &store2).unwrap();
     assert_eq!(
         j2.import_ndjson("canon-run", &manifest, &ndjson).unwrap(),
         2
@@ -1014,11 +1007,10 @@ fn projection_init_drops_legacy_index_only_in_current_schema() {
 #[test]
 fn projection_tiebreaks_equal_created_at_by_run_id_and_roundtrips_nul_fields() {
     let srv = MockPgServer::start();
-    let cfg = srv.config();
-    let log = PgEventLog::connect(&cfg).unwrap();
-    let proj = PgProjectionStore::connect(&cfg).unwrap();
-    let coord = PgCoordinationStore::connect(&cfg).unwrap();
-    let journal = Journal::new(log, proj, coord);
+    let cfg_ev = crate::PgConfig::parse(&format!("{}?search_path=s1", srv.url())).unwrap();
+    let cfg_co = crate::PgConfig::parse(&format!("{}?search_path=s2", srv.url())).unwrap();
+    let store = PgStore::connect_split(&cfg_ev, &cfg_ev, &cfg_co).unwrap();
+    let journal = Journal::new(&store, &store, &store).unwrap();
 
     // 1. Deterministic (created_at, run_id) tie-break: even when "run-z" is created
     // and projected before "run-a" with identical created_at, incremental apply and
@@ -1129,7 +1121,7 @@ fn projection_tiebreaks_equal_created_at_by_run_id_and_roundtrips_nul_fields() {
 }
 
 fn append_nul_effect_stream(
-    journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
+    journal: &Journal<&PgStore, &PgStore, &PgStore>,
     run_id: &str,
     mz: &Value,
 ) {
@@ -1253,10 +1245,10 @@ fn projection_list_runs_sorts_unescaped_timestamps_in_byte_order() {
 
 #[test]
 fn config_redaction_with_password_and_store_read_only_and_metadata() {
-    use crate::PgConfig;
     use brokkr_store::ports::RunMetadata;
 
-    let cfg = PgConfig::parse("postgres://alice:supersecret@db.internal:5433/brokkr").unwrap();
+    let cfg =
+        crate::PgConfig::parse("postgres://alice:supersecret@db.internal:5433/brokkr").unwrap();
     assert_eq!(
         cfg.redacted_url(),
         "postgres://alice:***@db.internal:5433/brokkr"
@@ -1270,7 +1262,7 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
         no_pw.redacted_url(),
         "postgres://alice@db.internal:5433/brokkr"
     );
-    let ipv6 = PgConfig::parse("postgres://alice@[::1]:5432/brokkr").unwrap();
+    let ipv6 = crate::PgConfig::parse("postgres://alice@[::1]:5432/brokkr").unwrap();
     assert_eq!(ipv6.redacted_url(), "postgres://alice@[::1]:5432/brokkr");
     let nul_err = no_pw.with_password(Some("bad\0pw".into())).unwrap_err();
     assert!(matches!(nul_err, PgError::InvalidUrl(_)));
@@ -1337,19 +1329,20 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
 
 #[test]
 fn config_hint_url_and_atomic_migration() {
-    use crate::{PgClient, PgConfig, PgError};
+    use crate::{PgClient, PgError};
     use std::time::Duration;
 
-    let with_pw = PgConfig::parse("postgres://alice:secret@db.internal:5433/brokkr").unwrap();
+    let with_pw =
+        crate::PgConfig::parse("postgres://alice:secret@db.internal:5433/brokkr").unwrap();
     assert_eq!(
         with_pw.hint_url(),
         "postgres://alice@db.internal:5433/brokkr"
     );
-    let ipv6 = PgConfig::parse("postgres://alice:secret@[::1]:5432/brokkr").unwrap();
+    let ipv6 = crate::PgConfig::parse("postgres://alice:secret@[::1]:5432/brokkr").unwrap();
     assert_eq!(ipv6.hint_url(), "postgres://alice@[::1]:5432/brokkr");
 
     // Encoded colon in username + special host/db + timeout & search_path options round-trip cleanly.
-    let encoded = PgConfig::parse(
+    let encoded = crate::PgConfig::parse(
         "postgres://role%3Aname:secret@db%20host:5433/my%2Fdb?connect_timeout=5&io_timeout=15&search_path=brokkr_e2e_1",
     )
     .unwrap();
@@ -1361,7 +1354,7 @@ fn config_hint_url_and_atomic_migration() {
         encoded.redacted_url(),
         "postgres://role%3Aname:***@db%20host:5433/my%2Fdb?search_path=brokkr_e2e_1"
     );
-    let reparsed = PgConfig::parse(&encoded.hint_url()).unwrap();
+    let reparsed = crate::PgConfig::parse(&encoded.hint_url()).unwrap();
     assert_eq!(reparsed.user, "role:name");
     assert_eq!(reparsed.password, None);
     assert_eq!(reparsed.host, "db host");
@@ -1372,26 +1365,26 @@ fn config_hint_url_and_atomic_migration() {
     assert_eq!(reparsed.search_path(), Some("brokkr_e2e_1"));
 
     // Single-option hints preserve separator '?' properly.
-    let only_io = PgConfig::parse("postgres://alice@host/db?io_timeout=12").unwrap();
+    let only_io = crate::PgConfig::parse("postgres://alice@host/db?io_timeout=12").unwrap();
     assert_eq!(
         only_io.hint_url(),
         "postgres://alice@host:5432/db?io_timeout=12"
     );
-    let only_sp = PgConfig::parse("postgres://alice@host/db?search_path=s1").unwrap();
+    let only_sp = crate::PgConfig::parse("postgres://alice@host/db?search_path=s1").unwrap();
     assert_eq!(
         only_sp.hint_url(),
         "postgres://alice@host:5432/db?search_path=s1"
     );
     assert!(matches!(
-        PgConfig::parse("postgres://alice@host/db?search_path=1bad"),
+        crate::PgConfig::parse("postgres://alice@host/db?search_path=1bad"),
         Err(PgError::InvalidUrl(_))
     ));
     assert!(matches!(
-        PgConfig::parse("postgres://alice@host/db?search_path=a,b"),
+        crate::PgConfig::parse("postgres://alice@host/db?search_path=a,b"),
         Err(PgError::InvalidUrl(_))
     ));
     assert!(matches!(
-        PgConfig::parse(&format!(
+        crate::PgConfig::parse(&format!(
             "postgres://alice@host/db?search_path={}",
             "a".repeat(64)
         )),
@@ -1400,7 +1393,7 @@ fn config_hint_url_and_atomic_migration() {
 
     let srv = MockPgServer::start();
     // Startup propagates search_path via PostgreSQL options parameter.
-    let scoped_cfg = PgConfig::parse(&format!(
+    let scoped_cfg = crate::PgConfig::parse(&format!(
         "postgres://brokkr:pw@127.0.0.1:{}/brokkr?search_path=s_live",
         srv.port
     ))
@@ -1883,7 +1876,7 @@ fn mock_pg_server_bounded_wait_repeatable_read_committed_snapshot_and_disconnect
 fn pg_journal_append_scales_o1_without_full_stream_reads_or_prefix_scans() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).expect("connect");
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = sample_manifest("pg-o1");
     journal.create_run("pg-scale-1", &manifest).unwrap();
 

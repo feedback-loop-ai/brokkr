@@ -79,15 +79,6 @@ pub struct Journal<E, P, C> {
 }
 
 impl<E, P, C> Journal<E, P, C> {
-    /// Compose a journal facade over concrete storage port implementations.
-    pub fn new(event_log: E, projections: P, coordination: C) -> Self {
-        Self {
-            event_log,
-            projections,
-            coordination,
-        }
-    }
-
     /// Borrow the underlying event-log port.
     pub fn event_log(&self) -> &E {
         &self.event_log
@@ -105,6 +96,21 @@ impl<E, P, C> Journal<E, P, C> {
 }
 
 impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
+    /// Compose a journal facade over concrete storage port implementations,
+    /// refusing mixed PostgreSQL store handles with
+    /// [`crate::TopologyRefusal::MixedStoreHandles`].
+    pub fn new(event_log: E, projections: P, coordination: C) -> Result<Self, StoreError> {
+        super::check_port_topology(
+            event_log.store_identity(),
+            projections.store_identity(),
+            coordination.store_identity(),
+        )?;
+        Ok(Self {
+            event_log,
+            projections,
+            coordination,
+        })
+    }
     /// Admit a new run id, validate its manifest shape, and persist it in the
     /// event log.
     pub fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
@@ -270,6 +276,14 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             .sync_pending_cooldowns(&mut |peer, abandoned| self.load_pending(peer, abandoned))
     }
 
+    /// Process only markers whose run subjects were checked by the caller.
+    pub fn sync_pending_cooldowns_for(&self, runs: &[String]) -> Result<u64, StoreError> {
+        self.coordination
+            .sync_pending_cooldowns_for(Some(runs), &mut |peer, abandoned| {
+                self.load_pending(peer, abandoned)
+            })
+    }
+
     fn load_pending(
         &self,
         run_id: &str,
@@ -292,8 +306,12 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
         let mut load_pending = |peer: &str, abandoned| self.load_pending(peer, abandoned);
+        let mut prepared = || {
+            self.event_log.prepare_route_fence(run_id, routes)?;
+            append()
+        };
         self.coordination
-            .append_clear_fenced(run_id, routes, now, &mut load_pending, append)
+            .append_clear_fenced(run_id, routes, now, &mut load_pending, &mut prepared)
     }
 
     /// Export `run_id`'s verified stream as canonical NDJSON after validating
@@ -454,7 +472,9 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         };
         let final_res = match after_suffix {
             Ok(()) => return Ok(()),
-            Err(StoreError::DivergentEventLog { .. }) => {
+            Err(StoreError::DivergentEventLog { .. })
+                if !self.event_log.in_shared_fence_tx(run_id) =>
+            {
                 self.load_verified(run_id).and_then(|full| {
                     self.projections
                         .apply_envelopes(run_id, Some(manifest), &full)
@@ -462,9 +482,19 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             }
             Err(other) => Err(other),
         };
-        final_res.map_err(|source| StoreError::ProjectionLag {
-            run_id: run_id.to_string(),
-            source: Box::new(source),
+        final_res.map_err(|source| {
+            if self.event_log.in_shared_fence_tx(run_id) {
+                self.event_log.poison_shared_fence(run_id);
+                StoreError::FencedAppendRolledBack {
+                    run_id: run_id.to_string(),
+                    source: Box::new(source),
+                }
+            } else {
+                StoreError::ProjectionLag {
+                    run_id: run_id.to_string(),
+                    source: Box::new(source),
+                }
+            }
         })
     }
 

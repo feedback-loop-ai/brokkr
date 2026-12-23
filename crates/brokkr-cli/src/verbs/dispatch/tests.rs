@@ -504,10 +504,11 @@ fn a_pass_is_refused_while_another_dispatcher_holds_the_journal() {
     let _held = take_dispatch(&mut store).unwrap().unwrap();
     let args = parsed(&["--once", "--db", db.to_str().unwrap()]);
     let refused = dispatch(dir.path(), args, &mut Vec::new()).unwrap_err();
+    let canonical_db = brokkr_runtime::dispatch::resolve_lock_root(&db).unwrap();
     assert!(
         matches!(
             refused.downcast_ref::<DispatcherError>(),
-            Some(DispatcherError::Dispatched(at, Some(_))) if *at == db
+            Some(DispatcherError::Dispatched(at, Some(_))) if *at == canonical_db
         ),
         "{refused:?}"
     );
@@ -695,4 +696,54 @@ fn a_driver_leads_a_session_of_its_own() {
     let said = std::fs::read_to_string(&written).unwrap();
     let (session, pid) = said.split_once(' ').unwrap();
     assert_eq!(session, pid, "the driver leads its own session");
+}
+
+#[test]
+fn bad_store_targets_fail_standing_and_drive_before_any_journal_work() {
+    use crate::store_target::StoreTargetError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let standing = dispatch(
+        dir.path(),
+        parsed(&["--store", "mysql://admin:secret@host/db"]),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        standing.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
+    let honest = standing.to_string();
+    assert!(
+        honest.contains("unsupported store target scheme") && !honest.contains("secret"),
+        "{honest}"
+    );
+
+    let drive = dispatch(
+        dir.path(),
+        parsed(&[
+            "drive",
+            "--entry",
+            "1",
+            "--claim",
+            "1",
+            "--store",
+            "mysql://admin:secret@host/db",
+        ]),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(matches!(
+        drive.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
+    let honest = drive.to_string();
+    assert!(
+        honest.contains("unsupported store target scheme") && !honest.contains("secret"),
+        "{honest}"
+    );
+    assert!(
+        std::fs::read_dir(dir.path()).unwrap().next().is_none(),
+        "a refused store target must fail before creating a journal or sidecar"
+    );
 }

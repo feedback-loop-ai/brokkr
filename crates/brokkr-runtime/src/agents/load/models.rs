@@ -1,7 +1,7 @@
 //! An adapter's `models` map, with the tier a model may declare
 //! (decision 0075 ruling 5). An abstract name maps to its
 //! concrete id, as it always has, or to `{"id", "tier"}` where the model
-//! is provisional. A model that declares no tier, bare id or object, is
+//! is provisional. An optional `measured` sentence cites its evidence. A model that declares no tier, bare id or object, is
 //! promoted, which is every model shipped before the tier existed, so
 //! every adapter on disk reads exactly as it did. Promotion is data only:
 //! removing the tier leaves the model mapped to the same id. The tier
@@ -38,8 +38,11 @@ pub(super) fn models(
             continue;
         };
         let at = format!("{what} 'models.{name}'");
-        only_keys(declared, &["id", "tier"], &at)?;
+        only_keys(declared, &["id", "tier", "measured"], &at)?;
         let id = string(declared, "id", &at)?;
+        if declared.contains_key("measured") {
+            string(declared, "measured", &at)?;
+        }
         // A written `tier` is read, and one that is not the word is
         // refused; only an entry that leaves the key out is promoted.
         if declared.contains_key("tier") {

@@ -204,7 +204,10 @@ fn an_unknown_queue_version_writes_nothing_and_says_so() {
     let mut store = store(dir.path());
     store
         .conn
-        .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
+        .execute(
+            "UPDATE meta SET value = '10' WHERE key = 'queue_schema'",
+            [],
+        )
         .unwrap();
     assert_eq!(
         store
@@ -218,7 +221,7 @@ fn an_unknown_queue_version_writes_nothing_and_says_so() {
         .unwrap();
     assert_eq!(count, 0);
     let refused = store.seat_trees(RUN).unwrap_err();
-    assert_eq!(refused.to_string(), "queue storage 9 unsupported (want 8)");
+    assert_eq!(refused.to_string(), "queue storage 10 unsupported (want 9)");
 }
 
 #[test]

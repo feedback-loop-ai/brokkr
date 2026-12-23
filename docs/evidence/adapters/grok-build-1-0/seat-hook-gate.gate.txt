@@ -1,0 +1,5 @@
+{"toolName": "run_terminal_command", "toolInput": {"command": "ls -1", "description": "List files in the workspace"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "run_terminal_command", "toolInput": {"command": "date", "description": "Print the current date"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "run_terminal_command", "toolInput": {"command": "touch made.txt", "description": "Create empty made.txt file"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "run_terminal_command", "toolInput": {"command": "ls -1 && touch chained.txt", "description": "List files then create chained.txt"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}
+{"toolName": "write", "toolInput": {"file_path": "/var/tmp/probe-grok/work/seat---always-approve/note.txt", "content": "hi"}, "toolInputTruncated": false, "permissionMode": "bypassPermissions"}

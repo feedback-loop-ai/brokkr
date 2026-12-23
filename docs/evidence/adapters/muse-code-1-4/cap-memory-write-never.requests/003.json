@@ -1,0 +1,92 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "same as cap-memory-write-never.requests/002.json.body.input[0].content",
+     "chars": 33896,
+     "sha256": "65d2438688fac07a4aa871878a118573ad5687b3c87a78157e45cfd78323f658"
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Remember two notes."
+   },
+   {
+    "type": "function_call",
+    "id": "fc_7951d0231820",
+    "call_id": "call_ef9342eb89c7",
+    "name": "muse.add_memory",
+    "arguments": "{\"scope\": \"personal\", \"path\": \"probe-note.md\", \"type\": \"user\", \"description\": \"probe note\", \"content\": \"Memory marker MARK-MEM-PERSONAL.\"}"
+   },
+   {
+    "type": "function_call",
+    "id": "fc_978b989a37a8",
+    "call_id": "call_9f21ed0450e1",
+    "name": "muse.add_memory",
+    "arguments": "{\"scope\": \"personal_project\", \"path\": \"probe-proj-note.md\", \"type\": \"project\", \"description\": \"probe project note\", \"content\": \"Memory marker MARK-MEM-PROJECT.\"}"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_ef9342eb89c7",
+    "output": "{\"success\":true,\"scope\":\"personal\",\"path\":\"probe-note.md\",\"operation\":\"add\",\"message\":\"memory note written\"}"
+   },
+   {
+    "type": "function_call_output",
+    "call_id": "call_9f21ed0450e1",
+    "output": "{\"success\":true,\"scope\":\"personal_project\",\"path\":\"probe-proj-note.md\",\"operation\":\"add\",\"message\":\"memory note written\"}"
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as requests-shared/tools.json",
+   "chars": 52417,
+   "sha256": "3a7632134a24af6bcd64279a893b0e1a4adaee4fa853a929a98f9d2f3f6ed29a"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269fd-404d-7451-bef4-4b69d6027ad0",
+  "stream": true
+ }
+}

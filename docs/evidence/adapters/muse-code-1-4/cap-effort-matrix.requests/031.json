@@ -1,0 +1,17 @@
+{
+ "method": "GET",
+ "path": "/muse-code/models",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "host",
+  "user-agent",
+  "x-client-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": null
+}

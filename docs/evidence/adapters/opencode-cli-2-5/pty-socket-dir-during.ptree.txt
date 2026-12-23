@@ -1,0 +1,17 @@
+2026-12-12T21:52:07Z
+3109497 3109494 3109494 3109135 Sl         00:02 opencode run --standalone --format json --title t -m deepseek/deepseek-flash run it
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/ptysock
+    env-names: DEEPSEEK_API_KEY HOME OPENCODE_CONFIG_CONTENT OPENCODE_PTY_SOCKET_DIR PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+3109539 3109497 3109539 3109539 Ssl        00:02 /var/tmp/probe-opencode2/inst/2.5.1/opencode serve --stdio --port 0
+    exe=/var/tmp/probe-opencode2/inst/2.5.1/opencode
+    cwd=/var/tmp/probe-opencode2/work/ptysock
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PASSWORD OPENCODE_PTY_SOCKET_DIR PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen tcp 127.0.0.1:39391
+3110975 3109539 3110975 3110975 Ssl        00:01 /var/tmp/probe-opencode2/homes/ptysock/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty daemon --runtime-dir /var/tmp/probe-opencode2/homes/ptysock/.local/state/opencode/pty --name 63454116-a47e-422d-a0c0-0fedd6a957d6
+    exe=/var/tmp/probe-opencode2/homes/ptysock/.cache/opencode/bin/opencode-pty/0.6.0-3a781ac5ff8bc189/opencode-pty
+    cwd=/var/tmp/probe-opencode2/work/ptysock
+    env-names: DEEPSEEK_API_KEY HOME no_proxy NO_PROXY OPENCODE_CONFIG_CONTENT OPENCODE_PTY_SOCKET_DIR PATH PWD SHLVL TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+    listen u_str /var/tmp/probe-opencode2/tmp/ptysock/opencode-pty-1000/ae37670118cb5fc825f30a4110b9994d.sock
+    child: 3111083 3110975 3111083 3110975 S          00:01 /usr/bin/bash -c sleep 5; echo ok
+      grandchild: 3111088 3111083 3111083 3110975 S          00:02 sleep 5

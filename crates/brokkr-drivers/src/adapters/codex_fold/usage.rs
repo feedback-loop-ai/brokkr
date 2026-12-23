@@ -38,6 +38,8 @@ pub(super) struct UsageKey {
     pub(super) pointer: &'static str,
     pub(super) journal: &'static str,
     pub(super) get: fn(CodexUsageCounts) -> u64,
+    /// The journal key this counter is a v9 subset of, if any.
+    pub(super) subset_of: Option<&'static str>,
 }
 
 pub(super) const CODEX_USAGE_KEYS: [UsageKey; 5] = [
@@ -45,29 +47,44 @@ pub(super) const CODEX_USAGE_KEYS: [UsageKey; 5] = [
         pointer: "/input_tokens",
         journal: "input_tokens",
         get: |c| c.input_tokens,
+        subset_of: None,
     },
     UsageKey {
         pointer: "/cached_input_tokens",
         journal: "cache_read_tokens",
         get: |c| c.cached_input_tokens,
+        subset_of: Some("input_tokens"),
     },
     UsageKey {
         pointer: "/output_tokens",
         journal: "output_tokens",
         get: |c| c.output_tokens,
+        subset_of: None,
     },
     UsageKey {
         pointer: "/cache_write_input_tokens",
         journal: "cache_write_tokens",
         get: |c| c.cache_write_input_tokens,
+        subset_of: None,
     },
     // Reasoning is part of output_tokens and keeps its own counter.
     UsageKey {
         pointer: "/reasoning_output_tokens",
         journal: "reasoning_output_tokens",
         get: |c| c.reasoning_output_tokens,
+        subset_of: Some("output_tokens"),
     },
 ];
+
+/// One usage counter as the fold reads it: its journal key, its reported
+/// count when that counter was present, and the journal key of the total it
+/// is a subset of, if any.
+#[derive(Clone, Copy)]
+pub(super) struct UsageEntry {
+    pub(super) key: &'static str,
+    pub(super) value: Option<u64>,
+    pub(super) subset_of: Option<&'static str>,
+}
 
 /// Strict token counters shared by rollout `total_token_usage` and
 /// `turn.completed.usage`.
@@ -97,10 +114,70 @@ impl CodexUsageCounts {
         })
     }
 
-    /// The `(journal_key, count)` pairs derived from [`CODEX_USAGE_KEYS`].
-    pub(crate) fn entries(self) -> [(&'static str, u64); 5] {
-        CODEX_USAGE_KEYS.map(|k| (k.journal, (k.get)(self)))
+    /// The counters derived from [`CODEX_USAGE_KEYS`]: a zero increment is
+    /// absent, so a positive subset emitted alone (its total did not advance)
+    /// is not checked against a present zero total (decision 0071 rulings 3
+    /// and 5).
+    pub(super) fn entries(self) -> [UsageEntry; 5] {
+        CODEX_USAGE_KEYS.map(|k| {
+            let value = (k.get)(self);
+            UsageEntry {
+                key: k.journal,
+                value: (value > 0).then_some(value),
+                subset_of: k.subset_of,
+            }
+        })
     }
+}
+
+/// A subset pair's unclaimed total increment from earlier turns: total
+/// growth the result has already emitted but the subset has not yet been
+/// charged against. It lets a later subset report be emitted while that
+/// turn's total stalls, instead of being silently dropped (decision 0071
+/// rulings 3 and 5).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct SubsetCredit {
+    cached_input_tokens: u64,
+    reasoning_output_tokens: u64,
+}
+
+/// Cumulative snapshots held by a confirmed resume: `seen` detects a
+/// regression against the latest reported totals, while `accounted` is the
+/// baseline each emitted delta is measured from. A subset advances its
+/// `accounted` value only by the increment emitted this turn, keeping the
+/// unemitted remainder pending for a later turn instead of silently losing
+/// it (decision 0071 rulings 3 and 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CodexUsageCursor {
+    seen: CodexUsageCounts,
+    accounted: CodexUsageCounts,
+    credit: SubsetCredit,
+}
+
+impl CodexUsageCursor {
+    pub(crate) fn new(counts: CodexUsageCounts) -> Self {
+        Self {
+            seen: counts,
+            accounted: counts,
+            credit: SubsetCredit::default(),
+        }
+    }
+}
+
+/// The subset increment emitted this turn: no more than the subset reported
+/// and no more than the total increment this turn's checkpoint can pair it
+/// with. When the total stalls, earlier unclaimed total increments still
+/// admit the held subset; the unemitted remainder stays pending for a later
+/// turn (decision 0071 rulings 3 and 5).
+fn advance_subset(delta_subset: u64, delta_total: u64, credit: &mut u64) -> u64 {
+    let capacity = if delta_total > 0 {
+        delta_total
+    } else {
+        *credit
+    };
+    let emitted = delta_subset.min(capacity);
+    *credit = *credit + delta_total - emitted;
+    emitted
 }
 
 /// Pre-resume baseline state for one Codex invocation attempt.
@@ -112,7 +189,7 @@ pub(crate) enum CodexUsageBaseline {
     Cold,
     /// A resumed invocation with a verified cumulative baseline to diff
     /// against; advances to each accepted `turn.completed.usage` snapshot.
-    Ready(CodexUsageCounts),
+    Ready(CodexUsageCursor),
     /// A resumed invocation whose pre-resume rollout or stream usage could not
     /// be verified: emit no token usage fields (fail closed).
     Unusable,
@@ -148,7 +225,7 @@ impl CodexUsageBaseline {
             return Self::Unusable;
         };
         match read_rollout_baseline(&path, max_bytes, max_lines) {
-            Some(counts) => Self::Ready(counts),
+            Some(counts) => Self::Ready(CodexUsageCursor::new(counts)),
             None => Self::Unusable,
         }
     }
@@ -169,18 +246,46 @@ impl CodexUsageBaseline {
         let Self::Ready(prev) = *self else {
             return None;
         };
-        let Some(delta) = raw_line
-            .and_then(parse_stream_usage_line)
-            .and_then(|current| {
-                let delta = current.checked_sub(prev)?;
-                Some((current, delta))
-            })
-        else {
+        let Some(current) = raw_line.and_then(parse_stream_usage_line) else {
             *self = Self::Unusable;
             return None;
         };
-        *self = Self::Ready(delta.0);
-        Some(delta.1)
+        // Regression is measured against the last observed cumulative
+        // snapshot, even for a subset whose earlier contradictory delta was
+        // dropped and held at its older accounted value.
+        if current.checked_sub(prev.seen).is_none() {
+            *self = Self::Unusable;
+            return None;
+        }
+        let delta = current
+            .checked_sub(prev.accounted)
+            .expect("the accounted baseline never exceeds the seen snapshot");
+        let mut credit = prev.credit;
+        let cached_input_tokens = advance_subset(
+            delta.cached_input_tokens,
+            delta.input_tokens,
+            &mut credit.cached_input_tokens,
+        );
+        let reasoning_output_tokens = advance_subset(
+            delta.reasoning_output_tokens,
+            delta.output_tokens,
+            &mut credit.reasoning_output_tokens,
+        );
+        let emitted = CodexUsageCounts {
+            cached_input_tokens,
+            reasoning_output_tokens,
+            ..delta
+        };
+        let mut accounted = current;
+        accounted.cached_input_tokens = prev.accounted.cached_input_tokens + cached_input_tokens;
+        accounted.reasoning_output_tokens =
+            prev.accounted.reasoning_output_tokens + reasoning_output_tokens;
+        *self = Self::Ready(CodexUsageCursor {
+            seen: current,
+            accounted,
+            credit,
+        });
+        Some(emitted)
     }
 }
 

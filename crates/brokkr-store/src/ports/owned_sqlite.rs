@@ -10,14 +10,14 @@ use serde_json::Value;
 
 use crate::{summary, Cooldown, QueueEntry, Store, StoreError};
 
-use super::sqlite::{apply_envelopes_cached, rebuild_from_cached};
+use super::sqlite::{apply_envelopes_cached, rebuild_from_cached, rebuild_from_cached_checked};
 use super::sqlite_coord_ops::{
     delegate_sqlite_coordination_common, SqliteCoordOps, SqliteCoordTarget,
 };
 use super::sqlite_probes::CarriedCache;
 use super::{
-    ClaimLease, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judge,
-    ProjectionStore, RunMetadata, SqlitePorts,
+    ClaimLease, CoordinationStore, EventLog, Journal, ProjectionStore, RebuildCheck, RunMetadata,
+    SqlitePorts,
 };
 
 /// Owned SQLite port adapter implementing [`EventLog`], [`ProjectionStore`],
@@ -43,7 +43,7 @@ impl OwnedSqlitePorts {
 
     /// Borrow a [`Journal`] facade over this SQLite adapter.
     pub fn journal(&self) -> Journal<&Self, &Self, &Self> {
-        Journal::new(self, self, self)
+        Journal::new(self, self, self).expect("SQLite ports share one topology")
     }
 
     /// Seed the incremental projection cache from a folded [`Account`].
@@ -126,6 +126,14 @@ impl ProjectionStore for OwnedSqlitePorts {
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
         rebuild_from_cached(&self.store, &self.carried, log)
     }
+
+    fn rebuild_from_checked(
+        &self,
+        log: &dyn EventLog,
+        check: RebuildCheck<'_>,
+    ) -> Result<u64, StoreError> {
+        rebuild_from_cached_checked(&self.store, &self.carried, log, check)
+    }
 }
 
 impl OwnedSqlitePorts {
@@ -145,14 +153,6 @@ impl CoordinationStore for OwnedSqlitePorts {
 
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         SqlitePorts::new(&self.store).active_cooldowns(now)
-    }
-
-    fn claim_next(
-        &self,
-        ask: &ClaimRequest<'_>,
-        judge: Judge<'_>,
-    ) -> Result<ClaimOutcome, StoreError> {
-        SqlitePorts::new(&self.store).claim_next(ask, judge)
     }
 
     delegate_sqlite_coordination_common!(coord_ops);

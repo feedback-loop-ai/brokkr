@@ -118,6 +118,7 @@ fn run_with_cpu_budget_clamps_engine_populated_hints_under_stricter_driver_budge
     // engine-populated hints must clamp down to 1 alongside BROKKR_EFFECTIVE_CPUS.
     let child = run_with_cpu_budget(
         cmd,
+        super::Hints::Apply,
         |_| CpuBudget::detect(Some(1)),
         |budget, spawn| budget.with_affinity(spawn),
         crate::process::spawned::spawn,
@@ -152,6 +153,7 @@ fn assert_affinity_refusal_blocks<T: std::fmt::Debug>(
     cmd.args(["-c", r#"touch "$MARKER""#]).env("MARKER", marker);
     let err = run_with_cpu_budget(
         cmd,
+        super::Hints::Apply,
         |_| Ok(budget),
         |_, _| Err(eperm_affinity_error()),
         launch,
@@ -180,6 +182,7 @@ fn run_with_cpu_budget_fails_closed_on_invalid_budget_or_affinity_error() {
     // Invalid BROKKR_MAX_CPUS refuses spawn via Unstarted::CpuBudget.
     let invalid = run_with_cpu_budget(
         cmd,
+        super::Hints::Apply,
         |_| {
             Err(CpuBudgetError::InvalidMaxCpusEnv {
                 value: "0".to_string(),

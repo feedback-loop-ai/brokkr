@@ -1,0 +1,3 @@
+Tier: Muse Code High Usage
+Window: 4% used, resets in 4h 57m
+Weekly: 1% used, resets in 1d 12h

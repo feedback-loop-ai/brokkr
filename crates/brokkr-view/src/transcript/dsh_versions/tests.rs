@@ -4,6 +4,7 @@
 //! result mapped field by field, the producer sources and the remapped
 //! references, each against version three's reading of the same rows.
 
+use crate::transcript::Role;
 use serde_json::json;
 
 use super::super::tests::{dsh, row};
@@ -33,9 +34,9 @@ fn three(rows: &[String]) -> Projection {
         .collect::<String>())
 }
 
-fn turn(role: &str, ts: &str, block: Block) -> Turn {
+fn turn(role: Role, ts: &str, block: Block) -> Turn {
     Turn {
-        role: role.to_string(),
+        role,
         ts: ts.to_string(),
         blocks: vec![block],
     }
@@ -136,15 +137,15 @@ fn a_version_four_session_projects_its_turns_in_order() {
         four(&rows),
         Projection {
             turns: vec![
-                turn("user", "1008", Block::text("read a.txt")),
-                turn("assistant", "1009", Block::text("reading")),
+                turn(Role::User, "1008", Block::text("read a.txt")),
+                turn(Role::Assistant, "1009", Block::text("reading")),
                 turn(
-                    "assistant",
+                    Role::Assistant,
                     "1010",
                     Block::tool("read {\"path\":\"a.txt\"} [call-1]")
                 ),
-                turn("tool", "1011", Block::tool_result("alpha [call-1]")),
-                turn("assistant", "1015", Block::text("it says alpha")),
+                turn(Role::Tool, "1011", Block::tool_result("alpha [call-1]")),
+                turn(Role::Assistant, "1015", Block::text("it says alpha")),
             ],
             ..Projection::default()
         }
@@ -199,7 +200,7 @@ fn a_namespaced_unknown_is_omitted_only_with_its_marker() {
     let projection = four(&[user(0, json!({"kind": "cli"}), "q"), marked]);
     assert_eq!(
         projection.turns,
-        vec![turn("user", "1000", Block::text("q"))]
+        vec![turn(Role::User, "1000", Block::text("q"))]
     );
     assert_eq!(
         (projection.unrecognized_records, projection.unavailable),
@@ -247,12 +248,12 @@ fn a_tool_role_result_maps_field_by_field() {
         four(&[lifted.clone(), row(failed), anonymous]).turns,
         vec![
             turn(
-                "tool",
+                Role::Tool,
                 "1001",
                 Block::tool_result("out [image omitted] [c1]")
             ),
-            turn("tool", "1002", Block::tool_result("[c2]")),
-            turn("tool", "1003", Block::tool_result("who")),
+            turn(Role::Tool, "1002", Block::tool_result("[c2]")),
+            turn(Role::Tool, "1003", Block::tool_result("who")),
         ]
     );
     let wrapped = row(
@@ -280,7 +281,7 @@ fn the_retired_wrapper_is_counted_never_a_result() {
     assert_eq!(
         four(&rows),
         Projection {
-            turns: vec![turn("user", "1002", Block::text("kept"))],
+            turns: vec![turn(Role::User, "1002", Block::text("kept"))],
             unrecognized_records: 2,
             ..Projection::default()
         }
@@ -317,7 +318,7 @@ fn producer_sources_change_no_projection() {
         assert_eq!(
             four(&[user(0, source.clone(), "same")]),
             Projection {
-                turns: vec![turn("user", "1000", Block::text("same"))],
+                turns: vec![turn(Role::User, "1000", Block::text("same"))],
                 ..Projection::default()
             },
             "{source}"
@@ -357,8 +358,8 @@ fn a_remapped_reference_log_projects_as_today() {
     assert_eq!(
         four(&rows).turns,
         vec![
-            turn("user", "1000", Block::text("first")),
-            turn("user", "1006", Block::text("again")),
+            turn(Role::User, "1000", Block::text("first")),
+            turn(Role::User, "1006", Block::text("again")),
         ]
     );
     for refusing in [json!([6]), json!([[0, 7]])] {
@@ -468,14 +469,14 @@ fn a_session_that_ran_a_background_job_reads_its_turns() {
         four(&rows),
         Projection {
             turns: vec![
-                turn("user", "1000", Block::text("run the tests")),
-                turn("assistant", "1001", Block::text("running")),
+                turn(Role::User, "1000", Block::text("run the tests")),
+                turn(Role::Assistant, "1001", Block::text("running")),
                 turn(
-                    "assistant",
+                    Role::Assistant,
                     "1002",
                     Block::tool("bash {\"command\":\"make test\"} [call-1]")
                 ),
-                turn("tool", "1005", Block::tool_result("ok [call-1]")),
+                turn(Role::Tool, "1005", Block::tool_result("ok [call-1]")),
             ],
             ..Projection::default()
         }

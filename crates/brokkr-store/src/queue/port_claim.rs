@@ -20,15 +20,16 @@ use std::num::NonZeroU32;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
 use super::claim::{Disposal, StartRefusal, Step};
+use super::fair::claim_order;
 use super::holder::latest;
 use super::judged::{Backend, BoundBackend};
 use super::{
-    cooldown, launching_unlinked, leave_order, list_in_tx, queue_stored, record, record_at,
+    cooldown, launching_unlinked, leave_order, ordered_in_tx, queue_stored, record, record_at,
     set_standing, standing, Attribution, EntryId, EntryState, Generation, QueueRefusal, Standing,
 };
 use crate::ports::{
-    lease_text, screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, Claimed,
-    Judge, Pending, SqliteCoordinationStore,
+    lease_text, screen, validate_claim_request, Awaited, ClaimCheck, ClaimOutcome, ClaimRequest,
+    Claimed, Judge, Pending, SqliteCoordinationStore,
 };
 use crate::StoreError;
 
@@ -43,8 +44,14 @@ pub(crate) fn claim_next_at_journal(
     conn: &Connection,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
-    claim_next_bound(BoundBackend::journal(conn, Backend::JOURNAL), ask, judge)
+    claim_next_bound(
+        BoundBackend::journal(conn, Backend::JOURNAL),
+        ask,
+        judge,
+        check,
+    )
 }
 
 /// Claim the first queued entry `judge` admits on a split coordination store.
@@ -52,8 +59,9 @@ pub(crate) fn claim_next_at_coordination(
     store: &SqliteCoordinationStore,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
-    claim_next_bound(BoundBackend::coordination(store), ask, judge)
+    claim_next_bound(BoundBackend::coordination(store), ask, judge, check)
 }
 
 /// Claim the first queued entry `judge` admits, as `ask` says.
@@ -61,6 +69,7 @@ fn claim_next_bound(
     target: BoundBackend<'_>,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,
+    check: ClaimCheck<'_>,
 ) -> Result<ClaimOutcome, StoreError> {
     let at = validate_claim_request(ask)?;
     let tx = Transaction::new_unchecked(target.conn(), TransactionBehavior::Immediate)?;
@@ -82,6 +91,7 @@ fn claim_next_bound(
     // no latch refusal can arise here and any error fails the claim closed.
     // `claim_next_never_rejudges_an_entry_latched_before_the_claim` binds
     // that read.
+    check(screened.judged)?;
     for &(entry_id, seen, ref finding) in &screened.latched {
         super::beside::latch_in_tx(&tx, entry_id, finding, seen, by)?;
     }
@@ -93,7 +103,7 @@ fn claim_next_bound(
 /// Each entry that waits unheld and unlatched, in dispatch order, with
 /// what its awaited entries have come to.
 fn queued_in_order(tx: &Transaction<'_>) -> Result<Vec<Pending>, StoreError> {
-    let entries = list_in_tx(tx, &mut || {})?;
+    let entries = ordered_in_tx(tx, &mut || {}, claim_order)?;
     let mut queued = Vec::new();
     for entry in entries {
         if entry.state != EntryState::Queued || entry.latch.is_some() {
@@ -366,24 +376,33 @@ fn linked_port_claim(
     tx: &Transaction<'_>,
     entry: EntryId,
     generation: Generation,
+    pin: Option<&crate::ports::EntryPin>,
 ) -> Result<(i64, i64, String), StoreError> {
     let _ = queue_stored(tx)?;
     latest(tx, generation)?;
-    tx.query_row(
-        "SELECT c.seq, c.generation, cmd.operator
+    // A linked transition always needs a run. With a pin it must also be
+    // the same run the caller observed. An unclaimed pin cannot match.
+    let expected_run = match pin {
+        Some(crate::ports::EntryPin::Claimed(run)) => Some(run.as_str()),
+        Some(crate::ports::EntryPin::NotClaimed) | None => None,
+    };
+    let found = tx
+        .query_row(
+            "SELECT c.seq, c.generation, cmd.operator
              FROM queue_entries e
              JOIN queue_claims c ON c.entry_id = e.entry_id
              JOIN queue_commands cmd ON cmd.seq = c.seq
              WHERE e.entry_id = ?1
                AND e.state = 'launching'
                AND e.run_id IS NOT NULL
+               AND (?2 OR e.run_id IS ?3)
              ORDER BY c.seq DESC
              LIMIT 1",
-        params![entry.0],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )
-    .optional()?
-    .ok_or_else(|| QueueRefusal::Superseded(generation).into())
+            params![entry.0, pin.is_none(), expected_run],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?;
+    found.ok_or_else(|| QueueRefusal::Superseded(generation).into())
 }
 
 pub(crate) enum LinkedStep<'a> {
@@ -400,9 +419,10 @@ pub(crate) fn advance_linked_port_claim(
     generation: Generation,
     reason: &str,
     step: LinkedStep<'_>,
+    pin: Option<&crate::ports::EntryPin>,
 ) -> Result<(), StoreError> {
     let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    let (claim_seq, rec_gen, rec_worker) = linked_port_claim(&tx, entry, generation)?;
+    let (claim_seq, rec_gen, rec_worker) = linked_port_claim(&tx, entry, generation, pin)?;
     let standing = lease_text(&rec_worker, Generation(rec_gen));
     let requested = lease_text(worker, generation);
     if matches!(step, LinkedStep::Spawn) && standing != requested {

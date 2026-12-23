@@ -230,6 +230,8 @@ fn costs_resolve_latest_and_agree_with_the_view_on_a_retried_seat() {
         value(costs(&store, "latest").unwrap()),
         json!({"run_id": "run-retried",
                "seats": {"work": {"attempts": 2, "turns": 0, "cost_usd": 0.75,
+                                  "input_tokens": "not reported",
+                                  "output_tokens": "not reported",
                                   "model": "not reported", "boundary": "not recorded",
                                   "effort": "not reported"}},
                "total_cost_usd": 0.75})
@@ -321,7 +323,9 @@ fn costs_print_these_bytes() {
       "boundary": "not recorded",
       "cost_usd": 0.75,
       "effort": "not reported",
+      "input_tokens": "not reported",
       "model": "not reported",
+      "output_tokens": "not reported",
       "turns": 0
     }
   },
@@ -598,7 +602,9 @@ const COMPARED: &str = r#"{
           "boundary": "not recorded",
           "cost_usd": 0.5,
           "effort": "not reported",
+          "input_tokens": "not reported",
           "model": "not reported",
+          "output_tokens": "not reported",
           "turns": 0
         }
       },
@@ -636,7 +642,9 @@ const COMPARED: &str = r#"{
           "boundary": "not recorded",
           "cost_usd": 0.25,
           "effort": "not reported",
+          "input_tokens": "not reported",
           "model": "not reported",
+          "output_tokens": "not reported",
           "turns": 0
         }
       },
@@ -756,4 +764,158 @@ fn costs_round_trips_v9_cache_write_tiers_and_model_usage_through_rows_and_journ
         seat["model_usage"]["claude-sonnet-5-5"]["input_tokens"],
         35_000
     );
+}
+
+/// A journal of `run-credits`, whose two seats bill in credits and price
+/// nothing, beside `run-dollars`, whose one is priced.
+fn credits_store() -> (tempfile::TempDir, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let manifest = json!({"engine": "0.20.0", "bundle_name": "bundle"});
+    let credited = |credits: f64, ratio: f64, models: Value| {
+        json!({"step": "qoder-cli-session-finished", "total_credits": credits,
+               "billed_requests": 2, "context_usage_ratio": ratio, "model_usage": models})
+    };
+    let both = json!({"fast": {"credits": 0.25}, "qmodel_latest": {"credits": 0.5}});
+    let one = json!({"fast": {"credits": 0.5}});
+    let priced = json!({"step": "claude-code-session-finished", "total_cost_usd": 1.5,
+                        "input_tokens": 7, "output_tokens": 3});
+    let credits = vec![
+        ("gate", credited(0.75, 0.25, both)),
+        ("work", credited(0.5, 0.103575, one)),
+    ];
+    for (run, seats) in [
+        ("run-credits", credits),
+        ("run-dollars", vec![("work", priced)]),
+    ] {
+        store.create_run(run, run, "bundle", &manifest).unwrap();
+        let started = json!({"feature": run, "manifest": manifest});
+        let mut said = vec![(EventType::RunStarted, started)];
+        let phases: Vec<&str> = seats.iter().map(|(seat, _)| *seat).collect();
+        let mut next = phases.into_iter().skip(1);
+        for (seat, checkpoint) in seats {
+            let of = |mut more: Value| {
+                more["effect_id"] = json!(seat);
+                more["attempt_id"] = json!("a1");
+                more
+            };
+            said.push((EventType::PhaseEntered, json!({"phase": seat})));
+            said.push((
+                EventType::EffectRequested,
+                json!({"effect_id": seat, "seat": seat, "phase": seat}),
+            ));
+            said.push((EventType::EffectStarted, of(json!({}))));
+            said.push((
+                EventType::EffectCheckpointed,
+                of(json!({"checkpoint": checkpoint})),
+            ));
+            said.push((
+                EventType::EffectSucceeded,
+                of(json!({"result": {"result": "done"}})),
+            ));
+            said.push((
+                EventType::TransitionDecided,
+                json!({"from": seat, "result": "done", "rule_id": "OK",
+                       "next": next.next().unwrap_or("done"),
+                       "severity": null, "inputs": {}, "problem": null}),
+            ));
+        }
+        for (kind, payload) in said {
+            store.append_next(run, kind, payload, None, None).unwrap();
+        }
+    }
+    (dir, store)
+}
+
+/// #1266 and #1267: the exact bytes of a run that bills in credits, by its
+/// seat rows and by its journal alike. Its credits are per seat, per model
+/// and over the run, and no dollar or token it never reported is a zero.
+#[test]
+fn costs_of_a_run_billed_in_credits_print_these_bytes() {
+    let (dir, store) = credits_store();
+    for store in [&store, &unmigrated(dir.path())] {
+        assert_eq!(
+            serde_json::to_string_pretty(&costs(store, "run-credits").unwrap()).unwrap(),
+            r#"{
+  "credits_by_model": {
+    "fast": 0.75,
+    "qmodel_latest": 0.5
+  },
+  "run_id": "run-credits",
+  "seats": {
+    "gate": {
+      "attempts": 1,
+      "billed_requests": 2,
+      "boundary": "not recorded",
+      "context_usage_ratio": 0.25,
+      "cost_usd": "not reported",
+      "credits": 0.75,
+      "effort": "not reported",
+      "input_tokens": "not reported",
+      "model": "not reported",
+      "model_usage": {
+        "fast": {
+          "credits": 0.25
+        },
+        "qmodel_latest": {
+          "credits": 0.5
+        }
+      },
+      "output_tokens": "not reported",
+      "turns": 0
+    },
+    "work": {
+      "attempts": 1,
+      "billed_requests": 2,
+      "boundary": "not recorded",
+      "context_usage_ratio": 0.103575,
+      "cost_usd": "not reported",
+      "credits": 0.5,
+      "effort": "not reported",
+      "input_tokens": "not reported",
+      "model": "not reported",
+      "model_usage": {
+        "fast": {
+          "credits": 0.5
+        }
+      },
+      "output_tokens": "not reported",
+      "turns": 0
+    }
+  },
+  "total_cost_usd": "not reported",
+  "total_credits": 1.25
+}"#
+        );
+    }
+}
+
+/// `brokkr runs compare` states each run's credits beside its dollars, and
+/// no dollar difference where either run was not priced.
+#[test]
+fn compare_states_credits_and_no_delta_from_an_unpriced_run() {
+    let (_dir, store) = credits_store();
+    let compared = |a: &str, b: &str| {
+        let facts = |run: &str| run_facts(&store, run).unwrap();
+        value(document(a, facts(a), b, facts(b)))
+    };
+    let printed = compared("run-credits", "run-dollars");
+    let figures = |run: &str| {
+        let run = &printed["runs"][run];
+        ["total_cost_usd", "total_credits", "credits_by_model"].map(|key| run.get(key).cloned())
+    };
+    assert_eq!(
+        figures("run-credits"),
+        [
+            Some(json!("not reported")),
+            Some(json!(1.25)),
+            Some(json!({"fast": 0.75, "qmodel_latest": 0.5}))
+        ]
+    );
+    assert_eq!(figures("run-dollars"), [Some(json!(1.5)), None, None]);
+    assert_eq!(printed["comparison"]["cost_delta_usd"], "not reported");
+    let reversed = compared("run-dollars", "run-credits");
+    assert_eq!(reversed["comparison"]["cost_delta_usd"], "not reported");
+    let same = compared("run-dollars", "run-dollars");
+    assert_eq!(same["comparison"]["cost_delta_usd"], 0.0);
 }

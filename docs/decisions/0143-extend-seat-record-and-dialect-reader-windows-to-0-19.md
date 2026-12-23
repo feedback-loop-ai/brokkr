@@ -4,15 +4,7 @@ Status: accepted — operator ruled in chat 2026-12-08 (extend nine 0.17-expirin
 Date: 2026-12-08
 
 Built: built — docs-only lifecycle extension in `docs/guides/versioning.md`; existing readers in `brokkr_store::SeatRecordVersion` and `brokkr_runtime::dialect::SCHEMAS` remain active through the `0.19` minor line
-Extends the reader of: contracts/seat-record.v1.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v2.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v3.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v4.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v5.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v6.schema.json to 0.19
-Extends the reader of: contracts/seat-record.v7.schema.json to 0.19
-Extends the reader of: contracts/dialect.v1.schema.json to 0.19
-Extends the reader of: contracts/dialect.v2.schema.json to 0.19
+Superseded in part by: 0174
 
 ## Context
 

@@ -15,7 +15,8 @@ use serde_json::json;
 use tempfile::tempdir;
 
 use super::read::{
-    inspect_load, report_doctor, report_pg_doctor_on, runs, PortReadError, PortRunsAsk, PortTarget,
+    inspect_load, report_doctor, report_pg_doctor_on, runs, DoctorTarget, PortReadError,
+    PortRunsAsk, PortTarget,
 };
 use super::StoreTargetError;
 use crate::doctor::Report;
@@ -148,7 +149,7 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
     let file_path = tmp.path().join("plain-file");
     std::fs::write(&file_path, b"nope").unwrap();
     let mut report = Report::empty();
-    report_doctor(&mut report, PortTarget::Fs(&file_path));
+    report_doctor(&mut report, DoctorTarget::Fs(&file_path));
     assert!(!report.healthy);
     assert!(report.render().contains("store path is not a directory"));
 
@@ -176,7 +177,7 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
 
     // Doctor warns when index.db is absent, never creates index.db or queue.db.
     let mut doc = Report::empty();
-    report_doctor(&mut doc, PortTarget::Fs(&split_root));
+    report_doctor(&mut doc, DoctorTarget::Fs(&split_root));
     assert!(doc.healthy);
     assert!(doc
         .render()
@@ -257,7 +258,7 @@ fn assert_fs_unindexed_run_membership_and_lag(split_root: &std::path::Path, log:
 
     // FS doctor warns on lagging index.db (2 projected vs 3 verified runs).
     let mut lag_doc = Report::empty();
-    report_doctor(&mut lag_doc, PortTarget::Fs(split_root));
+    report_doctor(&mut lag_doc, DoctorTarget::Fs(split_root));
     assert!(lag_doc.healthy);
     assert!(lag_doc
         .render()
@@ -307,7 +308,7 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
     assert_eq!(latest_id, "run-beta-2");
 
     let mut doc2 = Report::empty();
-    report_doctor(&mut doc2, PortTarget::Fs(split_root));
+    report_doctor(&mut doc2, DoctorTarget::Fs(split_root));
     assert!(doc2.healthy);
     assert!(
         doc2.render().contains("projection index:")
@@ -370,7 +371,7 @@ fn postgres_read_surfaces_are_strictly_read_only_reconcile_membership_and_strip_
     assert!(!uninit_err.to_string().contains(":pw@"));
 
     let mut doc_uninit = Report::empty();
-    report_doctor(&mut doc_uninit, PortTarget::Postgres(&cfg));
+    report_doctor(&mut doc_uninit, DoctorTarget::Postgres(&cfg));
     assert!(!doc_uninit.healthy);
     let rendered = doc_uninit.render();
     assert!(rendered.contains("postgres://brokkr:***@127.0.0.1:"));
@@ -443,7 +444,7 @@ fn assert_pg_unindexed_membership_and_doctor(
     assert_eq!(view.dashboard.run_id.as_deref(), Some("pg-run-1"));
 
     let mut doc = Report::empty();
-    report_doctor(&mut doc, PortTarget::Postgres(cfg));
+    report_doctor(&mut doc, DoctorTarget::Postgres(cfg));
     assert!(doc.healthy);
     let doc_str = doc.render();
     assert!(doc_str.contains("opens (postgres, 3 runs, 4 events)"));
@@ -486,7 +487,7 @@ fn postgres_doctor_detects_corrupt_chain_manifest_and_equal_length_mismatched_id
         );
     }
     let mut doc_mismatch = Report::empty();
-    report_doctor(&mut doc_mismatch, PortTarget::Postgres(&cfg));
+    report_doctor(&mut doc_mismatch, DoctorTarget::Postgres(&cfg));
     assert!(!doc_mismatch.healthy);
     assert!(doc_mismatch
         .render()
@@ -509,7 +510,7 @@ fn postgres_doctor_detects_corrupt_chain_manifest_and_equal_length_mismatched_id
         .unwrap()
         .1 = "tampered-hash".into();
     let mut doc_chain = Report::empty();
-    report_doctor(&mut doc_chain, PortTarget::Postgres(&cfg));
+    report_doctor(&mut doc_chain, DoctorTarget::Postgres(&cfg));
     assert!(!doc_chain.healthy);
     assert!(doc_chain.render().contains("MISSING  database:"));
 
@@ -552,6 +553,7 @@ fn store_inspect_args(
         read: crate::cli_args::ReadViewArgs {
             journal: crate::cli_args::JournalArgs { realms, db },
             store,
+            secrets_file: None,
             json,
         },
         phase: None,
@@ -637,6 +639,7 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
             read: crate::cli_args::ReadViewArgs {
                 journal: crate::cli_args::JournalArgs::default(),
                 store: Some("mysql://bad".into()),
+                secrets_file: None,
                 json: true,
             },
             limit: None,
@@ -888,7 +891,7 @@ fn assert_fs_doctor_strict_index_and_queue_checks(
     drop(rusqlite::Connection::open(&paths.index).unwrap());
     drop(rusqlite::Connection::open(&paths.queue).unwrap());
     let mut empty_side_doc = Report::empty();
-    report_doctor(&mut empty_side_doc, PortTarget::Fs(split));
+    report_doctor(&mut empty_side_doc, DoctorTarget::Fs(split));
     assert!(!empty_side_doc.healthy);
     assert!(empty_side_doc
         .render()
@@ -908,7 +911,7 @@ fn assert_fs_doctor_strict_index_and_queue_checks(
     let idx_bad_val = json_runs(PortTarget::Fs(split), Some("run-bad-load")).unwrap();
     assert_eq!(idx_bad_val["runs"][0]["quarantine"], "does_not_load");
     let mut valid_idx_tampered_log_doc = Report::empty();
-    report_doctor(&mut valid_idx_tampered_log_doc, PortTarget::Fs(split));
+    report_doctor(&mut valid_idx_tampered_log_doc, DoctorTarget::Fs(split));
     assert!(!valid_idx_tampered_log_doc.healthy);
     assert!(valid_idx_tampered_log_doc
         .render()
@@ -919,7 +922,7 @@ fn assert_fs_doctor_strict_index_and_queue_checks(
     let _ = std::fs::remove_file(&paths.queue);
     std::os::unix::fs::symlink(tmp_root.join("elsewhere"), &paths.queue).unwrap();
     let mut fs_err_doc = Report::empty();
-    report_doctor(&mut fs_err_doc, PortTarget::Fs(split));
+    report_doctor(&mut fs_err_doc, DoctorTarget::Fs(split));
     assert!(!fs_err_doc.healthy);
     assert!(fs_err_doc.render().contains("MISSING  projection index:"));
     assert!(fs_err_doc.render().contains("MISSING  coordination queue:"));
@@ -927,7 +930,7 @@ fn assert_fs_doctor_strict_index_and_queue_checks(
     let _ = std::fs::remove_file(&paths.index);
     std::os::unix::fs::symlink(tmp_root.join("elsewhere-idx"), &paths.index).unwrap();
     let mut sym_idx_doc = Report::empty();
-    report_doctor(&mut sym_idx_doc, PortTarget::Fs(split));
+    report_doctor(&mut sym_idx_doc, DoctorTarget::Fs(split));
     assert!(!sym_idx_doc.healthy);
     assert!(sym_idx_doc.render().contains("MISSING  projection index:"));
 }
@@ -949,7 +952,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert!(matches!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&format!("sqlite:{}", missing_db.display())), None),
+            (Some(&format!("sqlite:{}", missing_db.display())), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap(),
@@ -958,7 +961,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert!(matches!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (None, None),
+            (None, None, None),
             ask("2026-11-28T12:00:00Z")
         )
         .unwrap(),
@@ -966,7 +969,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     ));
     let bad_err = super::read::maybe_runs_port(
         (tmp.path(), None),
-        (Some("bad://x"), None),
+        (Some("bad://x"), None, None),
         ask("2026-11-28T12:00:00Z"),
     )
     .unwrap_err();
@@ -977,7 +980,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert_eq!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&format!("fs:{}", split.display())), None),
+            (Some(&format!("fs:{}", split.display())), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap()
@@ -993,7 +996,7 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() 
     assert_eq!(
         super::read::maybe_runs_port(
             (tmp.path(), None),
-            (Some(&server.url()), None),
+            (Some(&server.url()), None, None),
             ask("2026-11-28T12:00:00Z"),
         )
         .unwrap()
@@ -1336,7 +1339,7 @@ fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_inde
     assert_eq!(val["runs"][0]["feature"], "fresh-feat");
 
     let mut fs_doc = Report::empty();
-    report_doctor(&mut fs_doc, PortTarget::Fs(&split));
+    report_doctor(&mut fs_doc, DoctorTarget::Fs(&split));
     assert!(fs_doc.healthy);
     assert!(fs_doc
         .render()
@@ -1429,7 +1432,7 @@ fn doctor_detects_stale_pg_headers_exercises_pg_coordination_and_typed_port_erro
         })
     ));
     let mut healthy_doc = Report::empty();
-    report_doctor(&mut healthy_doc, PortTarget::Postgres(&cfg));
+    report_doctor(&mut healthy_doc, DoctorTarget::Postgres(&cfg));
     assert!(healthy_doc.healthy);
     assert!(healthy_doc
         .render()
@@ -1445,7 +1448,7 @@ fn doctor_detects_stale_pg_headers_exercises_pg_coordination_and_typed_port_erro
         db.proj_events.remove(&("pg-hdr-1".into(), 2));
     }
     let mut stale_doc = Report::empty();
-    report_doctor(&mut stale_doc, PortTarget::Postgres(&cfg));
+    report_doctor(&mut stale_doc, DoctorTarget::Postgres(&cfg));
     assert!(stale_doc.healthy);
     assert!(stale_doc
         .render()
@@ -1529,5 +1532,12 @@ fn inspect_by_prefix_refuses_an_unsafe_listed_run_dir() {
     assert!(matches!(
         err.downcast_ref::<PortReadError>(),
         Some(PortReadError::Store(StoreError::UnsafeRunId(id))) if id == "abc\\u{005c}def"
+    ));
+}
+
+#[test]
+fn an_indeterminate_commit_is_not_a_quarantinable_run_error() {
+    assert!(!super::read::is_quarantinable_run_error(
+        &StoreError::CommitIndeterminate("lost reply".into())
     ));
 }

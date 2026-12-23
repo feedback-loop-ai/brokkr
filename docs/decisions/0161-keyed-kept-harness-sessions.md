@@ -4,6 +4,7 @@ Status: accepted — operator ruled in chat 2026-12-12
 Date: 2026-12-11
 Built: built
 Supersedes in part: 0157, 0159
+Superseded in part by: 0165
 
 Session qualification shares the isolated launch version probe governed by decision 0149.
 

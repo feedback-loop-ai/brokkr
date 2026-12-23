@@ -1610,7 +1610,7 @@ fn session_started_checkpoint_never_meters_tokens_across_surfaces() {
     let (from_rows, _) = crate::seat::row::costs(account.seats());
     assert_eq!(from_journal, from_rows);
     let seat_json = serde_json::to_value(&from_journal["implement"]).unwrap();
-    assert!(seat_json.get("input_tokens").is_none());
+    assert_eq!(seat_json["input_tokens"], "not reported");
 }
 
 /// On a mixed-source retry where attempt 1 turns omit cache-write tiers and

@@ -6,7 +6,8 @@ use serde_json::{json, Map};
 
 #[path = "../../../../../tests/support/seat_journal.rs"]
 mod seat_journal;
-use seat_journal::{boxed_seat, event};
+use seat_journal::boxed_seat;
+pub(super) use seat_journal::event;
 
 /// Pure per-instance test counter (no globals or thread-locals; decision 0071 ruling 1)
 /// ignored by equality and serialization.
@@ -83,7 +84,7 @@ fn a_seat_reporting_only_reasoning_still_reports_it() {
     ];
     let (costs, _) = seat_costs(&events);
     assert_eq!(costs["implement"]["reasoning_output_tokens"], 9);
-    assert!(costs["implement"].get("output_tokens").is_none());
+    assert_eq!(costs["implement"]["output_tokens"], "not reported");
     // No model and no effort were reported, so both say so with the
     // sentinel rather than borrowing an answer from the plan.
     assert_eq!(costs["implement"]["model"], "not reported");
@@ -245,7 +246,7 @@ fn seat_costs_read_partial_usage_untracked_results_and_a_second_cost_report() {
 
     let (costs, total) = seat_costs(&events);
     assert_eq!(costs["scribe"]["output_tokens"], 9);
-    assert!(costs["scribe"].get("input_tokens").is_none());
+    assert_eq!(costs["scribe"]["input_tokens"], "not reported");
     assert_eq!(costs["reader"]["cache_read_tokens"], 11);
     assert_eq!(costs["implement"]["cost_usd"], 0.5);
     assert_eq!(costs["implement"]["turns"], 1);
@@ -996,7 +997,7 @@ fn legacy_usage_reported_checkpoint_survives_result_usage_and_yields_to_finishin
             result,
         );
         assert_eq!(seat["input_tokens"], 100);
-        assert!(seat.get("output_tokens").is_none());
+        assert_eq!(seat["output_tokens"], "not reported");
     }
 
     // 2. Later usage-reported replaces earlier usage-reported and still resists result.
@@ -1027,7 +1028,7 @@ fn legacy_usage_reported_checkpoint_survives_result_usage_and_yields_to_finishin
         vec![json!({"step": "session-started", "session_id": "s-1", "input_tokens": 10})],
         json!({"result": "complete", "output_tokens": 7}),
     );
-    assert!(seat.get("input_tokens").is_none());
+    assert_eq!(seat["input_tokens"], "not reported");
     assert_eq!(seat["output_tokens"], 7);
 
     // 5. Float-encoded or orphan-tier-only checkpoints that decode to empty
@@ -1041,7 +1042,7 @@ fn legacy_usage_reported_checkpoint_survives_result_usage_and_yields_to_finishin
             vec![undecodable],
             json!({"result": "complete", "output_tokens": 7}),
         );
-        assert!(seat.get("input_tokens").is_none());
+        assert_eq!(seat["input_tokens"], "not reported");
         assert_eq!(seat["output_tokens"], 7);
     }
 }
@@ -1260,7 +1261,7 @@ fn usage_less_second_finishing_checkpoint_clears_stale_finishing_counters() {
     ]);
     let (v_a, rows_a) = verify_row_parity(&no_turns);
     assert_eq!(facts(&rows_a)[0].usage, None);
-    assert!(v_a.get("output_tokens").is_none());
+    assert_eq!(v_a["output_tokens"], "not reported");
     assert!(v_a.get("cache_write_tokens").is_none());
 
     let with_turn = numbered(vec![
@@ -1380,7 +1381,7 @@ fn empty_second_finishing_clears_stale_model_usage_and_allows_result_fallback() 
         att_cp("a1", finish_empty.clone()),
     ]);
     let (v_cleared, _) = verify_row_parity(&cleared_only);
-    assert!(v_cleared.get("output_tokens").is_none());
+    assert_eq!(v_cleared["output_tokens"], "not reported");
     assert!(v_cleared.get("model_usage").is_none());
 
     let with_result = numbered(vec![
@@ -1557,7 +1558,7 @@ fn legacy_usage_cleared_by_empty_finishing_allows_result_fallback() {
         steps.extend(checkpoints.into_iter().map(|cp| att_cp("a1", cp)));
         steps.push(succeeded());
         let (v, _) = verify_row_parity(&numbered(steps));
-        assert!(v.get("input_tokens").is_none());
+        assert_eq!(v["input_tokens"], "not reported");
         assert_eq!(v["output_tokens"], 12);
     }
 }

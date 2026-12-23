@@ -1,22 +1,23 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::EventLog`] (decision 0128 ruling 5).
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
-    checked_seq, extract_cooldowns, first_started_of, lease_text, manifest_meta,
-    record_marked_checkpoint, started_feature_of, validate_append_batch,
-    validate_append_batch_bounded, validate_import_stream, validate_manifest, validate_run_id,
-    verify_chain_checked, verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted,
-    RunMetadata, VerifiedRun,
+    checked_seq, first_started_of, lease_text, manifest_meta, record_marked_checkpoint,
+    started_feature_of, validate_append_batch, validate_append_batch_bounded,
+    validate_import_stream, validate_manifest, validate_run_id, verify_chain_checked,
+    verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{QueueRefusal, StoreError};
 use serde_json::Value;
 
+use crate::config::PgConfig;
 use crate::error::{PgError, SQLSTATE_UNIQUE_VIOLATION};
+use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -123,7 +124,7 @@ pub(crate) fn create_run(
         .get("created_at")
         .and_then(Value::as_str)
         .unwrap_or("");
-    insert_run_row(client, run_id, manifest, feature, created_at, None)
+    client.in_guarded_write(|tx| insert_run_row(tx, run_id, manifest, feature, created_at, None))
 }
 
 pub(crate) fn create_run_with_events(
@@ -240,25 +241,23 @@ pub(crate) fn read_verified_log_tx(tx: &mut PgClient) -> Result<Vec<VerifiedRun>
 }
 
 pub(crate) fn append_envelopes(
-    client: &mut PgClient,
+    client: &Mutex<PgClient>,
+    config: &PgConfig,
+    identity: &PgHandleIdentity,
     run_id: &str,
     expected_head: (u64, &str),
     envelopes: &[EventEnvelope],
     colocated_coordination: bool,
 ) -> Result<(), StoreError> {
-    client.in_transaction(
-        |tx| {
-            append_envelopes_tx(tx, run_id, expected_head, envelopes)?;
-            if colocated_coordination {
-                let derived = extract_cooldowns(envelopes)?;
-                if !derived.is_empty() {
-                    let _ = crate::coordination::apply_derived_tx(tx, run_id, &derived)?;
-                }
-            }
-            Ok(())
-        },
-        PgError::into_store_error,
-    )
+    crate::fence_epochs::append_fenced_envelopes(crate::fence_epochs::AppendEnvelopesReq {
+        client,
+        config,
+        identity,
+        run_id,
+        expected_head,
+        envelopes,
+        colocated_coordination,
+    })
 }
 
 pub(crate) fn append_envelopes_tx(
@@ -319,19 +318,49 @@ pub(crate) fn import_run_stream(
     )
 }
 
-pub(crate) fn head(client: &mut PgClient, run_id: &str) -> Result<(u64, String), StoreError> {
-    client.in_transaction(
+fn with_fenced_read<T>(
+    identity: &PgHandleIdentity,
+    run_id: &str,
+    f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
+) -> Option<Result<T, StoreError>> {
+    let empty = BTreeSet::new();
+    let call = FenceCall {
+        identity,
+        run_id,
+        routes: &empty,
+        poison: PoisonPolicy::Never,
+    };
+    match try_with_active_tx(&call, f) {
+        FenceDispatch::Handled(res) => Some(res),
+        FenceDispatch::NoFence | FenceDispatch::Split { .. } => None,
+    }
+}
+
+pub(crate) fn head(
+    client: &Mutex<PgClient>,
+    identity: &PgHandleIdentity,
+    run_id: &str,
+) -> Result<(u64, String), StoreError> {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| load_verified_head(tx, run_id)) {
+        return res;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| load_verified_head(tx, run_id),
         PgError::into_store_error,
     )
 }
 
 pub(crate) fn read_stream(
-    client: &mut PgClient,
+    client: &Mutex<PgClient>,
+    identity: &PgHandleIdentity,
     run_id: &str,
     from_seq: u64,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
-    client.in_transaction(
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| read_stream_tx(tx, run_id, from_seq))
+    {
+        return res;
+    }
+    crate::lock_client(client).in_transaction(
         |tx| read_stream_tx(tx, run_id, from_seq),
         PgError::into_store_error,
     )
@@ -352,6 +381,28 @@ pub(crate) fn read_stream_tx(
 
 pub(crate) fn manifest(client: &mut PgClient, run_id: &str) -> Result<Value, StoreError> {
     read_manifest_query(client, SELECT_RUN_MANIFEST_SQL, run_id)
+}
+
+pub(crate) fn manifest_port(
+    client: &Mutex<PgClient>,
+    identity: &PgHandleIdentity,
+    run_id: &str,
+) -> Result<Value, StoreError> {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| manifest(tx, run_id)) {
+        return res;
+    }
+    manifest(&mut crate::lock_client(client), run_id)
+}
+
+pub(crate) fn run_metadata_port(
+    client: &Mutex<PgClient>,
+    identity: &PgHandleIdentity,
+    run_id: &str,
+) -> Result<Option<RunMetadata>, StoreError> {
+    if let Some(res) = with_fenced_read(identity, run_id, |tx| run_metadata(tx, run_id)) {
+        return res;
+    }
+    run_metadata(&mut crate::lock_client(client), run_id)
 }
 
 pub(crate) fn run_metadata(
@@ -486,7 +537,11 @@ fn read_manifest_query(
     Ok(manifest)
 }
 
-fn decode_envelope(run_id: &str, seq: i64, raw: &str) -> Result<EventEnvelope, StoreError> {
+pub(crate) fn decode_envelope(
+    run_id: &str,
+    seq: i64,
+    raw: &str,
+) -> Result<EventEnvelope, StoreError> {
     serde_json::from_str(raw).map_err(|_| StoreError::Unparsed {
         run_id: run_id.to_string(),
         seq,

@@ -24,13 +24,18 @@ pub const SEVERITY_ORDER: [&str; 6] = ["none", "info", "low", "medium", "high", 
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug,
 )]
-#[serde(rename_all = "lowercase")]
 pub enum Severity {
+    #[serde(rename = "none")]
     None,
+    #[serde(rename = "info")]
     Info,
+    #[serde(rename = "low")]
     Low,
+    #[serde(rename = "medium")]
     Medium,
+    #[serde(rename = "high")]
     High,
+    #[serde(rename = "critical")]
     Critical,
 }
 

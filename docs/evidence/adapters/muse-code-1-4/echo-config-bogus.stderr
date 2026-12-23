@@ -1,0 +1,2 @@
+muse: -c bogus.key: refusing run: unknown key: no such setting (see `--help` for the -c/--config shape)
+usage: muse exec [OPTIONS] [PROMPT] (run `muse exec --help` for options)

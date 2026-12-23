@@ -1,42 +1,54 @@
 //! Recorded metadata for Claude and Codex and the projected role vocabulary.
 
-/// Who speaks a turn. A no-turn outcome from `RowOutcome::nothing` has an empty role.
-#[derive(Clone, PartialEq, Eq, Debug)]
-pub(super) enum Role {
-    User,
-    Assistant,
-    Tool,
-    Developer,
-    System,
-    InvalidRecorded,
-    NoTurn,
+macro_rules! roles {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident {
+            recorded { $($rec_variant:ident => $rec_word:literal),+ $(,)? }
+            sentinel { $($sent_variant:ident => $sent_word:literal),+ $(,)? }
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize, serde::Deserialize)]
+        pub enum $name {
+            $(#[serde(rename = $rec_word)] $rec_variant,)+
+            $(#[serde(rename = $sent_word)] $sent_variant,)+
+        }
+
+        impl $name {
+            /// Classify a recorded role using the harness vocabulary.
+            pub(super) fn recorded(word: &str) -> Self {
+                match word {
+                    $($rec_word => Self::$rec_variant,)+
+                    _ => Self::InvalidRecorded,
+                }
+            }
+
+            /// The spelling every surface shows.
+            pub const fn into_wire(self) -> &'static str {
+                match self {
+                    $(Self::$rec_variant => $rec_word,)+
+                    $(Self::$sent_variant => $sent_word,)+
+                }
+            }
+        }
+    };
 }
 
-impl Role {
-    /// Classify a recorded role using the harness vocabulary.
-    pub(super) fn recorded(word: &str) -> Role {
-        match word {
-            "user" => Role::User,
-            "assistant" => Role::Assistant,
-            "tool" => Role::Tool,
-            "developer" => Role::Developer,
-            "system" => Role::System,
-            _ => Role::InvalidRecorded,
+roles! {
+    /// Who speaks a turn. A no-turn outcome from `RowOutcome::nothing` has an empty role.
+    pub enum Role {
+        recorded {
+            User => "user",
+            Assistant => "assistant",
+            Tool => "tool",
+            Developer => "developer",
+            System => "system",
         }
-    }
-
-    /// The spelling every surface shows.
-    pub(super) fn into_wire(self) -> String {
-        match self {
-            Role::User => "user",
-            Role::Assistant => "assistant",
-            Role::Tool => "tool",
-            Role::Developer => "developer",
-            Role::System => "system",
-            Role::InvalidRecorded => "unknown",
-            Role::NoTurn => "",
+        sentinel {
+            InvalidRecorded => "unknown",
+            NoTurn => "",
         }
-        .to_string()
     }
 }
 

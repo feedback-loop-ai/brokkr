@@ -9,7 +9,11 @@ use super::*;
 /// the same `⚙ name · target` marker the console shows. Every part is
 /// seat-authored, so every part passes through [`safe`].
 pub(super) fn turn_text(number: usize, turn: &Turn) -> String {
-    let mut text = format!("#{number} {}  {}\n", safe(&turn.role), safe(&turn.ts));
+    let mut text = format!(
+        "#{number} {}  {}\n",
+        safe(turn.role.into_wire()),
+        safe(&turn.ts)
+    );
     for block in &turn.blocks {
         text.push('\n');
         if block.kind == BlockKind::Tool {
@@ -137,7 +141,7 @@ fn head_lines(views: &Views, part: &Participant) -> Vec<Line<'static>> {
         Line::from(vec![
             span(&part.label, header_style()),
             span(" · ", plain()),
-            span(&part.status, tone_style(&part.status)),
+            span(part.status.as_str(), tone_style(part.status_class)),
         ]),
         line(&format!("terminal  {}", part.terminal_line.text), plain()),
         line(
@@ -273,7 +277,7 @@ pub(super) fn transcript_lines(
             scroll = lines.len();
         }
         lines.push(line(
-            &format!("#{} {} · {}", index + 1, turn.role, turn.ts),
+            &format!("#{} {} · {}", index + 1, turn.role.into_wire(), turn.ts),
             header_style().patch(selected_style(picked)),
         ));
         for block in &turn.blocks {

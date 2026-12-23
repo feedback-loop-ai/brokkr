@@ -116,7 +116,13 @@ fn url_hosts(line: &str) -> Vec<&str> {
                 .rsplit_once('@')
                 .map_or(authority, |(_, host)| host);
             let host = &host[..host.find(|c: char| !host_char(c)).unwrap_or(host.len())];
-            (!host.is_empty()).then_some(host)
+            // Muse's local tool-output and bundled-skill authorities name
+            // virtual storage paths in captured recordings, not network hosts.
+            let virtual_authority = matches!(
+                (scheme, host),
+                ("tool-output", "local") | ("bundled", "skills")
+            );
+            (!host.is_empty() && !virtual_authority).then_some(host)
         })
         .collect()
 }
@@ -155,6 +161,29 @@ fn findings(path: &str, text: &str) -> Vec<String> {
         }
     }
     found
+}
+
+#[test]
+fn the_local_tool_output_volume_is_not_a_private_host() {
+    assert_eq!(
+        findings("record.ndjson", r#"{"uri":"tool-output://local/output"}"#),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        findings(
+            "record.ndjson",
+            r#"{"uri":"bundled://skills/git/SKILL.md"}"#
+        ),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        findings("record.ndjson", r#"{"uri":"https://local/output"}"#),
+        ["record.ndjson:1: local is a single-label host"]
+    );
+    assert_eq!(
+        findings("record.ndjson", r#"{"uri":"https://skills/git/SKILL.md"}"#),
+        ["record.ndjson:1: skills is a single-label host"]
+    );
 }
 
 #[test]

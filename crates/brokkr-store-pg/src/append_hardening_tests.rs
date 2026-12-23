@@ -72,7 +72,7 @@ fn invalid_settled_failed(attempt_id: &str, member: &str) -> Value {
 fn pg_head_and_append_refuse_missing_interior_row_and_broken_head_link() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = sample_manifest("pg-gap");
     journal.create_run("pg-gap-1", &manifest).unwrap();
     let e1 = journal
@@ -198,7 +198,7 @@ fn assert_pg_broken_head_link(srv: &MockPgServer, store: &PgStore, run_id: &str,
 fn pg_terminal_check_uses_canonical_envelope_and_creates_partial_index() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
 
     assert_pg_canonical_schema_ddl(&srv);
 
@@ -345,7 +345,7 @@ fn assert_pg_nul_terminal_refusal(
 #[test]
 fn pg_first_run_started_rule_never_skips_empty_initial_manifest() {
     let (_srv, store) = start_mock_pg();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let v8_manifest = v8_starts_manifest();
 
     // Seq 1 RunStarted({}) followed by batch [RunStarted(0.18.0), EffectSucceeded(v8)] -> refused under V1.
@@ -435,7 +435,7 @@ fn pg_first_run_started_rule_never_skips_empty_initial_manifest() {
 #[test]
 fn pg_first_run_started_returns_none_when_run_has_no_run_started() {
     let (_srv, store) = start_mock_pg();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     journal.create_run("pg-s3", &v8_starts_manifest()).unwrap();
     journal
         .append_event(
@@ -468,7 +468,7 @@ const SEAT_PROBE_PREDICATE: &str = "envelope IS NULL OR (envelope->>'type') IN (
 #[test]
 fn pg_late_start_filters_candidates_and_checks_prior_records() {
     let (srv, store) = start_mock_pg();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let earlier = json!({"engine": "0.16.0"});
     let started = json!({"manifest": {"engine": "0.18.0"}});
     for (run, count, note, damaged) in [
@@ -555,7 +555,7 @@ fn pg_late_start_filters_candidates_and_checks_prior_records() {
 fn pg_checkpoint_lookup_filters_by_target_attempt_id() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = json!({"engine": "0.18.0", "feature": "pg-cp", "bundle_name": "self"});
     journal.create_run("pg-cp-1", &manifest).unwrap();
     journal
@@ -654,7 +654,7 @@ fn pg_checkpoint_lookup_filters_by_target_attempt_id() {
 fn pg_split_projection_catches_up_lag_and_repairs_missing_projected_row() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = sample_manifest("pg-cu");
     journal.create_run("pg-cu-1", &manifest).unwrap();
     let e1 = journal
@@ -737,7 +737,7 @@ fn pg_split_projection_catches_up_lag_and_repairs_missing_projected_row() {
 fn pg_checkpoint_handles_oversized_16kib_and_nul_attempt_ids() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = json!({"engine": "0.18.0", "feature": "pg-cp-big", "bundle_name": "self"});
     journal.create_run("pg-cp-big", &manifest).unwrap();
     journal
@@ -836,7 +836,7 @@ fn pg_checkpoint_handles_oversized_16kib_and_nul_attempt_ids() {
 fn pg_head_snapshot_is_single_atomic_query_and_schema_matches_v3() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = sample_manifest("pg-atomic");
     journal.create_run("pg-atom-1", &manifest).unwrap();
     journal
@@ -1052,7 +1052,7 @@ fn assert_non_checkpoint_row_never_spoofs_mark(
 fn pg_read_stream_refuses_corrupt_rows_and_checkpoint_handles_missing_attempt_id() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = json!({"engine": "0.18.0", "feature": "pg-rs", "bundle_name": "self"});
     journal.create_run("pg-rs-1", &manifest).unwrap();
     let e1 = journal
@@ -1154,7 +1154,7 @@ fn pg_read_stream_refuses_corrupt_rows_and_checkpoint_handles_missing_attempt_id
 fn pg_projection_refuses_seq_zero_schema_repairs_bad_indexes_and_mock_rejects_nul_jsonb() {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
-    let journal = Journal::new(&store, &store, &store);
+    let journal = Journal::new(&store, &store, &store).unwrap();
     let manifest = json!({"run_id": "pg-cov-1", "feature": "f"});
     journal.create_run("pg-cov-1", &manifest).unwrap();
     let e1 = journal

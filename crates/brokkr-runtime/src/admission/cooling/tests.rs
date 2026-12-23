@@ -160,17 +160,6 @@ fn refused(rows: &[Row]) -> (Fixture, PathBuf) {
     (fixture, file)
 }
 
-/// Copy the fixture's compiled bundle under `/bundle-<name>`, for the
-/// entries that must seat different routes.
-fn copy_bundle(fixture: &Fixture, name: &str) {
-    let from = fixture.root.join("bundle");
-    let to = fixture.root.join(format!("bundle-{name}"));
-    std::fs::create_dir_all(to.join("roles")).unwrap();
-    for file in ["bundle.json", "policy.json", "roles/work.md"] {
-        std::fs::copy(from.join(file), to.join(file)).unwrap();
-    }
-}
-
 #[test]
 fn a_cooling_entry_is_not_admitted_and_its_lane_never_latches() {
     // A deliberate short end, not `LONG_WAIT` (#857): it is five minutes on
@@ -312,9 +301,9 @@ fn an_entry_on_a_route_with_no_row_is_admitted() {
 fn two_runs_at_the_same_event_seq_hold_both_routes() {
     let mut fixture = Fixture::new();
     fixture.seat("cloudy", "cloudy");
-    copy_bundle(&fixture, "cloud");
+    fixture.copy_bundle("cloud");
     fixture.seat("local", "local");
-    copy_bundle(&fixture, "spark");
+    fixture.copy_bundle("spark");
     fixture.queue_bundle("bundle-cloud");
     fixture.queue_bundle("bundle-spark");
     let file = fixture.declare(&declared());

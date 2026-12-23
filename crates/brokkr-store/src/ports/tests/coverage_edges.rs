@@ -11,9 +11,10 @@ use tempfile::tempdir;
 
 use super::sample_manifest;
 use crate::ports::{
-    EventLog, FsEventLog, NewEvent, SqliteCoordinationStore, SqliteProjectionStore,
+    CoordinationStore, EntryPin, EventLog, FsEventLog, NewEvent, ProjectionStore,
+    SqliteCoordinationStore, SqliteProjectionStore,
 };
-use crate::{Damage, StoreError};
+use crate::{Damage, EntryId, Generation, StoreError};
 use effect_started::effect_started_after;
 
 #[path = "../../../../../tests/support/effect_started.rs"]
@@ -907,7 +908,8 @@ fn append_ops_and_journal_seq_gap_edge_branches() {
             SqlitePorts::new(&store),
             SeqGapProjection(expected),
             SqlitePorts::new(&store),
-        );
+        )
+        .unwrap();
         journal.create_run(run_id, &manifest).unwrap();
         let err = journal
             .append_event(
@@ -1147,4 +1149,183 @@ fn assert_sqlite_ports_divergence_and_row_before_chain(
         ports.read_stream("sq-1", 6),
         Err(StoreError::RowBeforeChain { seq: 0, .. })
     ));
+}
+
+fn exercise_pinned_methods<C: CoordinationStore + ?Sized>(
+    store: &C,
+    tag: &str,
+    entries: (EntryId, EntryId),
+    generation: Generation,
+    pin: &EntryPin,
+) -> Vec<super::MemPinnedCall> {
+    let cooldown = format!("{tag}-sync");
+    store.mark_cooldown_pending(&cooldown, 1).unwrap();
+    store.mark_cooldown_pending("other", 1).unwrap();
+    let worker = format!("{tag}-worker");
+    let (adopt_entry, spawn_entry) = entries;
+    let adopt_reason = format!("{tag}-adopt");
+    let spawn_reason = format!("{tag}-spawn");
+    CoordinationStore::queue_adopt_port_pinned(
+        store,
+        adopt_entry,
+        &worker,
+        generation,
+        &format!("{tag}-lease"),
+        &adopt_reason,
+        Some(pin),
+    )
+    .unwrap();
+    CoordinationStore::queue_spawn_port_pinned(
+        store,
+        spawn_entry,
+        &worker,
+        generation,
+        &spawn_reason,
+        Some(pin),
+    )
+    .unwrap();
+    let mut loaded = Vec::new();
+    let count = CoordinationStore::sync_pending_cooldowns_for(
+        store,
+        Some(std::slice::from_ref(&cooldown)),
+        &mut |run, abandoned| {
+            assert_eq!(abandoned, None);
+            loaded.push(run.to_string());
+            Ok(vec![super::started_event(
+                run,
+                "cooldown",
+                "2026-12-07T00:00:00Z",
+            )])
+        },
+    )
+    .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(loaded, vec![cooldown]);
+    assert_eq!(
+        store.pending_cooldown_runs().unwrap(),
+        vec![("other".to_string(), 1)]
+    );
+    vec![
+        super::MemPinnedCall::Adopt {
+            entry: adopt_entry,
+            worker: worker.clone(),
+            generation,
+            expected_lease: format!("{tag}-lease"),
+            reason: adopt_reason,
+            pin: Some(pin.clone()),
+        },
+        super::MemPinnedCall::Spawn {
+            entry: spawn_entry,
+            worker,
+            generation,
+            reason: spawn_reason,
+            pin: Some(pin.clone()),
+        },
+    ]
+}
+
+#[test]
+fn default_scoped_sync_and_by_ref_forwarding_for_pinned_methods() {
+    let coord = super::MemCoordinationStore::default();
+    coord.mark_cooldown_pending("wanted", 1).unwrap();
+    coord.mark_cooldown_pending("other", 1).unwrap();
+    coord.mark_cooldown_pending("borrowed-sync", 1).unwrap();
+    let mut loaded = Vec::new();
+    let count = coord
+        .sync_pending_cooldowns_for(Some(&["wanted".to_string()]), &mut |run, abandoned| {
+            assert_eq!(abandoned, None);
+            loaded.push(run.to_string());
+            Ok(vec![super::started_event(
+                run,
+                "cooldown",
+                "2026-12-06T00:00:00Z",
+            )])
+        })
+        .unwrap();
+    assert_eq!(count, 0);
+    assert_eq!(loaded, vec!["wanted".to_string()]);
+    assert_eq!(
+        coord.pending_cooldown_runs().unwrap(),
+        vec![("borrowed-sync".to_string(), 1), ("other".to_string(), 1)]
+    );
+
+    let borrowed = &coord;
+    let pin = EntryPin::Claimed("borrowed-run".into());
+    let expected = exercise_pinned_methods(
+        &borrowed,
+        "borrowed",
+        (EntryId(11), EntryId(12)),
+        Generation(2),
+        &pin,
+    );
+    assert_eq!(coord.take_pinned_calls(), expected);
+}
+
+#[test]
+fn boxed_store_forwards_pinned_methods_and_scoped_sync() {
+    let coord = super::MemCoordinationStore::default();
+    let boxed: Box<super::MemCoordinationStore> = Box::new(coord);
+    let pin = EntryPin::NotClaimed;
+    let expected = exercise_pinned_methods(
+        &boxed,
+        "boxed",
+        (EntryId(21), EntryId(22)),
+        Generation(3),
+        &pin,
+    );
+    assert_eq!(boxed.take_pinned_calls(), expected);
+}
+
+#[test]
+fn journal_scoped_sync_passes_only_the_listed_runs_to_the_loader() {
+    let dir = tempdir().unwrap();
+    let journal = super::slice2b::open_split_dyn(dir.path());
+    let manifest = super::sample_manifest("scoped-sync");
+    journal
+        .start_run(
+            "run-scoped",
+            &manifest,
+            NewEvent {
+                event_type: brokkr_core::envelope::EventType::RunStarted,
+                payload: serde_json::json!({"feature": "scoped-sync", "manifest": manifest}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-06T00:00:01Z",
+            },
+        )
+        .unwrap();
+    journal
+        .coordination()
+        .mark_cooldown_pending("run-scoped", 1)
+        .unwrap();
+    journal
+        .coordination()
+        .mark_cooldown_pending("run-other", 1)
+        .unwrap();
+    let inserted = journal
+        .sync_pending_cooldowns_for(&["run-scoped".to_string()])
+        .unwrap();
+    assert_eq!(inserted, 0);
+    assert_eq!(
+        journal.coordination().pending_cooldown_runs().unwrap(),
+        vec![("run-other".to_string(), 1)]
+    );
+}
+
+#[test]
+fn projection_rebuild_reports_a_missing_projection_table() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("index.db");
+    let proj = SqliteProjectionStore::open(&path).unwrap();
+    let log = FsEventLog::open(dir.path().join("runs")).unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DROP TABLE projected_events;")
+        .unwrap();
+    assert!(proj.list_runs().unwrap().is_empty());
+    let err = proj.rebuild_from(&log).unwrap_err();
+    assert!(
+        matches!(err, StoreError::Sqlite(_)) && err.to_string().contains("projected_events"),
+        "expected the missing projection table to surface as Sqlite naming it, got {err:?}"
+    );
 }

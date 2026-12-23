@@ -1,0 +1,48 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as ext-read-default.requests/req-1.json $.messages[0].content",
+    "chars": 6761,
+    "sha256": "84bfe10875096786e86f9ea3d93a343b06f8ff7e41aa1fe9ffbb2965330b1443"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "read",
+      "arguments": "{\"path\":\"/etc/hostname\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "Read file /etc/hostname, lines 1-1\n1: ripper"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

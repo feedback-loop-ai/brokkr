@@ -1,0 +1,13 @@
+{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/var/tmp/probe-grok/work/l1-partial","session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","model":"grok-4.7","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Count from 1 to 5, one number per line."}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"1"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\n"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"2"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\n"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"3"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\n"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"4"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"\n"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"5"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","timestamp_ms":1797073508066}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"1\n2\n3\n4\n5"}]},"session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce"}
+{"type":"result","subtype":"success","duration_ms":1666,"duration_api_ms":1666,"is_error":false,"result":"1\n2\n3\n4\n5","session_id":"01a269ed-9028-76d1-9429-8bc8847f25ce","request_id":"bbd7bed6-74a7-47f0-893e-dd1ac6d1979e","usage":{"inputTokens":6506,"outputTokens":38,"cacheReadTokens":10112,"cacheWriteTokens":0,"reasoningTokens":29}}

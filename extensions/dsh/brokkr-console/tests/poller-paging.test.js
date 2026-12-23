@@ -14,14 +14,14 @@ import { pollerOf } from '../lib/host/poller.js'
 import { ONE_HEARTH } from '../lib/host/readouts.js'
 import { buttons, findAll, mountClient, textOf } from './support/client.js'
 import { OTHER, attached, heard, realmsDoc, runOf, runningOf, windowOf } from './support/poller.js'
-import { fleetDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
+import { commandOf, fleetDoc, json, row, runViewDoc, stubBrokkr } from './support/world.js'
 
 test('a world of four hearths of two thousand runs each is read a window a hearth, well under the bound, and the page says more', async () => {
   const names = ['alpha', 'beta', 'gamma', 'delta']
   const page = windowOf(Array.from({ length: FLEET_WINDOW }, (_, index) => runOf('alpha', index)), `needs-you:${FLEET_WINDOW}:alpha-run-0099`)
   // The page is what a windowed read hands back; a read without --limit would be the whole 2,000-run world, past the bound.
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(names))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(names))] },
     { match: ['runs', `--limit=${FLEET_WINDOW}`], responses: [json(page)] },
     { match: ['runs'], responses: [{ bytes: 16 * 1024 * 1024 + 1 }] },
   ], { maxBytes: 16 * 1024 * 1024 })
@@ -34,7 +34,7 @@ test('a world of four hearths of two thousand runs each is read a window a heart
     names.map((name) => [name, FLEET_WINDOW, page.next]),
   )
 
-  const reads = brokkr.calls().filter((argv) => argv[0] === 'runs')
+  const reads = brokkr.calls().filter((argv) => commandOf(argv) === 'runs')
   assert.equal(reads.length, names.length)
   assert.deepEqual(reads.flatMap((argv) => argv.filter((word) => word.startsWith('--db='))).sort(), names.map((name) => `--db=/hearths/${name}/forge.db`).sort())
   assert.ok(reads.every((argv) => argv.includes(`--limit=${FLEET_WINDOW}`)))
@@ -60,7 +60,7 @@ test('a hearth’s next page is read only when asked, appended in order, and a r
   const alphaNext = windowOf([runOf('alpha', 2), runOf('alpha', 3)], null)
   const betaPage = windowOf([runOf('beta', 0)], null)
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(names))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(names))] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(alphaFirst), json(alphaNext), json(alphaChanged)] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [json(betaPage)] },
   ])
@@ -72,7 +72,7 @@ test('a hearth’s next page is read only when asked, appended in order, and a r
 
   receive({ type: 'more', realm: 'alpha' })
   const more = await heard(client)
-  const alphaReads = () => brokkr.calls().filter((argv) => argv[0] === 'runs' && argv.includes('--db=/hearths/alpha/forge.db'))
+  const alphaReads = () => brokkr.calls().filter((argv) => commandOf(argv) === 'runs' && argv.includes('--db=/hearths/alpha/forge.db'))
   assert.deepEqual(alphaReads().at(-1), ['runs', '--json', '--db=/hearths/alpha/forge.db', `--limit=${FLEET_WINDOW}`, `--after=${alphaFirst.next}`])
   const appended = more.fleet.hearths.find((hearth) => hearth.realm === 'alpha')
   assert.deepEqual(appended.runs.map((row) => row.run_id), [...alphaFirst.runs, ...alphaNext.runs].map((row) => row.run_id))
@@ -99,7 +99,7 @@ test('a one-hearth world is read without --db, as the run hint names no journal'
   const brokkr = stubBrokkr([{ match: ['runs'], responses: [json(page)] }])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
-  assert.deepEqual(brokkr.calls().filter((argv) => argv[0] === 'runs'), [['runs', '--json', `--limit=${FLEET_WINDOW}`]])
+  assert.deepEqual(brokkr.calls().filter((argv) => commandOf(argv) === 'runs'), [['runs', '--json', `--limit=${FLEET_WINDOW}`]])
   assert.deepEqual(client.sent[0].fleet.hearths.map((hearth) => [hearth.realm, hearth.journal, hearth.next]), [[ONE_HEARTH, null, null]])
 })
 
@@ -118,7 +118,7 @@ test('one-hearth Show more appends a second page', async () => {
   const more = await heard(client)
   assert.deepEqual(more.fleet.hearths[0].runs.map((row) => row.run_id), [...first.runs, ...second.runs].map((row) => row.run_id))
   assert.equal(more.fleet.hearths[0].next, null)
-  assert.deepEqual(brokkr.calls().filter((argv) => argv[0] === 'runs').at(-1), ['runs', '--json', `--limit=${FLEET_WINDOW}`, `--after=${first.next}`])
+  assert.deepEqual(brokkr.calls().filter((argv) => commandOf(argv) === 'runs').at(-1), ['runs', '--json', `--limit=${FLEET_WINDOW}`, `--after=${first.next}`])
 })
 
 test('a refresh keeps a previously visible page-boundary run reachable', async () => {
@@ -178,7 +178,7 @@ test('a running second-page run refreshes behind 100 parked runs', async () => {
   const second = windowOf([running], null)
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -207,13 +207,13 @@ test('equivalent journal paths name one hearth and read one first page', async (
   }
   const page = windowOf([runOf('alpha', 0)], null)
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(aliased)] },
+    { match: ['system', 'realms'], responses: [json(aliased)] },
     { match: ['runs'], responses: [json(page)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
   assert.deepEqual(client.sent[0].fleet.hearths.map((hearth) => [hearth.realm, hearth.runs.length, hearth.next]), [['alpha+beta', 1, null]])
-  assert.deepEqual(brokkr.calls().filter((argv) => argv[0] === 'runs'), [['runs', '--json', '--db=/hearths/a/forge.db', `--limit=${FLEET_WINDOW}`]])
+  assert.deepEqual(brokkr.calls().filter((argv) => commandOf(argv) === 'runs'), [['runs', '--json', '--db=/hearths/a/forge.db', `--limit=${FLEET_WINDOW}`]])
 })
 
 test('simultaneous Show more requests cannot duplicate rows after refresh', async () => {
@@ -252,7 +252,7 @@ test('a refused hearth keeps its detail while another hearth still lists', async
   const names = ['alpha', 'beta']
   const words = 'brokkr runs was refused: the journal could not be read'
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(names))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(names))] },
     { match: ['runs', '--db=/hearths/alpha/forge.db'], responses: [json(windowOf([runOf('alpha', 0)], null))] },
     { match: ['runs', '--db=/hearths/beta/forge.db'], responses: [{ stderr: words, code: 1 }] },
   ])
@@ -267,7 +267,7 @@ test('a --db read that names more than one hearth is refused as a shape, not pai
   const names = ['alpha', 'beta']
   const many = fleetDoc([['alpha', [row()]], ['beta', [row({ run_id: OTHER, title: 'Lane detection v2' })]]])
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(names))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(names))] },
     { match: ['runs'], responses: [json(many)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
@@ -292,7 +292,7 @@ test('a refused next page reaches the client as Brokkr’s words, and appends no
   receive({ type: 'more', realm: ONE_HEARTH })
   const refused = await heard(client)
   assert.deepEqual([refused.type, refused.message], ['error', words])
-  assert.deepEqual(brokkr.calls().filter((argv) => argv[0] === 'runs').at(-1), ['runs', '--json', `--limit=${FLEET_WINDOW}`, `--after=${first.next}`])
+  assert.deepEqual(brokkr.calls().filter((argv) => commandOf(argv) === 'runs').at(-1), ['runs', '--json', `--limit=${FLEET_WINDOW}`, `--after=${first.next}`])
 
   sent.length = 0
   receive({ type: 'more', realm: ONE_HEARTH })
@@ -307,7 +307,7 @@ test('an open run stays readable when a new arrival moves the page boundary', as
   const shifted = windowOf([runOf('alpha', 9), runOf('alpha', 0)], 'needs-you:2:alpha-run-0000')
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), json(second), json(first), json(shifted)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 }))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 }))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -326,7 +326,7 @@ test('an open run stays readable when a new arrival moves the page boundary', as
   const [update] = client.sent.filter((message) => message.type === 'run')
   assert.equal(update.run.view.summary.seq, 12)
   assert.equal(update.run.listed, undefined)
-  assert.equal(brokkr.calls().filter((argv) => argv[0] === 'inspect').length, 2)
+  assert.equal(brokkr.calls().filter((argv) => commandOf(argv) === 'runs inspect').length, 2)
 })
 
 test('Show more publishes its appended page when a poll finishes during the read', async () => {
@@ -373,7 +373,7 @@ test('journal identity preserves OS resolution of a symlink followed by dot-dot'
     ],
   }
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realms)] },
+    { match: ['system', 'realms'], responses: [json(realms)] },
     { match: ['runs', `--db=${real}`], responses: [json(windowOf([runOf('alpha', 0)], null))] },
     { match: ['runs', `--db=${lexical}`], responses: [json(windowOf([{ ...runOf('alpha', 0), title: 'wrong-journal' }], null))] },
     { match: ['runs'], responses: [json(windowOf([runOf('beta', 0)], null))] },
@@ -432,7 +432,7 @@ test('a paged open run pushes one update for one head change across four polls',
   const second = windowOf([running], null)
   const brokkr = stubBrokkr([
     { match: ['runs'], responses: [json(first), json(second), json(first)] },
-    { match: ['inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
+    { match: ['runs', 'inspect'], responses: [json(runViewDoc({ seq: 12 })), json(runViewDoc({ seq: 13 }))] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
   const client = await attached(poller, { view: 'realm', realm: ONE_HEARTH, run: null })
@@ -458,7 +458,7 @@ async function pagedJoined(lengths) {
   const firstPage = windowOf(Array.from({ length: FLEET_WINDOW }, (_, index) => runOf('alpha', index)), `needs-you:${FLEET_WINDOW}:alpha-run-0099`)
   const lastPage = windowOf([runOf('alpha', FLEET_WINDOW)], null)
   const brokkr = stubBrokkr([
-    { match: ['realms'], responses: [json(realmsDoc(names, () => '/hearths/shared.db'))] },
+    { match: ['system', 'realms'], responses: [json(realmsDoc(names, () => '/hearths/shared.db'))] },
     { match: ['runs', '--db=/hearths/shared.db'], responses: [json(firstPage), json(lastPage), json(firstPage)] },
   ])
   const poller = pollerOf({ brokkr: brokkrOf(brokkr.config), pollMs: 60_000 })
@@ -468,7 +468,7 @@ async function pagedJoined(lengths) {
   const screen = client.sent.splice(0)[0].fleet.hearths.map((hearth) => [hearth.realm, hearth.runs.length, hearth.next])
   client.receive({ type: 'more', realm: label })
   const more = await heard(client)
-  return { label, firstPage, screen, more, poller, client, reads: brokkr.calls().filter((argv) => argv[0] === 'runs') }
+  return { label, firstPage, screen, more, poller, client, reads: brokkr.calls().filter((argv) => commandOf(argv) === 'runs') }
 }
 
 test('the bound is a realm name’s, not the joined hearth label’s: labels of 256 and 257 characters both page and are kept', async () => {

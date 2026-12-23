@@ -765,7 +765,7 @@ fn replay_lift_rejects_malformed_attribution_and_timestamp() {
 #[test]
 fn replay_does_not_authorize_an_unrecorded_later_round_for_a_legacy_lift() {
     use brokkr_store::ports::{
-        DynJournal, FsEventLog, Journal, SqliteCoordinationStore, SqliteProjectionStore,
+        DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
     };
 
     let now = stamp("2026-11-01T00:00:00Z");
@@ -802,7 +802,8 @@ fn replay_does_not_authorize_an_unrecorded_later_round_for_a_legacy_lift() {
     let log = FsEventLog::open(dir.path().join("runs")).unwrap();
     let project = SqliteProjectionStore::open(dir.path().join("index.db")).unwrap();
     let coord = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
-    let journal: DynJournal = Journal::new(Box::new(log), Box::new(project), Box::new(coord));
+    let journal: DynJournal =
+        DynJournal::new(Box::new(log), Box::new(project), Box::new(coord)).unwrap();
     journal
         .event_log()
         .import_run_stream(&run_id, &json!({}), &events)

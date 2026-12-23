@@ -548,3 +548,37 @@ fn port_pass_surfaces_reconcile_launching_entry_error() {
     .unwrap_err();
     assert!(matches!(err, brokkr_runtime::launch::LaunchError::Store(_)));
 }
+
+#[test]
+fn take_dispatch_refuses_alias_retargeted_between_open_and_take() {
+    use brokkr_runtime::dispatch::take_dispatch;
+    use brokkr_store::{Store, StoreError};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let target_a = tmp.path().join("target-a.db");
+    let target_b = tmp.path().join("target-b.db");
+    let link = tmp.path().join("journal-link.db");
+
+    let mut owner_a = Store::open(&target_a).unwrap();
+    let holder_a = take_dispatch(&mut owner_a).unwrap().unwrap();
+    let mut owner_b = Store::open(&target_b).unwrap();
+    std::os::unix::fs::symlink(&target_a, &link).unwrap();
+
+    // Open through `link -> target_a`, then retarget `link -> target_b` before
+    // `take_dispatch`: the open descriptor still writes `target_a`, so locking
+    // `target_b` must refuse with JournalIdentityChanged.
+    let mut opened_via_link = Store::open(&link).unwrap();
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target_b, &link).unwrap();
+
+    let err = take_dispatch(&mut opened_via_link).unwrap_err();
+    assert!(
+        matches!(err, StoreError::JournalIdentityChanged(ref p) if p == &link),
+        "expected JournalIdentityChanged for retargeted open store, got: {err:?}"
+    );
+    assert_eq!(
+        owner_a.dispatch_holder().unwrap().map(|(g, _, _)| g),
+        Some(holder_a.generation)
+    );
+    assert!(take_dispatch(&mut owner_b).unwrap().is_ok());
+}

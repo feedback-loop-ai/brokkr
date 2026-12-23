@@ -8,11 +8,12 @@
 use std::cell::Cell;
 use std::io::Write;
 use std::os::fd::OwnedFd;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rustix::fs::{AtFlags, Mode};
 
 use crate::engine::broker::admission::STAGED;
+use crate::engine::broker::inventory::Budget;
 use crate::engine::broker::root::{Step, PRIOR};
 
 /// What the next seal on a root this thread opened does at its final steps
@@ -34,11 +35,11 @@ use crate::engine::broker::root::{Step, PRIOR};
 /// ([`Late::PriorDirectoryRetiring`]);
 /// once renamed in, spends the time given, fails as its directory sync
 /// failing would, or fails so with the directory's write permission taken,
-/// or fails so and then fails the sync of its undoing too, or waits out the
-/// seal's own deadline and then fails that sync (M2 of run four's second
-/// review; #1099 F1); as it retires the record that stood, spends the time
-/// given, fails as the removal of its prior name failing would, or waits
-/// out the seal's own deadline and then fails the sync of its undoing; and
+/// or fails so and then fails the sync of its undoing too, or expires the
+/// seal's budget at the next check and then fails that sync (M2 of run four's
+/// second review; #1099 F1); as it retires the record that stood, spends the
+/// time given, fails as the removal of its prior name failing would, or
+/// expires the budget and then fails the sync of its undoing; and
 /// once
 /// committed, fails as its last directory sync failing would (R1, U8a2c).
 #[derive(Debug, Clone, Copy)]
@@ -66,8 +67,8 @@ pub(super) enum Late {
     FailCommitted,
     DenyCommitted,
     FailUndone,
-    OutlastUndone(Instant),
-    OutlastRetiring(Instant),
+    OutlastUndone,
+    OutlastRetiring,
     Undoing,
     SleepRetiring(Duration),
     FailRetiring,
@@ -210,8 +211,11 @@ pub(super) fn late(step: Step, dir: &OwnedFd, staged: &str) -> std::io::Result<(
             LATE.set(Some(Late::Undoing));
             return Err(std::io::Error::other("the directory sync failed"));
         }
-        (Step::Committed, Some(Late::OutlastUndone(deadline)))
-        | (Step::Retiring, Some(Late::OutlastRetiring(deadline))) => outlast(deadline),
+        (Step::Committed, Some(Late::OutlastUndone))
+        | (Step::Retiring, Some(Late::OutlastRetiring)) => {
+            Budget::expire_next_check();
+            LATE.set(Some(Late::Undoing));
+        }
         (Step::Committed, Some(Late::FailCommitted))
         | (Step::Undone, Some(Late::Undoing))
         | (Step::Final, Some(Late::FailFinal)) => {
@@ -220,15 +224,6 @@ pub(super) fn late(step: Step, dir: &OwnedFd, staged: &str) -> std::io::Result<(
         (_, armed) => LATE.set(armed),
     }
     Ok(())
-}
-
-/// The seal waits until its own `deadline` has passed, once committed or as
-/// it retires, so it is late only there however long the steps before took,
-/// and the sync of the undo that follows fails (#1099 F1, F2).
-fn outlast(deadline: Instant) {
-    let left = deadline.saturating_duration_since(Instant::now());
-    std::thread::sleep(left + Duration::from_millis(1));
-    LATE.set(Some(Late::Undoing));
 }
 
 /// The prior name of the record `name` in `dir` removed, as a hand would.

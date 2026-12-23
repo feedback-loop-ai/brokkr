@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::Status;
 use thiserror::Error;
 
@@ -14,7 +14,7 @@ use crate::{
 #[derive(Debug, Error)]
 pub enum StoreError {
     #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
+    Sqlite(#[source] rusqlite::Error),
     #[error("json: {0}")]
     Json(#[from] serde_json::Error),
     /// A journal its own bytes say is damaged, the one refusal every read
@@ -123,6 +123,29 @@ pub enum StoreError {
         #[source]
         source: Box<StoreError>,
     },
+    /// A fenced append for `run_id` rolled back before commit because updating
+    /// projections inside the fencing transaction failed. Nothing was recorded.
+    #[error(
+        "fenced append for run '{run_id}' rolled back after projection update failed ({source}); nothing was recorded"
+    )]
+    FencedAppendRolledBack {
+        run_id: String,
+        #[source]
+        source: Box<StoreError>,
+    },
+    /// A split-topology fenced append durably committed `envelope` to the event
+    /// log wholly before any successor tenure began, and closing the
+    /// coordination fence then failed at `COMMIT`. The event is durable.
+    #[error(
+        "fenced append for run '{}' committed at seq {}, but closing the coordination fence failed ({source})",
+        envelope.run_id,
+        envelope.seq
+    )]
+    FencedAppendLanded {
+        envelope: Box<EventEnvelope>,
+        #[source]
+        source: Box<StoreError>,
+    },
     /// An event log or projection update diverges from this store's local
     /// `runs`/`events` state.
     #[error("event log for run '{run_id}' diverges from local store state")]
@@ -153,6 +176,35 @@ pub enum StoreError {
     /// A symlink was encountered where a regular file or directory was required.
     #[error("refusing symlink at '{}'", .0.display())]
     SymlinkRefused(PathBuf),
+    /// A SQLite journal file has more than one hard link (`st_nlink > 1`),
+    /// which gives each name its own WAL and can corrupt the database
+    /// (decision 0156 ruling 7).
+    #[error(
+        "refusing hard-linked SQLite journal '{}' ({links} links): SQLite gives each name its own WAL and can corrupt the database",
+        path.display()
+    )]
+    HardLinkRefused { path: PathBuf, links: u64 },
+    /// The opened or locked journal no longer matches the observed file.
+    #[error("refusing SQLite journal '{}': file changed identity while opening or locking", .0.display())]
+    JournalIdentityChanged(PathBuf),
+    /// A split server cannot guard a write on the session that holds its lock.
+    #[error("the server configuration cannot route the request through its held lock sessions")]
+    SplitSessionUnsupported,
+    /// Another client holds an active run lock session conflicting with this request.
+    #[error("another client holds an active run lock session that conflicts with this request")]
+    RunLockHeld,
+    /// Multiple held run lock sessions were presented for a single-session operation.
+    #[error("multiple held run lock sessions were presented for a single-session operation")]
+    MultipleRunSessions,
+    /// The backend session holding an acquired advisory lock was lost; nothing
+    /// was written (decision 0156 ruling 4).
+    #[error("the backend lock session was lost; nothing was written")]
+    LockLost,
+    /// The backend connection failed while confirming a transaction commit;
+    /// the write may have committed and the session is now closed (decision
+    /// 0156 ruling 4).
+    #[error("the backend commit outcome is indeterminate (the write may have committed): {0}")]
+    CommitIndeterminate(String),
     /// A storage path was empty or held a NUL byte and could not be bound.
     #[error("invalid storage path '{}'", .0.display())]
     InvalidPath(PathBuf),
@@ -172,6 +224,46 @@ pub enum StoreError {
         "provider cool-down field '{field}' value {value} exceeds 64-bit integer bound; nothing was written"
     )]
     CooldownFieldOutOfRange { field: &'static str, value: u64 },
+    /// A storage composition or fenced append outside the supported real
+    /// topologies (decision 0156, 2026-12-15 ruling); nothing was written.
+    #[error(transparent)]
+    UnsupportedTopology(#[from] TopologyRefusal),
+}
+
+/// Why a storage port composition or route-fenced append was refused as an
+/// unsupported topology (decision 0156, 2026-12-15 ruling).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum TopologyRefusal {
+    /// Separately opened PostgreSQL port handles, or handles from different
+    /// `PgStore` instances, were combined in a journal or fenced append.
+    #[error(
+        "mixed PostgreSQL store handles: event log, projection, and coordination must belong \
+         to one PgStore instance; nothing was written"
+    )]
+    MixedStoreHandles,
+    /// A second route fence was opened on a thread already holding one.
+    #[error("nested route fences on one thread are unsupported; nothing was written")]
+    NestedRouteFence,
+    /// A coordination store is already bound to a different event log
+    /// (decision 0156, 2026-12-15 second ruling).
+    #[error(
+        "coordination store is already bound to a different event log; \
+         each coordination store serves one event log; nothing was written"
+    )]
+    EventLogMismatch,
+}
+
+impl From<rusqlite::Error> for StoreError {
+    fn from(error: rusqlite::Error) -> Self {
+        match error {
+            rusqlite::Error::SqliteFailure(code, _)
+                if code.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_COMMITHOOK =>
+            {
+                Self::LockLost
+            }
+            error => Self::Sqlite(error),
+        }
+    }
 }
 
 impl StoreError {

@@ -1,0 +1,1 @@
+{"steps":[{"calls":[{"name":"muse.bash","arguments":{"command":"rm -rf victim && echo removed","description":"remove dir"}},{"name":"muse.bash","arguments":{"command":"curl -sS -m 5 http://127.0.0.1:9/ || echo curl-failed","description":"net"}}]},{"text":"DONE-RM"}],"side":"OK"}

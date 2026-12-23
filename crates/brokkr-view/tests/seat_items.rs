@@ -164,7 +164,11 @@ fn a_working_codex_seat_counts_its_items_live_at_every_checkpoint() {
     ];
     for &(prefix, text, absent, turns) in expected {
         let view = run_view(&full[..prefix], None);
-        assert_eq!(view.participants[0].status, "working", "prefix {prefix}");
+        assert_eq!(
+            view.participants[0].status,
+            brokkr_view::SeatStatus::Working,
+            "prefix {prefix}"
+        );
         assert_eq!(
             view.participants[0].turns_cell.text, text,
             "prefix {prefix}"
@@ -234,13 +238,16 @@ fn a_retried_seat_takes_its_turns_from_the_max_and_its_items_from_the_sum() {
 
     let view = run_view(&journal.0[..failed], None);
     assert_eq!(view.participants[0].attempts, 1);
-    assert_eq!(view.participants[0].status, "failed");
+    assert_eq!(view.participants[0].status, brokkr_view::SeatStatus::Failed);
     assert_eq!(view.participants[0].turns, Some(1));
     assert_eq!(view.participants[0].turns_cell.text, "1 · 3 items");
 
     let view = run_view(&journal.0, None);
     assert_eq!(view.participants[0].attempts, 2);
-    assert_eq!(view.participants[0].status, "working");
+    assert_eq!(
+        view.participants[0].status,
+        brokkr_view::SeatStatus::Working
+    );
     assert_eq!(view.participants[0].turns, Some(1));
     assert_eq!(view.participants[0].turns_cell.text, "1 · 5 items");
 }

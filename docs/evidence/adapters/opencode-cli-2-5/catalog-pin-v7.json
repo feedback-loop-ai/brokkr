@@ -1,0 +1,339 @@
+[
+ {
+  "info": {
+   "id": "alibaba-token-plan",
+   "name": "Alibaba Token Plan",
+   "activation": "auto",
+   "package": "@opencode/ai/providers/alibaba/chat",
+   "settings": {
+    "baseURL": "https://token-plan.maas.qwencloudapi.com/compatible-mode/v1"
+   }
+  },
+  "models": [
+   {
+    "id": "glm-5.4",
+    "modelID": "glm-5.4",
+    "providerID": "alibaba-token-plan",
+    "type": "chat",
+    "name": "GLM-5.4",
+    "compatibility": {
+     "reasoningField": "reasoning_content"
+    },
+    "family": "glm",
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [
+     {
+      "id": "low",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "low"
+      }
+     },
+     {
+      "id": "high",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "high"
+      }
+     },
+     {
+      "id": "max",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "max"
+      }
+     }
+    ],
+    "time": {
+     "released": 1795392000000
+    },
+    "cost": [
+     {
+      "input": 0,
+      "output": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 1048576,
+     "output": 131072
+    }
+   },
+   {
+    "id": "qwen4-max",
+    "modelID": "qwen4-max",
+    "providerID": "alibaba-token-plan",
+    "type": "chat",
+    "name": "Qwen4 Max",
+    "compatibility": {
+     "reasoningField": "reasoning_content"
+    },
+    "family": "qwen-max",
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text",
+      "image",
+      "video",
+      "pdf"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [
+     {
+      "id": "none",
+      "settings": {
+       "enableThinking": false
+      }
+     },
+     {
+      "id": "low",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "low"
+      }
+     },
+     {
+      "id": "high",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "high"
+      }
+     },
+     {
+      "id": "xhigh",
+      "settings": {
+       "enableThinking": true,
+       "reasoningEffort": "xhigh"
+      }
+     }
+    ],
+    "time": {
+     "released": 1794787200000
+    },
+    "cost": [
+     {
+      "input": 0,
+      "output": 0,
+      "cache": {
+       "read": 0,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 1000000,
+     "output": 262144
+    }
+   }
+  ],
+  "environment": [
+   "ALIBABA_TOKEN_PLAN_API_KEY"
+  ]
+ },
+ {
+  "info": {
+   "id": "deepseek",
+   "name": "DeepSeek",
+   "activation": "auto",
+   "package": "@opencode/ai/providers/deepseek",
+   "settings": {
+    "baseURL": "https://api.deepseek.com"
+   }
+  },
+  "models": [
+   {
+    "id": "deepseek-v4-pro",
+    "modelID": "deepseek-v4-pro",
+    "providerID": "deepseek",
+    "type": "chat",
+    "name": "DeepSeek V4 Pro",
+    "compatibility": {
+     "reasoningField": "reasoning_content",
+     "maxTokensField": "max_tokens"
+    },
+    "family": "deepseek-pro",
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [
+     {
+      "id": "none",
+      "body": {
+       "thinking": {
+        "type": "disabled"
+       }
+      }
+     },
+     {
+      "id": "low",
+      "settings": {
+       "reasoningEffort": "low"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     },
+     {
+      "id": "high",
+      "settings": {
+       "reasoningEffort": "high"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     },
+     {
+      "id": "max",
+      "settings": {
+       "reasoningEffort": "max"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     }
+    ],
+    "time": {
+     "released": 1786579200000
+    },
+    "cost": [
+     {
+      "input": 0.66,
+      "output": 1.98,
+      "cache": {
+       "read": 0.022,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    }
+   },
+   {
+    "id": "deepseek-flash",
+    "modelID": "deepseek-flash",
+    "providerID": "deepseek",
+    "type": "chat",
+    "name": "DeepSeek V4.1 Flash 1017",
+    "compatibility": {
+     "reasoningField": "reasoning_content",
+     "maxTokensField": "max_tokens"
+    },
+    "family": "deepseek-flash",
+    "capabilities": {
+     "tools": true,
+     "input": [
+      "text",
+      "image"
+     ],
+     "output": [
+      "text"
+     ],
+     "temperature": true
+    },
+    "variants": [
+     {
+      "id": "none",
+      "body": {
+       "thinking": {
+        "type": "disabled"
+       }
+      }
+     },
+     {
+      "id": "low",
+      "settings": {
+       "reasoningEffort": "low"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     },
+     {
+      "id": "high",
+      "settings": {
+       "reasoningEffort": "high"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     },
+     {
+      "id": "max",
+      "settings": {
+       "reasoningEffort": "max"
+      },
+      "body": {
+       "thinking": {
+        "type": "enabled"
+       }
+      }
+     }
+    ],
+    "time": {
+     "released": 1792195200000
+    },
+    "cost": [
+     {
+      "input": 0.15,
+      "output": 0.6,
+      "cache": {
+       "read": 0.003,
+       "write": 0
+      }
+     }
+    ],
+    "status": "active",
+    "enabled": true,
+    "limit": {
+     "context": 1048576,
+     "output": 393216
+    }
+   }
+  ],
+  "environment": [
+   "DEEPSEEK_API_KEY"
+  ]
+ }
+]

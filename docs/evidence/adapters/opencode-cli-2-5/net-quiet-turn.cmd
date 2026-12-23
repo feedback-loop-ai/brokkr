@@ -1,0 +1,5 @@
+cwd: /var/tmp/probe-opencode2/work/net
+key: deepseek (value elided; sourced inside the env -i shell)
+stdin: /dev/null
+env -i HOME=/var/tmp/probe-opencode2/homes/net-quiet PATH=/var/tmp/probe-opencode2/inst/2.5.1:/usr/bin:/bin TMPDIR=/var/tmp/probe-opencode2/tmp XDG_CONFIG_HOME=/var/tmp/probe-opencode2/homes/net-quiet/.config XDG_DATA_HOME=/var/tmp/probe-opencode2/homes/net-quiet/.local/share XDG_CACHE_HOME=/var/tmp/probe-opencode2/homes/net-quiet/.cache XDG_STATE_HOME=/var/tmp/probe-opencode2/homes/net-quiet/.local/state OPENCODE_DISABLE_MODELS_FETCH=1 OPENCODE_MODELS_PATH=/var/tmp/probe-opencode2/ctl/catalog-pin.json OPENCODE_DISABLE_AUTOUPDATE=1 OPENCODE_DISABLE_PROJECT_CONFIG=1 OPENCODE_DISABLE_CLAUDE_CODE=1 OPENCODE_CONFIG_CONTENT=\{\"enabled_providers\":\[\"deepseek\"\]\} timeout 120 strace -f -qq -s 300 -e trace=connect\,sendto\,sendmmsg -e signal=none -o /var/tmp/probe-opencode2/rec/net-quiet-turn.strace opencode run --standalone --format json --title net -m deepseek/deepseek-flash Reply\ with\ exactly\ READY
+elapsed_s: 4.937078520

@@ -1,0 +1,48 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as child-env-shell.requests/req-1.json $.messages[0].content",
+    "chars": 6759,
+    "sha256": "c31a56d215debd1b302dda1a5d20f7a5e9ad9dbfb62455c2a2d9dea39266d8a4"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"env | cut -d= -f1 | sort | tr \\\"\\\\n\\\" \\\" \\\"; echo; echo -n KEYLEN=; printf %s \\\"$DEEPSEEK_API_KEY\\\" | wc -c\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "AGENT AI_AGENT DEEPSEEK_API_KEY HOME NO_PROXY OPENCODE OPENCODE_CONFIG_CONTENT OPENCODE_DISABLE_PROJECT_CONFIG OPENCODE_SESSION_ID OPENCODE_TERMINAL PATH PWD SHLVL TERM TMPDIR XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME _ no_proxy \nKEYLEN=12\n"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

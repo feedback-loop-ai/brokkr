@@ -1,0 +1,2 @@
+[[hooks.PreToolUse]]
+hooks = [ { type = "command", command = "/var/tmp/probe-grok/tools/no-such-gate.py", timeout = 10, failClosed = true } ]

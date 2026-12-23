@@ -33,9 +33,11 @@ pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Resul
         return Err(launch::LaunchError::EntryWithDispatch.into());
     }
     let backend = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.launch.db.clone(),
         args.launch.realms.is_some(),
+        args.launch.delivery.secrets_file.as_deref(),
     )?;
     if let RunBackend::Port(target) = backend {
         return run_in_port(workspace, args, &target, viewer);
@@ -218,9 +220,11 @@ fn resolved(
 /// its run view on a terminal (#508).
 pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) -> Result<ExitCode> {
     let backend = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),
+        args.delivery.secrets_file.as_deref(),
     )?;
     if let RunBackend::Port(target) = backend {
         let layout = Layout::discover(workspace)?;
@@ -278,14 +282,17 @@ pub(crate) fn conclude(
         by_ref,
         mut journal,
         store,
+        secrets_file,
     }: ConcludeArgs,
 ) -> Result<ExitCode> {
     let by = (by_run, by_realm, by_ref);
     let cause = typed_cause(Verb::Conclude, cause.as_deref(), &by)?;
     let backend = resolve_run_backend(
+        workspace,
         store.as_deref(),
         journal.db.clone(),
         journal.realms.is_some(),
+        secrets_file.as_deref(),
     )?;
     let operator = operator_name();
     let named = Named {
@@ -352,9 +359,11 @@ pub(crate) fn operator(workspace: &Path, mut args: OperatorArgs) -> Result<ExitC
     // Resolve `--store` / `BROKKR_STORE_URL` FIRST so every operator verb
     // honours the selected backend and never falls through to workspace SQLite.
     let resolved = resolve_run_backend(
+        workspace,
         args.store.as_deref(),
         args.journal.db.clone(),
         args.journal.realms.is_some(),
+        args.member.delivery.secrets_file.as_deref(),
     );
     let port_target = match resolved? {
         RunBackend::Port(target) => Some(target),

@@ -13,41 +13,42 @@
 //! cross-run write contention.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs::{self, File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
-use serde::Serialize;
 use serde_json::Value;
 
 use crate::{damage, import, Damage, StoreError};
 
 mod lock_io;
+mod publish;
 mod tip;
 
 #[cfg(test)]
 pub(super) use lock_io::open_lock_at_with;
 pub(super) use lock_io::open_lock_exclusive;
-use lock_io::{
-    open_create_lock, open_dir_at, open_lock_at, open_manifest_at, open_regular_at,
-    reject_symlink_child,
-};
+use lock_io::{open_dir_at, open_lock_at, open_manifest_at, open_regular_at, reject_symlink_child};
 #[cfg(test)]
 pub(super) use lock_io::{open_lock_exclusive_with, open_no_symlink_with, open_or_create_lock_at};
+pub(super) use publish::create_run_dir_atomic_with;
+#[cfg(any(test, feature = "test-support"))]
+use publish::PublishHook;
+use publish::{create_run_dir_atomic, populate_run_dir};
 
 use super::append_ops::{validate_append_batch_bounded, BoundedAppendChecks, FirstStarted};
 use super::fs_openat as posix;
 use super::{
-    format_canonical_ndjson, lease_text, normalize_storage_path, reject_symlink,
-    reject_symlink_path, sync_dir, validate_append_batch, validate_import_stream,
-    validate_manifest, verify_chain_checked, ClaimLease, EventLog, RunMetadata,
+    format_canonical_ndjson, lease_text, normalize_storage_path, reject_symlink_path, sync_dir,
+    validate_append_batch, validate_import_stream, validate_manifest, verify_chain_checked,
+    ClaimLease, EventLog, RunMetadata,
 };
 use tip::{
     collect_marked, filter_marked, load_verified_tip, merge_marked, persist_marked_members,
-    read_marked_for, read_tip, write_tip_atomic, MarkedBasis, TipState, TIP_FILE,
+    read_marked_for, read_tip, write_tip_atomic, MarkedBasis, TipState,
 };
 
 #[cfg(test)]
@@ -75,6 +76,17 @@ type MarkedMap = BTreeMap<String, BTreeSet<String>>;
 pub struct FsEventLog {
     root: PathBuf,
     root_dir: File,
+    #[cfg(any(test, feature = "test-support"))]
+    before_publish: PublishHook,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl FsEventLog {
+    /// Register a one-shot hook that runs after `.create.lock` is held and
+    /// before the commit-guard check and `fs::rename` publish.
+    pub fn set_before_publish_hook(&self, hook: impl FnOnce() + Send + 'static) {
+        self.before_publish.set(hook);
+    }
 }
 
 impl FsEventLog {
@@ -136,7 +148,12 @@ impl FsEventLog {
         {
             return Err(StoreError::SymlinkRefused(root));
         }
-        Ok(Self { root, root_dir })
+        Ok(Self {
+            root,
+            root_dir,
+            #[cfg(any(test, feature = "test-support"))]
+            before_publish: PublishHook::empty(),
+        })
     }
 
     /// Enumerate candidate run directory names under this log root without
@@ -238,7 +255,17 @@ impl FsEventLog {
         validate_run_id_segment(run_id)?;
         validate_manifest(run_id, manifest)?;
         validate_append_batch(run_id, manifest, &[], (0, ZERO_HASH), envelopes)?;
-        create_run_dir_atomic(&self.root, run_id, manifest, None, claim_lease, envelopes)?;
+        create_run_dir_atomic_with(
+            &self.root,
+            run_id,
+            |staging| {
+                populate_run_dir(staging, manifest, None, claim_lease, envelopes)?;
+                #[cfg(any(test, feature = "test-support"))]
+                self.before_publish.run();
+                Ok(())
+            },
+            sync_dir,
+        )?;
         self.verify_root()
     }
 
@@ -498,100 +525,6 @@ fn lookup_marked_for_append(
     }
     let events = read_verified_events_at(run_dir_fd, run_dir, run_id)?;
     Ok(filter_marked(&collect_marked(&events), attempts))
-}
-
-fn write_new_synced_file(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
-    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
-    if !bytes.is_empty() {
-        file.write_all(bytes)?;
-    }
-    file.sync_data()?;
-    Ok(())
-}
-
-fn write_json_synced_file<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), StoreError> {
-    let bytes = serde_json::to_vec(value)?;
-    write_new_synced_file(path, &bytes)
-}
-
-fn populate_initial_events(staging: &Path, envelopes: &[EventEnvelope]) -> Result<(), StoreError> {
-    let ndjson = if envelopes.is_empty() {
-        String::new()
-    } else {
-        format_canonical_ndjson(envelopes)?
-    };
-    write_new_synced_file(&staging.join(EVENTS_FILE), ndjson.as_bytes())?;
-    let tip = TipState::from_stream(envelopes, ndjson.as_bytes());
-    let initial_marked = collect_marked(envelopes);
-    if !initial_marked.is_empty() {
-        let staging_fd = File::open(staging)?;
-        persist_marked_members(&staging_fd, staging, &initial_marked, MarkedBasis::Complete)?;
-    }
-    write_json_synced_file(&staging.join(TIP_FILE), &tip)
-}
-
-fn populate_run_dir(
-    staging: &Path,
-    manifest: &Value,
-    metadata: Option<&RunMetadata>,
-    claim_lease: Option<&str>,
-    envelopes: &[EventEnvelope],
-) -> Result<(), StoreError> {
-    populate_initial_events(staging, envelopes)?;
-    write_json_synced_file(&staging.join(MANIFEST_FILE), manifest)?;
-    write_new_synced_file(&staging.join(LOCK_FILE), &[])?;
-    if let Some(meta) = metadata {
-        write_json_synced_file(&staging.join(RUN_META_FILE), meta)?;
-    }
-    if let Some(lease) = claim_lease {
-        write_new_synced_file(&staging.join(CLAIM_LEASE_FILE), lease.as_bytes())?;
-    }
-    sync_dir(staging)?;
-    Ok(())
-}
-
-fn create_run_dir_atomic(
-    root: &Path,
-    run_id: &str,
-    manifest: &Value,
-    metadata: Option<&RunMetadata>,
-    claim_lease: Option<&str>,
-    envelopes: &[EventEnvelope],
-) -> Result<(), StoreError> {
-    create_run_dir_atomic_with(
-        root,
-        run_id,
-        |staging| populate_run_dir(staging, manifest, metadata, claim_lease, envelopes),
-        sync_dir,
-    )
-}
-
-pub(super) fn create_run_dir_atomic_with(
-    root: &Path,
-    run_id: &str,
-    populate: impl FnOnce(&Path) -> Result<(), StoreError>,
-    sync_root: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<(), StoreError> {
-    let _create_lock = open_create_lock(&root.join(CREATE_LOCK_FILE))?;
-    let run_dir = root.join(run_id);
-    if reject_symlink(&run_dir)?.is_some() {
-        return Err(StoreError::RunExists(run_id.to_string()));
-    }
-    let staging = root.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::new_v4()));
-    fs::create_dir(&staging)?;
-    let published = populate(&staging).and_then(|()| {
-        fs::rename(&staging, &run_dir)?;
-        Ok(())
-    });
-    if let Err(err) = published {
-        let _ = fs::remove_dir_all(&staging);
-        return Err(err);
-    }
-    if let Err(err) = sync_root(root) {
-        let _ = fs::remove_dir_all(&run_dir);
-        return Err(StoreError::Io(err));
-    }
-    Ok(())
 }
 
 pub(super) fn append_bytes_atomic_with(

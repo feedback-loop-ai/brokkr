@@ -128,12 +128,15 @@ fn agy_example_holds_web_search_with_dialect_denies_without_and_drops_web_fetch(
         .unwrap();
     assert!(dropped.held.is_empty(), "{:?}", dropped.held);
     let reason = &dropped.not_held["web-fetch"];
-    assert!(
-        reason.contains("provider 'agy' cannot switch it on")
-            && reason.contains(
-                "Antigravity CLI 1.5.14 and 1.5.25 give the model no URL-fetching tool in print mode"
-            ),
-        "{reason}"
+    assert_eq!(
+        reason,
+        "provider 'agy' cannot switch it on (Antigravity CLI 1.5.14 and 1.5.25 give the model \
+         no URL-fetching tool in print mode: across web-02-off-fetch, web-04-on-prior-fetch, \
+         web-06-on-allow-fetch to web-09-on-allow-fetch-local-neon (1.5.14) and \
+         web25-04-on-prior-fetch, web25-07-on-allow-fetch-neon to \
+         web25-09-on-allow-fetch-local-neon (1.5.25), no fetch call ever reached the hook and a \
+         loopback page was never requested, and web-12-own-tools-* / web25-12-own-tools-* name \
+         no fetch tool (docs/evidence/adapters/agy-cli-1-5.md, Fourteenth measurement)); native capability remains OFF"
     );
 }
 

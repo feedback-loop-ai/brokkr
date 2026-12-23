@@ -1,6 +1,6 @@
 // Which realm a DSH conversation's folder belongs to, so the conversation's
 // Brokkr tab opens on that realm (design D1 of the view-tab change). Brokkr's
-// own `realms` readout names each realm's folder. A folder inside one belongs
+// own `system realms` readout names each realm's folder. A folder inside one belongs
 // to it, and so does a git worktree of one: its `.git` file points into the
 // realm's `.git/worktrees/`. The link is read from those files, never by
 // running git in a folder the browser named, whose config could run commands.
@@ -47,7 +47,7 @@ async function mainCheckoutOf(dir) {
 }
 
 /**
- * Whether a refused `brokkr realms` read is the confirmed no-map world: the
+ * Whether a refused `brokkr system realms` read is the confirmed no-map world: the
  * read failed outright (`failed`, never a timeout, an unstarted call, an
  * overflow or malformed output) and the workspace holds no `realms.json`.
  * Only ENOENT confirms that the map is absent: a symlink loop, a folder the
@@ -72,7 +72,7 @@ export async function noMapWorld(error, workspace) {
 /**
  * `realmAt(dir)`: `{realm}`, the realm `dir` belongs to as the map names
  * it, or `null` when it belongs to none. In a workspace with no
- * `realms.json`, where `brokkr realms` refuses, the workspace's folder is the
+ * `realms.json`, where `brokkr system realms` refuses, the workspace's folder is the
  * one hearth; a refusal with a map is reported.
  * @param {{brokkr: object, workspace: string}} parts
  */

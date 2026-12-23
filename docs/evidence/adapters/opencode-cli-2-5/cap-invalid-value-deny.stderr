@@ -1,0 +1,32 @@
+timestamp=2026-12-12T17:19:27.067Z level=INFO run=14a54a4d message="cli starting" version=2.5.1 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-12T17:19:27.337Z level=WARN run=14a54a4d message="configuration normalization diagnostic" source=OPENCODE_CONFIG_CONTENT path=$.permission.* kind=invalid action="skipped malformed recognized value" http.span=88 role=server
+timestamp=2026-12-12T17:19:27.341Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode type=directory ignores=6 http.span=92 role=server
+timestamp=2026-12-12T17:19:27.343Z level=INFO run=14a54a4d message="watcher subscribe" path=/etc type=entries ignores=0 http.span=94 role=server
+timestamp=2026-12-12T17:19:27.344Z level=INFO run=14a54a4d message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=95 role=server
+timestamp=2026-12-12T17:19:27.344Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg type=entries ignores=0 http.span=95 role=server
+timestamp=2026-12-12T17:19:27.344Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/homes/cfg type=entries backend=node ignores=0 http.span=95 role=server
+timestamp=2026-12-12T17:19:27.352Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode type=directory backend=inotify ignores=6 http.span=103 role=server
+timestamp=2026-12-12T17:19:27.366Z level=INFO run=14a54a4d message="location services booted" directory=/var/tmp/probe-opencode2/work/cfg workspaceID=undefined durationMs=58 http.span=117 role=server
+timestamp=2026-12-12T17:19:27.614Z level=WARN run=14a54a4d message="configuration normalization diagnostic" source=OPENCODE_CONFIG_CONTENT path=$.permission.* kind=invalid action="skipped malformed recognized value" http.span=365 role=server
+timestamp=2026-12-12T17:19:27.728Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/AGENTS.md type=file ignores=0
+timestamp=2026-12-12T17:19:27.728Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:19:27.728Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg/.claude/CLAUDE.md type=file ignores=0
+timestamp=2026-12-12T17:19:27.739Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skill type=file ignores=0
+timestamp=2026-12-12T17:19:27.739Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:19:27.740Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skills type=file ignores=0
+timestamp=2026-12-12T17:19:27.740Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-12T17:19:27.756Z level=INFO run=14a54a4d message=event event.id=evt_26b444c0c001gdzRB8atRiB30s event.created=1797095967756 event.type=provider.updated event.location.directory=/var/tmp/probe-opencode2/work/cfg event.location.workspaceID=undefined event.data={} http.span=507 role=server
+timestamp=2026-12-12T17:19:27.765Z level=INFO run=14a54a4d message=event event.id=evt_26b444c15001gNp7RFTAX67fzT event.created=1797095967765 event.type=model.updated event.location.directory=/var/tmp/probe-opencode2/work/cfg event.location.workspaceID=undefined event.data={} http.span=516 role=server
+timestamp=2026-12-12T17:19:27.785Z level=INFO run=14a54a4d message=event event.id=evt_26b444c29002U0bqsmHRcQK06T event.created=1797095967785 event.type=agent.updated event.location.directory=/var/tmp/probe-opencode2/work/cfg event.location.workspaceID=undefined event.data={} http.span=536 role=server
+timestamp=2026-12-12T17:19:27.786Z level=INFO run=14a54a4d message=event event.id=evt_26b444c2a001HviBrB992JqCgu event.created=1797095967786 event.type=command.updated event.location.directory=/var/tmp/probe-opencode2/work/cfg event.location.workspaceID=undefined event.data={} http.span=537 role=server
+timestamp=2026-12-12T17:19:27.828Z level=INFO run=14a54a4d message="watcher subscribe" path=/var/tmp/probe-opencode2/work/cfg/.git/HEAD type=file ignores=0 http.span=579 role=server
+timestamp=2026-12-12T17:19:27.828Z level=INFO run=14a54a4d message="watcher started" path=/var/tmp/probe-opencode2/work/cfg/.git/HEAD type=file backend=node ignores=0 http.span=579 role=server
+timestamp=2026-12-12T17:19:27.929Z level=INFO run=14a54a4d message="Sent HTTP response" http.span=539 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-12T17:19:27.935Z level=INFO run=14a54a4d message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-12T17:19:27.935Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/work/cfg/.git/HEAD type=file http.span=686 role=server
+timestamp=2026-12-12T17:19:27.941Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skill type=file role=server
+timestamp=2026-12-12T17:19:27.941Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/skills type=file role=server
+timestamp=2026-12-12T17:19:27.943Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-12T17:19:27.953Z level=INFO run=14a54a4d message="watcher stopped" path=/etc type=entries http.span=704 role=server
+timestamp=2026-12-12T17:19:27.954Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cfg type=entries http.span=705 role=server
+timestamp=2026-12-12T17:19:27.954Z level=INFO run=14a54a4d message="watcher stopped" path=/var/tmp/probe-opencode2/homes/cfg/.config/opencode type=directory http.span=705 role=server

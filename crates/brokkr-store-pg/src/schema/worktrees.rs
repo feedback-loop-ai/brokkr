@@ -40,7 +40,7 @@ const WORKTREES_GUARD_DDL: &[&str] = &[
         FOR EACH ROW EXECUTE FUNCTION brokkr_worktrees_guard_delete()",
 ];
 
-pub(super) const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[TableSpec {
+pub(super) const WORKTREES_TABLE: TableSpec = TableSpec {
     name: "brokkr_worktrees",
     columns: &[
         col!("tree_key", Text, false, ""),
@@ -53,7 +53,7 @@ pub(super) const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[TableSpec {
     ],
     checks: &[CheckSpec {
         name: "brokkr_worktrees_state_chk",
-        expr: "state = 'active' OR state = 'removed'",
+        expr: "state = 'active'::text OR state = 'removed'::text",
     }],
     table_constraints: &[
         "CONSTRAINT brokkr_worktrees_pkey PRIMARY KEY (realm, tree_key)",
@@ -61,7 +61,7 @@ pub(super) const ADDITIVE_COORDINATION_TABLES: &[TableSpec] = &[TableSpec {
         "CONSTRAINT brokkr_worktrees_realm_branch_key UNIQUE (realm, branch)",
     ],
     indexes: WORKTREES_GUARD_DDL,
-}];
+};
 
 /// Fail closed when an older development database carries the stale global
 /// `brokkr_worktrees_branch_key` unique index instead of the realm-scoped

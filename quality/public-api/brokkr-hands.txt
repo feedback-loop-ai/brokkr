@@ -1015,6 +1015,7 @@ pub fn brokkr_hands::hands::validate_container_hands(&brokkr_protocol::hands_dat
 pub fn brokkr_hands::hands::validate_container_store(&std::path::Path, bool) -> core::result::Result<(), brokkr_hands::hands::ContainerHandsError>
 pub fn brokkr_hands::hands::validate_linked_scope(&brokkr_hands::hands::GitScope) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_hands::hands::ScopeRefusal>
 pub fn brokkr_hands::hands::within(&std::path::Path, &std::path::Path) -> bool
+pub fn brokkr_hands::hands::workspace_host_mounts(&brokkr_protocol::hands_data::sealed::Sealed) -> alloc::vec::Vec<&std::path::Path>
 pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
 pub mod brokkr_hands::protected
 pub enum brokkr_hands::protected::Unprotected
@@ -1075,6 +1076,7 @@ pub struct brokkr_hands::secret::BoundSecret
 impl brokkr_hands::secret::BoundSecret
 pub fn brokkr_hands::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
 impl brokkr_hands::secret::BoundSecret
+pub fn brokkr_hands::secret::BoundSecret::mask_only(alloc::string::String, brokkr_hands::secret::Secret) -> Self
 pub fn brokkr_hands::secret::BoundSecret::name(&self) -> &str
 pub fn brokkr_hands::secret::BoundSecret::secret(&self) -> &brokkr_hands::secret::Secret
 pub struct brokkr_hands::secret::Guard<'b>
@@ -1103,6 +1105,7 @@ pub const brokkr_hands::secret::DENYLIST_PREFIXES: [&str; 3]
 pub const brokkr_hands::secret::MIN_VALUE_BYTES: usize
 pub const brokkr_hands::secret::NEEDLE_ENCODINGS: [(&str, brokkr_hands::secret::Encoder); 9]
 pub const brokkr_hands::secret::SHORT_VALUE_WARN_BYTES: usize
+pub const brokkr_hands::secret::STORE_TOKEN_NAME: &str
 pub fn brokkr_hands::secret::bind_environment(&mut std::process::Command, &[brokkr_hands::secret::BoundSecret]) -> core::result::Result<(), brokkr_hands::secret::BindError>
 pub fn brokkr_hands::secret::denylisted(&str) -> bool
 pub fn brokkr_hands::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_hands::broker::Refusal
@@ -1126,6 +1129,7 @@ pub fn brokkr_hands::secret::store_remove(&std::path::Path, &str) -> core::resul
 pub fn brokkr_hands::secret::store_set(&std::path::Path, &str, &str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
 pub fn brokkr_hands::secret::validate_name(&str) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_hands::secret::validate_value(&str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::with_store_token<T>(&std::path::Path, impl core::ops::function::FnOnce(&[u8]) -> T) -> core::result::Result<core::option::Option<T>, brokkr_hands::secret::StoreError>
 pub fn brokkr_hands::secret::without_ansi(&str) -> alloc::string::String
 pub type brokkr_hands::secret::Encoder = fn(&[u8]) -> alloc::vec::Vec<u8>
 pub mod brokkr_hands::tree

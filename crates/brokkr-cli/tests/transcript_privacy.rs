@@ -9,16 +9,24 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::transcript_command::{in_world, seat_json, World};
+use crate::transcript_command::{
+    claude_reference, in_world, record, seat_json, world as base_world, World,
+};
 
 const SENTINEL: &str = "SENTINEL-TRANSCRIPT-PROSE-222";
 
 fn world() -> World {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let home = dir.path().join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    let mut store = Store::open(&db).unwrap();
+    let world = base_world();
+    record(&world, claude_reference(&world, "abcd-1234"));
+    world
+}
+
+/// Open a synthetic journal at `db` with run `r222`, one started seat
+/// (`eff1`/`att1`), and a `session-finished` checkpoint pointing at
+/// `(kind, locator, home)`. Returning the open [`Store`] lets a caller
+/// either drop it or keep its WAL frames uncheckpointed across reads.
+fn open_recorded_journal(db: &Path, kind: &str, locator: &str, home: &Path) -> Store {
+    let mut store = Store::open(db).unwrap();
     store
         .create_run("r222", "feat", "self", &json!({"files": {}}))
         .unwrap();
@@ -36,27 +44,27 @@ fn world() -> World {
             EventType::EffectStarted,
             json!({"effect_id": "eff1", "attempt_id": "att1"}),
         ),
+        (
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "eff1",
+                "attempt_id": "att1",
+                "checkpoint": {
+                    "step": "session-finished",
+                    "transcript": {
+                        "kind": kind,
+                        "locator": locator,
+                        "home": home.to_str().unwrap(),
+                    }
+                }
+            }),
+        ),
     ] {
         store
             .append_next("r222", event_type, payload, None, None)
             .unwrap();
     }
-    drop(store);
-    let world = World { dir, db, home };
-    let mut store = Store::open(&world.db).unwrap();
     store
-        .append_next(
-            "r222",
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff1", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished",
-                     "transcript": {"kind": "claude-session", "locator": "abcd-1234",
-                       "home": world.projects().to_str().unwrap()}}}),
-            None,
-            None,
-        )
-        .unwrap();
-    world
 }
 
 fn write_transcript(world: &World) -> PathBuf {
@@ -420,37 +428,12 @@ fn hostile_paths_are_portable_and_retained_inert() {
     let file = home.join("sessions/rollout-0199mine.jsonl");
     std::fs::write(&file, "{\"type\":\"turn_context\"}\n").unwrap();
 
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
-    for (event_type, payload) in [
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "intake"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "review", "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff1", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished",
-                     "transcript": {"kind": "codex-thread", "locator": "0199mine",
-                       "home": home.to_str().unwrap()}}}),
-        ),
-    ] {
-        store
-            .append_next("r222", event_type, payload, None, None)
-            .unwrap();
-    }
-    drop(store);
+    drop(open_recorded_journal(
+        &db,
+        "codex-thread",
+        "0199mine",
+        &home,
+    ));
 
     let before_journal = digest(&db);
     let before_file = digest(&file);
@@ -857,7 +840,6 @@ fn control_sequences_are_sanitized_in_text_and_preserved_in_json() {
 /// read the frames, and leaves the `-wal` digest and the database bytes
 /// unchanged (S12-S14).
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn a_read_leaves_an_existing_frame_bearing_wal_as_it_found() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
@@ -876,41 +858,7 @@ fn a_read_leaves_an_existing_frame_bearing_wal_as_it_found() {
 
     // The writer stays open and idle across all three reads. Its committed
     // frames, not a checkpointed database, carry the reference.
-    let mut writer = Store::open(&db).unwrap();
-    writer
-        .create_run("r222", "feat", "self", &json!({"files": {}}))
-        .unwrap();
-    for (event_type, payload) in [
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": {}}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "intake"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "review", "phase": "intake"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-    ] {
-        writer
-            .append_next("r222", event_type, payload, None, None)
-            .unwrap();
-    }
-    writer
-        .append_next(
-            "r222",
-            EventType::EffectCheckpointed,
-            json!({"effect_id": "eff1", "attempt_id": "att1",
-                   "checkpoint": {"step": "session-finished",
-                     "transcript": {"kind": "claude-session", "locator": "abcd-1234",
-                       "home": projects.to_str().unwrap()}}}),
-            None,
-            None,
-        )
-        .unwrap();
+    let writer = open_recorded_journal(&db, "claude-session", "abcd-1234", &projects);
 
     // Check the frames, do not assume them.
     assert!(

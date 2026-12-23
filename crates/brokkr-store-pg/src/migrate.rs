@@ -141,7 +141,7 @@ fn prepare_and_import_tx(
     import_local_runs_tx(tx, runs)?;
     let mut verified = event_log::read_verified_log_tx(tx)?;
     let _ = projection::rebuild_from_verified_tx(tx, &mut verified)?;
-    let _ = coordination::sync_verified_cooldowns_tx(tx, &verified)?;
+    let _ = coordination::sync_verified_cooldowns_tx(tx, None, &verified)?;
     Ok(true)
 }
 

@@ -1,0 +1,85 @@
+{
+  "info": {
+    "id": "ses_d94b95b39ffe8G75W89ub8JZXU",
+    "projectID": "21ef859c2edf2f9e2be5ea9a9dc59f487f0693da",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "high"
+    },
+    "cost": 0.000040458,
+    "tokens": {
+      "input": 163,
+      "output": 3,
+      "reasoning": 0,
+      "cache": {
+        "read": 4736,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1797096121557,
+      "updated": 1797096122742,
+      "busy": 1797096122043,
+      "idle": 1797096122747
+    },
+    "title": "named",
+    "location": {
+      "directory": "/var/tmp/probe-opencode2/work/named"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_26b46a4e1001vsYImjHjWVSzBa",
+      "time": {
+        "created": 1797096122057
+      },
+      "text": "Reply with exactly READY",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_26b46a6d2001syTdPowxWIB5YT",
+      "time": {
+        "created": 1797096122071,
+        "firstToken": 1797096122733,
+        "streamed": 1797096122741,
+        "completed": 1797096122742
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "READY"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000040458,
+      "tokens": {
+        "input": 163,
+        "output": 3,
+        "reasoning": 0,
+        "cache": {
+          "read": 4736,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_26b46a97b001elNxXpbr04pP7m",
+      "time": {
+        "created": 1797096122747
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "text": "I'll start by listing the directory, then create `step3.txt` and show its contents.",
+  "stopReason": "max_turn_requests",
+  "sessionId": "01a269f1-6b06-7c12-ac95-f4fdc09bfe38",
+  "requestId": "a9ded6c6-151a-41c8-9e90-b0b3f0587708",
+  "cwd": "/var/tmp/probe-grok/work/l1-maxturns",
+  "thought": "I will run the requested shell commands in sequence.",
+  "usage": {
+    "input_tokens": 6545,
+    "cache_read_input_tokens": 10112,
+    "cache_creation_input_tokens": 0,
+    "output_tokens": 131,
+    "reasoning_tokens": 88,
+    "total_tokens": 16788,
+    "inputTokens": 6545,
+    "outputTokens": 131,
+    "cacheReadTokens": 10112,
+    "cacheWriteTokens": 0,
+    "reasoningTokens": 88
+  },
+  "num_turns": 1,
+  "total_cost_usd": 0.018932,
+  "total_cost_usd_ticks": 189320000,
+  "modelUsage": {
+    "grok-4.7-build": {
+      "inputTokens": 6545,
+      "outputTokens": 131,
+      "cacheReadInputTokens": 10112,
+      "cacheCreationInputTokens": 0,
+      "modelCalls": 1,
+      "costUSD": 0.018932
+    }
+  },
+  "type": "result",
+  "subtype": "error",
+  "is_error": true,
+  "duration_ms": 4358,
+  "duration_api_ms": 4358,
+  "result": "I'll start by listing the directory, then create `step3.txt` and show its contents.",
+  "session_id": "01a269f1-6b06-7c12-ac95-f4fdc09bfe38",
+  "request_id": "a9ded6c6-151a-41c8-9e90-b0b3f0587708"
+}

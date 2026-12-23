@@ -88,6 +88,7 @@ fn a_transcript_kind_the_view_does_not_know_is_no_fallback_to_the_flat_session_i
         (known.cost, known.turns, &known.status)
     );
     assert_eq!(flat("codex-thread").session_id.as_deref(), Some("flat-1"));
+    assert_eq!(flat("qoder-session").session_id.as_deref(), Some("flat-1"));
 }
 
 /// A kind of a reader's own vocabulary standing only inside evidence — a

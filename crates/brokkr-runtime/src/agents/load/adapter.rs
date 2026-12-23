@@ -19,6 +19,7 @@ use super::{
     TrustTier, ROUTE_GRAMMAR,
 };
 use brokkr_core::seat::is_declared_record_kind;
+use brokkr_protocol::adapter_data::AdapterKind;
 
 use crate::agents::kinds::{RecordKinds, RootKind, RootShapeUnmet};
 use crate::agents::mcp::McpDecoded;
@@ -261,13 +262,25 @@ pub(super) struct Served {
     pub(super) judges: Vec<String>,
 }
 
-pub(super) fn served(map: &Map<String, Value>, what: &str) -> Result<Served, LibraryError> {
+pub(super) fn served(
+    map: &Map<String, Value>,
+    what: &str,
+    driver: &[String],
+) -> Result<Served, LibraryError> {
     let (models, provisional) = models::models(map, what)?;
     let judges = match map.get("judges") {
         Some(_) => string_array(map, "judges", what)?,
         None => Vec::new(),
     };
     named(&judges, "judges", what)?;
+    let harness = crate::capabilities::harness_of(driver);
+    if AdapterKind::parse(harness).is_some_and(AdapterKind::requires_provisional_office)
+        && (provisional.len() != models.len() || !judges.is_empty())
+    {
+        return invalid(format!(
+            "{what} dispatches '{harness}', which requires every model to be provisional and judges to be empty"
+        ));
+    }
     for judge in &judges {
         if !models.contains_key(judge) {
             return invalid(format!(

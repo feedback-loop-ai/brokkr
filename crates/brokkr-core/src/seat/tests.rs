@@ -378,6 +378,9 @@ fn once_meters_each_message_of_a_seats_turns_once() {
 fn transcript_source_cap_and_agy_uuid_rule_bind() {
     assert_eq!(TRANSCRIPT_SOURCE_CAP, 33_554_432);
     assert_eq!(AGY_TRANSCRIPT_KIND, "agy-conversation");
+    assert_eq!(QODER_TRANSCRIPT_KIND, "qoder-session");
+    assert!(is_qoder_session_id("32786eb8-d649-4c35-9110-c8c87a1cdb7d"));
+    assert!(!is_qoder_session_id("s-1"));
     assert_eq!(AGY_TRANSCRIPT_FILE, "transcript.jsonl");
     let uuid = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
     assert!(is_agy_uuid(uuid));

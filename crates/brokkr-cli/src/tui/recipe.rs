@@ -207,10 +207,10 @@ impl Drawing<'_> {
         let state = &self.view.states[at];
         let live =
             (self.view.live.iter()).any(|run| run.state.as_deref() == Some(state.name.as_str()));
-        let (word, class) = match (live, state.entered > 0) {
-            (true, _) => ("active", "in-active"),
-            (false, true) => ("finished", "on-phosphor"),
-            (false, false) => ("", ""),
+        let node_state = match (live, state.entered > 0) {
+            (true, _) => brokkr_view::NodeState::Active,
+            (false, true) => brokkr_view::NodeState::Finished,
+            (false, false) => brokkr_view::NodeState::Unknown,
         };
         let name = match state.place {
             Place::Row => state.name.clone(),
@@ -230,8 +230,7 @@ impl Drawing<'_> {
                 nodes: vec![Node {
                     label: String::new(),
                     key: state.name.clone(),
-                    state: word.to_string(),
-                    state_class: class.to_string(),
+                    state: node_state,
                     served: unserved(),
                 }],
             }],
@@ -558,7 +557,15 @@ struct Paint<'c> {
 type Drawn = BTreeSet<usize>;
 
 fn planned(phases: &[Phase], width: usize) -> Plan {
-    plan(phases, None, "running", None, None, width, RAIL_ROWS)
+    plan(
+        phases,
+        None,
+        brokkr_core::fold::Status::Running.as_str(),
+        None,
+        None,
+        width,
+        RAIL_ROWS,
+    )
 }
 
 /// The fold: each rail takes as many states as fit `width` whole, from

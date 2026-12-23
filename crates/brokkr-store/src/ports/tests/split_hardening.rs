@@ -1796,3 +1796,146 @@ fn sqlite_projection_catches_deleted_interior_row_on_empty_and_replay_slices() {
         Err(StoreError::DivergentEventLog { ref run_id }) if run_id == "r-gap"
     ));
 }
+
+#[test]
+fn fs_fenced_create_refuses_rename_when_dispatch_guard_lost_at_create_lock() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("events");
+    let log = FsEventLog::open(&root).unwrap();
+    let manifest = json!({
+        "schema_version": "run-manifest/v14",
+        "engine": "0.18.0",
+        "feature": "fs-guard",
+        "bundle_name": "b",
+        "created_at": "2026-12-14T00:00:00Z"
+    });
+    let ev = sealed_event(
+        "r-fs-guard",
+        1,
+        EventType::RunStarted,
+        json!({}),
+        ZERO_HASH,
+        "2026-12-14T00:00:00Z",
+    );
+
+    // Drop the dispatch guard liveness flag deterministically AFTER `.create.lock`
+    // is acquired and BEFORE the commit-guard check and `fs::rename` publish.
+    let held = Arc::new(AtomicBool::new(true));
+    let held_for_hook = Arc::clone(&held);
+    let held_for_guard = Arc::clone(&held);
+    let hook_ran = Arc::new(AtomicBool::new(false));
+    let hook_ran_for_hook = Arc::clone(&hook_ran);
+    let root_for_hook = root.clone();
+    log.set_before_publish_hook(move || {
+        let lock_fd = std::fs::File::options()
+            .write(true)
+            .open(root_for_hook.join(".create.lock"))
+            .unwrap();
+        assert!(matches!(
+            lock_fd.try_lock(),
+            Err(std::fs::TryLockError::WouldBlock)
+        ));
+        let has_populated_staging = std::fs::read_dir(&root_for_hook)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|entry| {
+                entry.file_name().to_string_lossy().starts_with(".staging-")
+                    && entry.path().join("manifest.json").is_file()
+            });
+        assert!(
+            has_populated_staging,
+            "before_publish hook must run after staging directory is populated"
+        );
+        held_for_hook.store(false, Ordering::SeqCst);
+        hook_ran_for_hook.store(true, Ordering::SeqCst);
+    });
+
+    let lease = crate::ports::ClaimLease {
+        entry: EntryId(1),
+        worker: "w1",
+        generation: Generation(1),
+    };
+    let err = crate::with_sqlite_commit_guard(
+        move || held_for_guard.load(Ordering::SeqCst),
+        || log.create_run_with_events_fenced("r-fs-guard", &manifest, &[ev], lease),
+    )
+    .unwrap_err();
+    assert!(
+        hook_ran.load(Ordering::SeqCst),
+        "before_publish hook must execute after `.create.lock`"
+    );
+    assert!(matches!(err, StoreError::LockLost), "got {err:?}");
+    assert!(!root.join("r-fs-guard").exists());
+    assert!(matches!(
+        log.head("r-fs-guard"),
+        Err(StoreError::RunNotFound(_))
+    ));
+}
+
+#[test]
+fn sqlite_pinned_adopt_and_spawn_refuse_wrong_or_unclaimed_pin() {
+    use crate::ports::{ClaimRequest, CoordinationStore, EntryPin, Judgement};
+    use crate::{NewEntry, QueueRefusal};
+
+    let dir = tempfile::tempdir().unwrap();
+    let coord = SqliteCoordinationStore::open(dir.path().join("coord.db")).unwrap();
+    let gen1 = coord.dispatch_hold(11).unwrap();
+    let entry = coord
+        .enqueue(
+            &NewEntry {
+                payload: "p",
+                priority: 0,
+                waits: &[],
+            },
+            "2026-12-14T00:00:00Z",
+        )
+        .unwrap();
+    let claimed = coord
+        .claim_next(
+            &ClaimRequest {
+                worker: "w1",
+                generation: gen1,
+                now: "2026-12-14T00:00:01Z",
+            },
+            &mut |_| Judgement::Admit,
+        )
+        .unwrap();
+    assert!(matches!(
+        claimed,
+        crate::ports::ClaimOutcome::Claimed(c) if c.id == entry
+    ));
+    coord
+        .queue_link_port(entry, "w1", gen1, "run-a", "link")
+        .unwrap();
+
+    // Pinned to NotClaimed or a different run must refuse even though the entry is Claimed("run-a").
+    for bad in [EntryPin::NotClaimed, EntryPin::Claimed("run-b".into())] {
+        let adopt_err = coord
+            .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&bad))
+            .unwrap_err();
+        assert!(matches!(
+            adopt_err,
+            StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
+        ));
+        let spawn_err = coord
+            .queue_spawn_port_pinned(entry, "w1", gen1, "spawn", Some(&bad))
+            .unwrap_err();
+        assert!(matches!(
+            spawn_err,
+            StoreError::Queue(QueueRefusal::Superseded(g)) if g == gen1
+        ));
+    }
+
+    // Matching Claimed("run-a") pin succeeds for both adopt and spawn.
+    let good = EntryPin::Claimed("run-a".into());
+    coord
+        .queue_adopt_port_pinned(entry, "w2", gen1, "1:w1", "adopt", Some(&good))
+        .unwrap();
+    coord
+        .queue_spawn_port_pinned(entry, "w2", gen1, "spawn", Some(&good))
+        .unwrap();
+    assert!(coord.queue_entry_spawned(entry).unwrap());
+}

@@ -154,7 +154,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.19.0
+brokkr 0.20.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -172,7 +172,7 @@ brokkr 0.19.0
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.19.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.20.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …
@@ -993,14 +993,16 @@ $ brokkr stats costs --run latest
     "implement": {
       "attempts": 1,
       "boundary": "not applicable",
-      "cost_usd": 0.0,
+      "cost_usd": "not reported",
       "effort": "not reported",
+      "input_tokens": "not reported",
       "model": "not reported",
+      "output_tokens": "not reported",
       "turns": 1
     },
 …
   },
-  "total_cost_usd": 0.0
+  "total_cost_usd": "not reported"
 }
 ```
 
@@ -1008,7 +1010,9 @@ Per seat: `attempts` counted from `effect/started` events, and `turns`
 and `cost_usd` summed from the `num_turns` and `total_cost_usd` fields
 the driver reported in its checkpoints, beside the `model`, `effort` and
 `boundary` the journal records. Step 3's stub reports one turn and no
-cost for each model seat. `--db` defaults to the journal
+cost for each model seat, so its dollars and tokens print `not reported`.
+A harness that bills in credits adds `credits` to its seat, and the
+report then ends with `credits_by_model` and `total_credits` for the run. `--db` defaults to the journal
 the map names, else `.brokkr/state/forge.db`; `--realms` names the map.
 
 Be clear-eyed about this:
@@ -1018,9 +1022,9 @@ Be clear-eyed about this:
   retries is five or more sessions on a repository the agent is reading
   and editing.
 - **Cost is only as complete as the harness reports.** A provider whose
-  stream carries no usage totals contributes `0.0`, which means "not
-  reported", not "free". The Codex adapter, for example, reports token
-  counts rather than a dollar figure.
+  stream carries no usage totals prints `not reported`, which does not
+  mean "free". A total covers only the seats that reported one. The Codex
+  adapter, for example, reports token counts rather than a dollar figure.
 - **This repository publishes no per-run dollar figure**, and you should
   not infer one from the examples above — the numbers in them come from
   test shims. Run one slice, read `brokkr stats costs`, and use your own
@@ -1126,7 +1130,8 @@ one. Any failure completes nothing and prints nothing (decision 0119).
   once the outcome lands. A lock that outlasts them all ends the engine
   with the attempt open, and the next `resume` settles it as restarted
   and parks.
-  Nothing caps writers until decision 0068's dispatcher is built (#430).
+  The dispatcher caps concurrent starts by the journal's declared capacity
+  (decision 0110); commands run directly with `brokkr run` are not capped.
 - **`system ui` serves one journal.** Every verb that opens a journal takes
   `--realms` and opens the journal the map names unless `--db` outranks
   it (#374), but `system ui` refuses a world whose realms name several hearths

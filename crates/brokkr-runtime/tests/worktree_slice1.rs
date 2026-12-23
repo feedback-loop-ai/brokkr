@@ -1417,6 +1417,16 @@ fn dispatched_run_state_handles_port_events_and_direct_runs() {
     );
 }
 
+fn assert_tree_lookup_hard_link_refused(err: WorldError, expected_links: u64) {
+    match err {
+        WorldError::TreeLookup { source, .. } => match *source {
+            StoreError::HardLinkRefused { links, .. } => assert_eq!(links, expected_links),
+            other => panic!("expected HardLinkRefused, got {other:?}"),
+        },
+        other => panic!("expected WorldError::TreeLookup, got {other:?}"),
+    }
+}
+
 #[test]
 fn hard_link_alias_of_hearth_cannot_claim_foreign_open_realm() {
     let dir = tempdir().unwrap();
@@ -1424,6 +1434,7 @@ fn hard_link_alias_of_hearth_cannot_claim_foreign_open_realm() {
     let open_b = dir.path().join("open-b");
     let hearth_a = dir.path().join("hearth-a/forge.db");
     let hardlink_a = dir.path().join("override-alias.db");
+    let symlink_a = dir.path().join("override-symlink.db");
     for d in [&ns_a, &open_b, hearth_a.parent().unwrap()] {
         std::fs::create_dir_all(d).unwrap();
     }
@@ -1441,10 +1452,20 @@ fn hard_link_alias_of_hearth_cannot_claim_foreign_open_realm() {
     std::fs::hard_link(&hearth_a, &hardlink_a).unwrap();
 
     let world = World::load(&map_path).unwrap();
-    // Passing the hard-link alias of hearth A as --db must still recognize it as
-    // hearth A by (dev, ino) and refuse its spoofed claim of open-b over ns-a.
-    let resolved = world
+    // Under decision 0156 ruling 7 (2026-12-13), a hard-linked SQLite journal
+    // is refused outright on open, failing closed rather than claiming open-b.
+    let err = world
         .try_realm_for_at(&ns_a, Some(&hardlink_a))
+        .unwrap_err();
+    assert_tree_lookup_hard_link_refused(err, 2);
+    assert_eq!(world.boundary_for(&ns_a), Boundary::Namespace);
+
+    // Removing the hard link restores nlink == 1; a symlink alias of hearth A
+    // still resolves as hearth A and refuses its spoofed claim of open-b.
+    std::fs::remove_file(&hardlink_a).unwrap();
+    symlink(&hearth_a, &symlink_a).unwrap();
+    let resolved = world
+        .try_realm_for_at(&ns_a, Some(&symlink_a))
         .unwrap()
         .expect("ns-a checkout must resolve to ns-a");
     assert_eq!(resolved.name, "ns-a");
@@ -1461,8 +1482,6 @@ fn hard_link_alias_of_hearth_cannot_claim_foreign_open_realm() {
 
 #[test]
 fn two_realms_sharing_one_journal_via_distinct_symlink_and_hard_link_aliases_are_both_authorized() {
-    use std::os::unix::fs::symlink;
-
     let dir = tempdir().unwrap();
     let shared_dir = dir.path().join("shared");
     let aliases = dir.path().join("aliases");
@@ -1508,42 +1527,36 @@ fn two_realms_sharing_one_journal_via_distinct_symlink_and_hard_link_aliases_are
     }
     drop(store);
 
-    // Distinct symlink aliases for alpha and beta, plus a hard-link alias for gamma:
-    // gamma's hard-link produces a separate Hearth entry with the same (dev, ino),
-    // verifying authorization aggregates across ALL matching hearths.
+    // Distinct symlink aliases all point at one single-link journal and authorize
+    // every realm mapped to it.
     symlink(&shared_db, aliases.join("a.db")).unwrap();
     symlink(&shared_db, aliases.join("b.db")).unwrap();
-    std::fs::hard_link(&shared_db, aliases.join("c.db")).unwrap();
+    symlink(&shared_db, aliases.join("c.db")).unwrap();
 
     let world = World::load(&map_path).unwrap();
-    assert_eq!(
-        world
-            .try_realm_for_at(&tree_a, Some(&aliases.join("a.db")))
-            .unwrap()
-            .map(|r| r.name.as_str()),
-        Some("alpha")
-    );
-    assert_eq!(
-        world
-            .try_realm_for_at(&tree_b, Some(&aliases.join("a.db")))
-            .unwrap()
-            .map(|r| r.name.as_str()),
-        Some("beta")
-    );
-    assert_eq!(
-        world
-            .try_realm_for_at(&tree_c, Some(&aliases.join("a.db")))
-            .unwrap()
-            .map(|r| r.name.as_str()),
-        Some("gamma")
-    );
-    assert_eq!(
-        world
-            .try_realm_for_at(&tree_b, Some(&aliases.join("c.db")))
-            .unwrap()
-            .map(|r| r.name.as_str()),
-        Some("beta")
-    );
+    for (tree, alias, expected) in [
+        (&tree_a, "a.db", "alpha"),
+        (&tree_b, "a.db", "beta"),
+        (&tree_c, "a.db", "gamma"),
+        (&tree_b, "c.db", "beta"),
+    ] {
+        assert_eq!(
+            world
+                .try_realm_for_at(tree, Some(&aliases.join(alias)))
+                .unwrap()
+                .map(|r| r.name.as_str()),
+            Some(expected)
+        );
+    }
+
+    // Replacing c.db with a hard link raises st_nlink to 2; under decision 0156
+    // ruling 7 (2026-12-13) every open of that journal is now refused fail-closed.
+    std::fs::remove_file(aliases.join("c.db")).unwrap();
+    std::fs::hard_link(&shared_db, aliases.join("c.db")).unwrap();
+    let err = world
+        .try_realm_for_at(&tree_b, Some(&aliases.join("c.db")))
+        .unwrap_err();
+    assert_tree_lookup_hard_link_refused(err, 2);
 }
 
 #[test]
@@ -1563,30 +1576,36 @@ fn hard_link_without_wal_still_queries_authoritative_hearth_wal_rows() {
         "hearth-b/forge.db",
     );
 
-    // Create and cleanly close hearth A so schema is checkpointed to the main DB file.
-    drop(Store::open(&hearth_a).unwrap());
-    std::fs::hard_link(&hearth_a, &hardlink_a).unwrap();
-
     // Open WAL writer and commit an active `ns-a` row covering `open-b` WITHOUT checkpointing.
     let mut writer = Store::open(&hearth_a).unwrap();
     record_active_entry(&mut writer, 77, &open_b, "ns-a");
 
-    // Prove the row lives only in hearth A's `-wal` and is invisible via the hard link alone.
-    let via_hardlink = Store::read_untouched(&hardlink_a, std::time::Duration::from_secs(1), |s| {
+    // Hard-linking the live journal raises st_nlink to 2; under decision 0156
+    // ruling 7 (2026-12-13), neither the hard link nor the primary path may open
+    // a new connection, so a WAL-less hard link can never downgrade `open-b` to Open.
+    std::fs::hard_link(&hearth_a, &hardlink_a).unwrap();
+    let Err(open_err) = Store::open(&hearth_a) else {
+        panic!("expected HardLinkRefused on primary path");
+    };
+    assert!(
+        matches!(open_err, StoreError::HardLinkRefused { links: 2, .. }),
+        "expected HardLinkRefused on primary path, got {open_err:?}"
+    );
+    let read_err = Store::read_untouched(&hardlink_a, std::time::Duration::from_secs(1), |s| {
         s.worktree_by_path(&open_b)
     })
-    .unwrap();
-    assert_eq!(via_hardlink, None, "row must remain uncheckpointed in WAL");
+    .unwrap_err();
+    assert!(
+        matches!(read_err, StoreError::HardLinkRefused { links: 2, .. }),
+        "expected HardLinkRefused on hard-link alias, got {read_err:?}"
+    );
 
-    // Lookup using the hard link as `--db` MUST still query hearth A's authoritative pathname
-    // and resolve Namespace (`ns-a`), NOT Open (`open-b`).
     let world = World::load(&map_path).unwrap();
-    let resolved = world
+    let err = world
         .try_realm_for_at(&open_b, Some(&hardlink_a))
-        .unwrap()
-        .expect("must resolve active WAL row from authoritative hearth A");
-    assert_eq!(resolved.name, "ns-a");
-    assert_eq!(resolved.boundary(), Boundary::Namespace);
+        .unwrap_err();
+    assert_tree_lookup_hard_link_refused(err, 2);
+    assert_eq!(world.boundary_for(&open_b), Boundary::Namespace);
     drop(writer);
 }
 

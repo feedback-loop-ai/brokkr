@@ -1,0 +1,9 @@
+run pid=3251036 sleep pid=3262068 found after 5s
+    PID    PPID    PGID     SID COMMAND
+3262068 3262061 3262061 3261909 sleep 45
+kill -TERM 3251036
+turn returned after 3.854525636s, exit 143
+sleep child alive at +3s?
+    PID    PPID    PGID     SID COMMAND
+no
+slept.txt: ls: cannot access '/var/tmp/probe-opencode2/work/killed-turn/slept.txt': No such file or directory

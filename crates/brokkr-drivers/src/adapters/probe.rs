@@ -121,21 +121,54 @@ pub(super) fn seat_checkpoint(
         return seat_row(kind, bindings, &data.row);
     };
     let mut row = data.row.clone();
-    row["target"] = Value::Null;
+    let bounded = bounded_target(&crate::secret::mask_projected(target, bindings));
+    let object = row
+        .as_object_mut()
+        .expect("driver checkpoints are JSON objects");
+    if bounded.is_empty() {
+        object.remove("target");
+    } else {
+        object.insert("target".into(), Value::String(bounded));
+    }
+    // `seat_row` masks the whole row last, including the projected target
+    // and its key, so no bound value can ride in unmasked or bypass the
+    // engine's masked-key refusal (decision 0114 D3 invariants 1-3).
     let mut row = seat_row(kind, bindings, &row);
-    // The row mask can redact the key as well. Attach the bounded display
-    // only if the wire row still has the target field.
-    if let Some(field) = row.get_mut("target") {
-        let masked = crate::secret::mask_projected(target, bindings);
-        *field = Value::String(
-            masked
-                .chars()
-                .take(80)
-                .take_while(|character| !character.is_control())
-                .collect(),
-        );
+    // That second mask can expand a marker whose text contains a bound
+    // value (a binding spelling `secret`, say), so the 80-character bound
+    // must hold on the value emitted AFTER the final mask (decision 0175
+    // rulings 2 and 3). Find the field by its masked key, the same key
+    // `seat_row` wrote.
+    let key = crate::secret::mask_text(b"target", bindings);
+    if let Some(Value::String(text)) = row.get_mut(&key) {
+        *text = bounded_target(text);
     }
     row
+}
+
+/// A target projection bounded to the seat-record `target` ceiling,
+/// stopping at the first control character so a clipped value never
+/// carries one (decision 0175 rulings 2 and 3).
+fn bounded_target(text: &str) -> String {
+    text.chars()
+        .take(80)
+        .take_while(|character| !character.is_control())
+        .collect()
+}
+
+/// A wire tool name must be one the seat-record checkpoint `tool` field
+/// accepts: a non-empty ASCII identifier at most 80 bytes, beginning with
+/// an alphanumeric. Anything else fails the wire decode (decision 0071
+/// ruling 3).
+pub(crate) fn admitted_tool_name(name: &str) -> bool {
+    let Some(first) = name.bytes().next() else {
+        return false;
+    };
+    first.is_ascii_alphanumeric()
+        && name.len() <= 80
+        && name.bytes().skip(1).all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'/' | b'-')
+        })
 }
 
 /// The short alias for `--model` in `kind`'s native command grammar.
@@ -150,39 +183,64 @@ pub(crate) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
         .next()
 }
 
+/// Did the invocation end by a signal without producing an answer?
+pub(super) fn unanswered_signal(answer_present: bool, exit_code: i32) -> bool {
+    !answer_present && super::lost::ended_by_signal(exit_code)
+}
+
+/// One probe invocation's settled outcome for [`report_answer`].
+pub(super) struct ProbeReport {
+    pub(super) effect_id: String,
+    pub(super) attempt_id: String,
+    pub(super) answer: Option<Value>,
+    pub(super) refusal: Option<crate::PreSessionRefusal>,
+    pub(super) began_work: bool,
+    pub(super) exit_code: i32,
+    pub(super) launch: super::LaunchTerminal,
+}
+
 /// Report a probe's one answer, or its typed refusal, or say it has
 /// neither. The answer is the checkpoint the model-output event emitted;
 /// `accepted` alone is never one (decision 0103 ruling 4(a)). A refusal
-/// before any answer travels exactly as an ordinary attempt's does, so a
-/// rate-limited probe is not erased into "no answer" (decision 0103
-/// ruling 1(a)).
+/// before any answer travels through the same refusal-to-start check as an
+/// ordinary attempt (decision 0103 ruling 1(a)), so a child ended by a
+/// signal without an answer parks as lost rather than returning a typed
+/// refusal.
 pub(super) fn report_answer(
     send: &mut impl FnMut(crate::Body),
     kind: AdapterKind,
     bindings: &[crate::secret::BoundSecret],
-    effect_id: String,
-    attempt_id: String,
-    answer: Option<Value>,
-    refusal: Option<crate::PreSessionRefusal>,
+    report: ProbeReport,
 ) {
-    match answer {
+    if unanswered_signal(report.answer.is_some(), report.exit_code) {
+        super::lost::by_signal(report.exit_code);
+        return;
+    }
+    let refusal = super::lost::refusal_to_start(
+        report.refusal,
+        report.began_work,
+        || false,
+        report.exit_code,
+        report.launch,
+    );
+    match report.answer {
         Some(answer) => {
             let row = seat_row(kind, bindings, &answer);
             send(crate::Body::Accepted {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
+                effect_id: report.effect_id.clone(),
+                attempt_id: report.attempt_id.clone(),
                 session_ref: None,
                 idempotency_key: None,
             });
             send(crate::Body::Checkpoint {
-                effect_id: effect_id.clone(),
-                attempt_id: attempt_id.clone(),
+                effect_id: report.effect_id.clone(),
+                attempt_id: report.attempt_id.clone(),
                 data: row.clone(),
             });
             send(crate::Body::Result {
                 refusal: None,
-                effect_id,
-                attempt_id,
+                effect_id: report.effect_id,
+                attempt_id: report.attempt_id,
                 status: crate::ResultStatus::Succeeded,
                 result: Some(row),
                 error: None,
@@ -190,8 +248,8 @@ pub(super) fn report_answer(
         }
         None => send(crate::Body::Result {
             refusal,
-            effect_id,
-            attempt_id,
+            effect_id: report.effect_id,
+            attempt_id: report.attempt_id,
             status: crate::ResultStatus::Failed,
             result: None,
             error: Some("probe ended without an answer".into()),

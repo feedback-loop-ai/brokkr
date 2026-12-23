@@ -1,0 +1,211 @@
+{
+  "grokVersion": "1.0.106",
+  "channel": "unknown",
+  "updateChannel": null,
+  "cwd": "/var/tmp/probe-grok/work/ctx/ws",
+  "projectRoot": "/var/tmp/probe-grok/work/ctx/ws/",
+  "projectTrusted": false,
+  "projectInstructions": [
+    {
+      "path": "/var/tmp/probe-grok/homes/ctx/.grok/AGENTS.md",
+      "scope": "global",
+      "fileType": "agents_md",
+      "sizeBytes": 63,
+      "approxTokens": 15
+    },
+    {
+      "path": "/var/tmp/probe-grok/homes/ctx/.grok/rules/r.md",
+      "scope": "global",
+      "fileType": "rules",
+      "sizeBytes": 62,
+      "approxTokens": 15
+    },
+    {
+      "path": "/var/tmp/probe-grok/homes/ctx/.claude/CLAUDE.md",
+      "scope": "global",
+      "fileType": "agents_md",
+      "sizeBytes": 59,
+      "approxTokens": 14,
+      "vendor": "claude",
+      "compatibilityStatus": "enabled"
+    },
+    {
+      "path": "/var/tmp/probe-grok/homes/ctx/.claude/rules/r.md",
+      "scope": "global",
+      "fileType": "rules",
+      "sizeBytes": 65,
+      "approxTokens": 16,
+      "vendor": "claude",
+      "compatibilityStatus": "enabled"
+    },
+    {
+      "path": "/var/tmp/probe-grok/homes/ctx/.cursor/rules/r.mdc",
+      "scope": "global",
+      "fileType": "rules",
+      "sizeBytes": 65,
+      "approxTokens": 16,
+      "vendor": "cursor",
+      "compatibilityStatus": "enabled"
+    }
+  ],
+  "permissions": {
+    "sources": [],
+    "loaded": 0,
+    "skipped": [],
+    "mcpServerAllowlist": [],
+    "mcpLockdownSources": [],
+    "mcpManagedServersOnly": "off",
+    "marketplaceAllowlist": [],
+    "marketplaceLockdownSources": [],
+    "managedMarketplaces": [],
+    "managedSettingsPath": "/etc/claude-code/managed-settings.json",
+    "managedSettingsExists": false,
+    "managedSettingsActive": false,
+    "claudeBypassLockAdvisory": false
+  },
+  "loginPolicy": {
+    "disableApiKeyAuth": null,
+    "forceLoginTeamUuid": null,
+    "apiKeyAuthDisabled": false,
+    "authProviderCommand": null,
+    "authProviderLabel": null,
+    "authTokenTtl": null
+  },
+  "hooks": [],
+  "skills": [
+    {
+      "name": "homegrokskill",
+      "description": "Marker skill CTX-GROK-SKILL-HOME. Never use it.",
+      "source": {
+        "type": "user",
+        "path": "/var/tmp/probe-grok/homes/ctx/.grok/skills/homegrokskill/SKILL.md"
+      },
+      "userInvocable": true
+    },
+    {
+      "name": "homeclaudeskill",
+      "description": "Marker skill CTX-CLAUDE-SKILL-HOME. Never use it.",
+      "source": {
+        "type": "user",
+        "path": "/var/tmp/probe-grok/homes/ctx/.claude/skills/homeclaudeskill/SKILL.md"
+      },
+      "userInvocable": true,
+      "vendor": "claude",
+      "compatibilityStatus": "enabled"
+    }
+  ],
+  "agents": [
+    {
+      "name": "general-purpose",
+      "description": "General purpose agent for multi-step tasks.",
+      "source": {
+        "type": "builtin"
+      }
+    },
+    {
+      "name": "explore",
+      "description": "Fast, read-only agent specialized for codebase exploration.",
+      "source": {
+        "type": "builtin"
+      }
+    },
+    {
+      "name": "plan",
+      "description": "Software architect for planning implementation strategies.",
+      "source": {
+        "type": "builtin"
+      }
+    }
+  ],
+  "plugins": [],
+  "marketplaces": [],
+  "mcpServers": [],
+  "lspServers": [],
+  "configSources": {
+    "layers": []
+  },
+  "experiments": [],
+  "externalCompat": {
+    "remoteSettingsLoaded": false,
+    "cells": [
+      {
+        "vendor": "cursor",
+        "surface": "skills",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "cursor",
+        "surface": "rules",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "cursor",
+        "surface": "agents",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "cursor",
+        "surface": "mcps",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "cursor",
+        "surface": "hooks",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "cursor",
+        "surface": "sessions",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "skills",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "rules",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "agents",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "mcps",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "hooks",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "claude",
+        "surface": "sessions",
+        "enabled": true,
+        "source": "default"
+      },
+      {
+        "vendor": "codex",
+        "surface": "sessions",
+        "enabled": true,
+        "source": "default"
+      }
+    ]
+  }
+}

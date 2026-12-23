@@ -49,8 +49,8 @@ fn a_carried_part_is_completed_and_names_its_original_attempt() {
     let parts = participants(&events, &scan);
     let carried = parts.iter().find(|part| part.key == "carrying:a").unwrap();
     assert_eq!(
-        (&*carried.status, &*carried.status_class),
-        ("carried", "completed")
+        (carried.status, carried.status_class),
+        (SeatStatus::Carried, StatusClass::Completed)
     );
     assert_eq!(
         carried.carried_from,
@@ -77,7 +77,7 @@ fn a_carried_part_is_completed_and_names_its_original_attempt() {
     ));
     let cleared = carrying_a(&events);
     assert_eq!(cleared.carried_from, None);
-    assert_eq!(cleared.status, "working");
+    assert_eq!(cleared.status, SeatStatus::Working);
     // An entry naming an attempt the journal never started has no source to name.
     events.push(ev(
         7,
@@ -87,7 +87,7 @@ fn a_carried_part_is_completed_and_names_its_original_attempt() {
     ));
     let unsourced = carrying_a(&events);
     assert_eq!(unsourced.carried_from, None);
-    assert_eq!(unsourced.status, "carried");
+    assert_eq!(unsourced.status, SeatStatus::Carried);
 }
 
 #[test]

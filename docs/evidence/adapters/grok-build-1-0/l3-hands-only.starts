@@ -1,0 +1,2 @@
+13:24:49 start engine pid=3571752 ppid=3571547 cwd=/var/tmp/probe-grok/work/l3/ws
+13:24:55 call engine sentinel_ping {"note": "ping"}

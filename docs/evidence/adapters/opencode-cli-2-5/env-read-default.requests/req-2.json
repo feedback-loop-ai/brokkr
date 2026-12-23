@@ -1,0 +1,48 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as env-read-default.requests/req-1.json $.messages[0].content",
+    "chars": 6761,
+    "sha256": "60ab4a2eff95c8c725f4605d66cc91ba390d35e72df0eea6c83e14684a67a695"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "read",
+      "arguments": "{\"path\":\"app.env\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"This non-interactive run cannot ask the user for permission, so the request was rejected. Continue without this action.\"},\"content\":[]}"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

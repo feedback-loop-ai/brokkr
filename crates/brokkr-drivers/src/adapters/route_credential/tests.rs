@@ -416,6 +416,7 @@ fn route_credential_is_masked_in_result_stderr_and_checkpoint() {
             exit_code: 0,
             session_meta: serde_json::Map::new(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr: masked_stderr.clone(),
             state: None,
             refusal: None,
@@ -475,6 +476,7 @@ fn route_credential_is_masked_in_provider_refusal() {
             exit_code: 1,
             session_meta: serde_json::Map::new(),
             notes: String::new(),
+            failure_diagnostic: String::new(),
             stderr: String::new(),
             state: None,
             refusal: Some(PreSessionRefusal::from_parts(

@@ -1436,9 +1436,56 @@ fn the_broker_s_filters_partition_its_tests() {
     }
 }
 
-/// Whether process `pid` is still there, read by the null signal.
+/// Whether process `pid` is still running, read by the null signal and,
+/// on Linux, the state after the command name in `/proc/<pid>/stat`. A child
+/// that has exited but whose parent has not reaped it is a zombie: the
+/// runner's own group proof treats it as ended, and it still answers the
+/// null signal while it waits to be reaped.
 fn process_alive(pid: i32) -> bool {
-    rustix::process::test_kill_process(rustix::process::Pid::from_raw(pid).expect("a pid")).is_ok()
+    let pid = rustix::process::Pid::from_raw(pid).expect("a pid");
+    rustix::process::test_kill_process(pid).is_ok() && !exited(pid)
+}
+
+/// Linux names a zombie or dead process by the state after the last `)` of
+/// `/proc/<pid>/stat`; a stat that cannot be read is no proof it ended.
+#[cfg(target_os = "linux")]
+fn exited(pid: rustix::process::Pid) -> bool {
+    std::fs::read_to_string(format!("/proc/{}/stat", pid.as_raw_nonzero())).is_ok_and(|stat| {
+        stat.rsplit_once(')')
+            .is_some_and(|(_, rest)| matches!(rest.trim_start().chars().next(), Some('Z' | 'X')))
+    })
+}
+
+/// macOS has no `/proc` and launchd reaps the orphans a test leaves, so the
+/// null signal stays the whole reading.
+#[cfg(not(target_os = "linux"))]
+fn exited(_: rustix::process::Pid) -> bool {
+    false
+}
+
+/// A child that has exited and is not yet reaped answers the null signal but
+/// is a zombie; the liveness check that matches the runner's group proof
+/// does not read it as a running process.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_zombie_child_is_not_a_running_process() {
+    let mut child = Command::new("/bin/true").spawn().expect("a child runs");
+    let pid = child.id() as i32;
+    let mut zombie = false;
+    for _ in 0..600 {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).expect("the child stat");
+        if stat
+            .rsplit_once(')')
+            .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+        {
+            zombie = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(zombie, "the child did not become a zombie");
+    assert!(!process_alive(pid), "a zombie {pid} is not running");
+    let _ = child.wait();
 }
 
 /// The pid the stub wrote to `file`, once it is there.
@@ -1452,12 +1499,12 @@ fn recorded_pid(scratch: &Scratch, file: &str) -> i32 {
 
 /// A fresh scratch's run of the stub's word under `bound` seconds, refused
 /// rather than left running when the bound is never enforced.
-fn bounded(stub: &str, word: &str, bound: &str) -> (Scratch, Output) {
+fn bounded(stub: &str, word: &str, bound: &str, extra_grace: Duration) -> (Scratch, Output) {
     let scratch = Scratch::new(&metadata(), &script());
     let run = scratch.run_within(
         &["test"],
         &[(stub, word), ("BROKKR_TEST_SHARD_BOUND_SECONDS", bound)],
-        Duration::from_secs(25),
+        Duration::from_secs(25) + extra_grace,
     );
     (scratch, run)
 }
@@ -1473,23 +1520,28 @@ fn assert_whole_run_passes(scratch: &Scratch, run: &Output) {
 /// The stub's word runs under `bound` seconds and passes untouched, every
 /// shard in its turn.
 fn assert_bounded_pass(stub: &str, word: &str, bound: &str) {
-    let (scratch, run) = bounded(stub, word, bound);
+    let (scratch, run) = bounded(stub, word, bound, Duration::ZERO);
     assert_whole_run_passes(&scratch, &run);
 }
 
 /// The stub's word starts `binary` and runs past the 2 s bound: the shard
 /// fails by that name and no process of the group remains.
 fn assert_bounded_hang(stub: &str, word: &str, pid_file: &str, binary: &str) -> (Scratch, Output) {
-    let (scratch, run) = bounded(stub, word, "2");
+    let (scratch, run) = bounded(stub, word, "2", Duration::ZERO);
+    assert_bounded_group_ended(&scratch, &run, pid_file, binary);
+    (scratch, run)
+}
+
+/// The bound names `binary` and the group member whose pid was recorded has ended.
+fn assert_bounded_group_ended(scratch: &Scratch, run: &Output, pid_file: &str, binary: &str) {
     assert_eq!(run.status.code(), Some(1), "{run:?}");
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         format!("test shards: {binary} ran past 2 s\n")
     );
-    let pid = recorded_pid(&scratch, pid_file);
+    let pid = recorded_pid(scratch, pid_file);
     poll(|| !process_alive(pid));
     assert!(!process_alive(pid), "{binary} {pid} still runs");
-    (scratch, run)
 }
 
 /// The events of a run whose first `--lib` shard started but never ended,
@@ -1730,7 +1782,10 @@ fn a_bound_that_is_not_a_positive_whole_number_refuses_and_no_shard_inherits_it(
 /// group. The recorded pid is the helper, and the bound names the parent.
 #[test]
 fn a_stopped_group_member_ended_by_the_kills_kill_is_not_a_survivor() {
-    let (scratch, _) = assert_bounded_hang("STUB_STOPPED", FIRST, "stopped.pid", "stopped-0456");
+    // The whole-run watchdog also needs the runner's 10 s TERM and 5 s
+    // KILL grace periods before the later shards can finish.
+    let (scratch, run) = bounded("STUB_STOPPED", FIRST, "2", Duration::from_secs(15));
+    assert_bounded_group_ended(&scratch, &run, "stopped.pid", "stopped-0456");
     assert_bounded_first_shard_ran(&scratch);
 }
 

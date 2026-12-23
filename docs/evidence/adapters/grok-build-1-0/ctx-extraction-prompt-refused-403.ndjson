@@ -1,0 +1,1 @@
+{"type":"error","message":"Internal error: {\n  \"message\": \"API error (status 403 Forbidden): permission-denied: I'm sorry, I can't help with that request.\",\n  \"http_status\": 403\n}","cwd":"/var/tmp/probe-grok/work/ctx/ws"}

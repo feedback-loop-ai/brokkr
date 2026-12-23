@@ -1,6 +1,6 @@
 //! Evidence bindings for pi version 3 session files.
 
-use brokkr_view::transcript::{project, Block, Projection, Snapshot, TranscriptKind};
+use brokkr_view::transcript::{project, Block, Projection, Role, Snapshot, TranscriptKind};
 
 #[path = "../src/transcript/opencode/tests/recordings.rs"]
 mod recordings;
@@ -33,8 +33,8 @@ fn recorded_pi_session_projects_answers_model_effort_usage_and_tool_results() {
         (None, 0, 0)
     );
     assert_eq!(resume.turns.len(), 8);
-    assert_eq!(resume.turns[0].role, "user");
-    assert_eq!(resume.turns[1].role, "assistant");
+    assert_eq!(resume.turns[0].role, Role::User);
+    assert_eq!(resume.turns[1].role, Role::Assistant);
     assert_eq!(resume.turns[1].ts, "2026-12-10T12:56:53.118Z");
     assert_eq!(
         resume.turns[1].blocks,
@@ -84,7 +84,7 @@ fn a_killed_pi_session_shows_the_aborted_call_and_assistant_message() {
             r#"bash (call_00_4ete2Zih5PFX6VZKCUfP1190) {"command":"sleep 60 && echo finished","timeout":90}"#
         )
     );
-    assert_eq!(killed.turns[2].role, "tool");
+    assert_eq!(killed.turns[2].role, Role::Tool);
     assert_eq!(
         killed.turns[2].blocks,
         [
@@ -92,7 +92,7 @@ fn a_killed_pi_session_shows_the_aborted_call_and_assistant_message() {
             Block::text("Command aborted")
         ]
     );
-    assert_eq!(killed.turns[3].role, "assistant");
+    assert_eq!(killed.turns[3].role, Role::Assistant);
     assert!(killed.turns[3].blocks[0].text.contains("stop aborted"));
     assert_eq!(
         killed.turns[3].blocks[1],

@@ -1,0 +1,7 @@
+Server process exited with code 1
+PlatformError: PermissionDenied: FileSystem.writeFile (/var/tmp/probe-opencode2/homes/ro/.config/opencode/service.json.489572.tmp)
+    at Ja (/$bunfs/root/chunk-fnchbev2.js:2:8604)
+    at <anonymous> (/$bunfs/root/chunk-36czatwb.js:2:159112)
+    at guarded (internal:shared:112:26) {
+  [cause]: Error: EACCES: permission denied, open '/var/tmp/probe-opencode2/homes/ro/.config/opencode/service.json.489572.tmp'
+}

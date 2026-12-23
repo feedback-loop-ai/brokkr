@@ -780,7 +780,7 @@ fn the_model_tier_is_a_closed_declaration_inside_the_models_map() {
     );
     assert_eq!(
         refused(json!({"id": "fresh-1", "tier": "provisional", "since": "0075"})),
-        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier")
+        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured")
     );
     assert_eq!(
         refused(json!(7)),
@@ -841,6 +841,15 @@ fn qoder_workspace() -> Workspace {
     provisional_workspace("qoder", "qoder-fast")
 }
 
+fn write_office(workspace: &Workspace, body: &Value) {
+    std::fs::write(
+        workspace.path("agents/charters/researcher.md"),
+        "# charter\n",
+    )
+    .unwrap();
+    std::fs::write(workspace.path("agents/researcher.json"), body.to_string()).unwrap();
+}
+
 fn provisional_workspace(provider: &str, model: &str) -> Workspace {
     let workspace = Workspace::new();
     let adapter = format!("adapters/{provider}.json");
@@ -851,12 +860,7 @@ fn provisional_workspace(provider: &str, model: &str) -> Workspace {
         "models": [model], "efforts": {(model): "high"},
         "tools": {"allow": ["cargo", "git"]},
     });
-    std::fs::write(
-        workspace.path("agents/charters/researcher.md"),
-        "# charter\n",
-    )
-    .unwrap();
-    std::fs::write(workspace.path("agents/researcher.json"), body.to_string()).unwrap();
+    write_office(&workspace, &body);
     workspace
 }
 
@@ -869,7 +873,15 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
         pi.provisional.iter().collect::<Vec<_>>(),
         pi.models.keys().collect::<Vec<_>>()
     );
-    assert_eq!(pi.models.len(), 4);
+    assert_eq!(pi.models.len(), 8);
+    for (alias, pin) in [
+        ("pi-gemini-helium", "google-ai-ultra/gemini-helium"),
+        ("pi-gemini4-neon", "google-ai-ultra/gemini-4-neon"),
+        ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
+        ("pi-gemini4-hydrogen", "google-ai-ultra/gemini-4-hydrogen"),
+    ] {
+        assert_eq!(pi.models[alias], pin);
+    }
     assert_eq!(pi.judges, Vec::<String>::new());
     assert_eq!(pi.hands, Some(Vec::new()));
     assert_eq!(
@@ -885,12 +897,8 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     let bundle = workspace
         .compile(seat("researcher", "work"), &["researcher"])
         .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(&bundle),
         [
             "driver",
             "pi",
@@ -905,49 +913,165 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
     );
 }
 
+fn pi_argv(bundle: &Bundle) -> &[String] {
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single seat");
+    };
+    &candidates[0].argv[1..]
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn pi_admits_cold_isolation_with_and_without_boxed_hands() {
     let workspace = provisional_workspace("pi", "pi-deepseek-flash");
     assert_eq!(chain(&si2(&workspace).unwrap()), ["pi-deepseek-flash"]);
-    let office = workspace.path("agents/researcher.json");
-    let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
-    body["hands"] = json!("workspace");
-    std::fs::write(office, body.to_string()).unwrap();
-    let boxed = si2(&workspace).unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &boxed.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
+    let boxed = boxed_pi_office(&workspace);
     assert_eq!(chain(&boxed), ["pi-deepseek-flash"]);
+    assert_pi_boxed_argv(&boxed, "deepseek/deepseek-flash");
+}
+
+#[cfg(target_os = "linux")]
+fn boxed_pi_office(workspace: &Workspace) -> Bundle {
+    si2(boxed_office(workspace)).unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn assert_pi_boxed_argv(bundle: &Bundle, pin: &str) {
     assert_eq!(
-        candidates[0].argv[1..],
+        pi_argv(bundle),
+        ["driver", "pi", "--", "--model", pin, "--thinking", "high"]
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn pi_ultra_office_compiles_only_with_boxed_hands() {
+    for (alias, pin) in [
+        ("pi-gemini-helium", "google-ai-ultra/gemini-helium"),
+        ("pi-gemini4-carbon", "google-ai-ultra/gemini-4-carbon"),
+    ] {
+        let workspace = provisional_workspace("pi", alias);
+        let refusal = si2(&workspace).unwrap_err();
+        assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains(brokkr_protocol::adapter_data::PI_ULTRA_BOXING),
+            "{refusal}"
+        );
+        let bundle = boxed_pi_office(&workspace);
+        assert_eq!(chain(&bundle), [alias]);
+        assert_pi_boxed_argv(&bundle, pin);
+    }
+}
+
+#[test]
+fn pi_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-neon");
+    let command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    let Err(CompileError::Invalid(words)) = workspace.compile(command, &[]) else {
+        panic!("expected the inline boxing refusal");
+    };
+    assert_eq!(
+        words,
+        concat!(
+            "seat 'work': pi's google-ai-ultra models require boxed hands (O1): ",
+            "unboxed tools can read the refresh token and DPoP private key"
+        )
+    );
+}
+
+#[test]
+fn pi_ultra_inline_pin_compiles_with_boxed_hands() {
+    let workspace = Workspace::new();
+    workspace.adapter(json!("fresh-1"));
+    let mut command = inline_on(
+        "pi",
+        "work",
+        &[
+            "--model",
+            "google-ai-ultra/gemini-4-neon",
+            "--thinking",
+            "high",
+        ],
+    );
+    command["hands"] = json!("workspace");
+    let bundle = workspace.compile(command, &[]).unwrap();
+    let SeatBody::Invocation(Invocation::Single { written, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single inline seat");
+    };
+    assert_eq!(
+        &written[1..],
         [
             "driver",
             "pi",
             "--",
             "--model",
-            "deepseek/deepseek-flash",
+            "google-ai-ultra/gemini-4-neon",
             "--thinking",
-            "high"
+            "high",
         ]
+    );
+}
+
+#[test]
+fn pi_ultra_aliases_record_the_third_party_pilot_end() {
+    let path = shipped().join("docs/examples/adapters/pi.json");
+    let adapter: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let models = adapter["models"].as_object().unwrap();
+    let measured = models
+        .values()
+        .filter(|model| {
+            model["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("google-ai-ultra/"))
+        })
+        .map(|model| model["measured"].as_str().unwrap());
+    assert_eq!(
+        measured
+            .map(|evidence| evidence.rsplit(". ").next().unwrap())
+            .collect::<Vec<_>>(),
+        ["Google's third-party pilot ends 2027-01-09."; 4]
+    );
+    assert_eq!(
+        models["pi-gemini-helium"]["measured"].as_str().unwrap(),
+        "docs/evidence/adapters/pi-cli-1-9-google-ai-ultra.md, the 2026-12-18 pi 1.10.0 addendum. This alias requires boxed hands. An unboxed seat needs a later, explicit operator grant because native read can reach the refresh token and DPoP private key. Google's third-party pilot ends 2027-01-09."
+    );
+}
+
+#[test]
+fn pi_ultra_model_evidence_requires_a_nonempty_string() {
+    let workspace = provisional_workspace("pi", "pi-gemini4-hydrogen");
+    let path = workspace.path("adapters/pi.json");
+    let mut adapter: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    adapter["models"]["pi-gemini4-hydrogen"]["measured"] = json!(5);
+    std::fs::write(&path, adapter.to_string()).unwrap();
+    assert_eq!(
+        invalid(&workspace),
+        format!(
+            "adapter 'pi' ({}) 'models.pi-gemini4-hydrogen' needs a non-empty string 'measured'",
+            path.canonicalize().unwrap().display()
+        )
     );
 }
 
 #[test]
 fn a_qoder_seat_in_a_listed_office_launches_its_pin_effort_and_grants() {
     let workspace = qoder_workspace();
-    let bundle = workspace
-        .compile(seat("researcher", "work"), &["researcher"])
-        .unwrap();
-    assert_eq!(chain(&bundle), ["qoder-fast"]);
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
-    let argv = &candidates[0].argv;
+    let compiled = workspace.compile(seat("researcher", "work"), &["researcher"]);
     assert_eq!(
-        argv[1..],
+        qoder_argv(compiled),
         [
             "driver",
             "qoder",
@@ -966,6 +1090,41 @@ fn a_qoder_seat_in_a_listed_office_launches_its_pin_effort_and_grants() {
 fn a_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
     let workspace = qoder_workspace();
     provisional_office_refusals(&workspace, "qoder-fast", "qoder");
+}
+
+#[test]
+fn muse_serves_only_provisional_work_in_a_listed_office() {
+    let alias = "muse-spark-1-3";
+    let workspace = provisional_workspace("muse", alias);
+    provisional_office_refusals(&workspace, alias, "muse");
+    let admitted = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    assert_eq!(chain(&admitted), [alias]);
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
+    else {
+        panic!("expected a single Muse seat");
+    };
+    assert_eq!(
+        &candidates[0].argv[4..6],
+        [brokkr_protocol::adapter_data::MUSE_BINARY_FLAG, "muse"]
+    );
+}
+
+#[test]
+fn muse_inline_dispatch_needs_an_office_even_without_the_adapter() {
+    let workspace = Workspace::new();
+    let raw = inline_on(
+        "muse",
+        "gate",
+        &["--model", "muse-spark-1.3", "--reasoning-effort", "low"],
+    );
+    let refused = workspace.compile(raw, &["researcher"]).unwrap_err();
+    assert!(matches!(
+        refused,
+        CompileError::Provisional(ProvisionalRefusal::InlineHarness { seat, harness })
+            if seat == "work" && harness == "muse"
+    ));
 }
 
 fn provisional_office_refusals(workspace: &Workspace, alias: &str, provider: &str) {
@@ -1019,18 +1178,162 @@ fn the_qoder_example_declares_five_provisional_models_and_no_judge() {
         qoder.models.keys().collect::<Vec<_>>()
     );
     assert_eq!(qoder.judges, Vec::<String>::new());
-    assert_eq!(qoder.hands, None);
+    // Its hands ride the engine's MCP file, which the driver writes, so the
+    // fragment is empty, and it declares no notice and no harness (#1235).
+    assert_eq!(qoder.hands, Some(Vec::new()));
+    assert_eq!(qoder.hands_notice, None);
+    assert_eq!(qoder.harness, Default::default());
+}
+
+/// Qoder's example declares its four measured MCP shapes on Linux on Qoder
+/// CLI 1.1.95 (#1235, C3) and its two resume shapes measured on Qoder CLI
+/// 1.2.1: unboxed and boxed work seats, each under its own hands and with
+/// its own record_kinds declaration.
+#[test]
+fn the_qoder_example_declares_its_boxed_and_resume_shapes() {
+    use crate::agents::{McpAxis, McpHands, McpHost, McpInvocation, McpSupport};
+    let workspace = qoder_workspace();
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let McpSupport::Declared { shapes, .. } = &adapters.adapter("qoder").unwrap().mcp else {
+        panic!("declared MCP facts");
+    };
+    let measured = |axis: &McpAxis| matches!(axis, McpAxis::Measured { .. });
+    let declared: Vec<_> = (shapes.iter())
+        .map(|(shape, measurement)| {
+            let axes = &measurement.isolation;
+            let read = [
+                &axes.ambient,
+                &axes.native_write,
+                &axes.store_read,
+                &axes.process_read,
+            ];
+            let shape = (shape.invocation.clone(), shape.hands, shape.host);
+            (shape, measurement.version.as_str(), read.map(measured))
+        })
+        .collect();
+    let (cold, replacement) = (McpInvocation::Cold, McpInvocation::Replacement);
+    let linux = McpHost::Linux;
+    assert_eq!(
+        declared,
+        [
+            ((cold.clone(), McpHands::Boxed, linux), "1.1.95", [true; 4]),
+            (
+                (cold, McpHands::NoHands, linux),
+                "1.1.95",
+                [true, false, false, false]
+            ),
+            (
+                (replacement.clone(), McpHands::Boxed, linux),
+                "1.1.95",
+                [true; 4]
+            ),
+            (
+                (replacement, McpHands::NoHands, linux),
+                "1.1.95",
+                [true, false, false, false]
+            ),
+            (
+                (
+                    McpInvocation::Resume("print-work-site".into()),
+                    McpHands::NoHands,
+                    linux
+                ),
+                "1.2.1",
+                [true, false, false, false]
+            ),
+            (
+                (
+                    McpInvocation::Resume("print-work-site-boxed".into()),
+                    McpHands::Boxed,
+                    linux
+                ),
+                "1.2.1",
+                [true; 4]
+            ),
+        ]
+    );
+}
+
+#[test]
+fn the_qoder_example_declares_record_kinds_and_both_resume_shapes() {
+    let workspace = qoder_workspace();
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let qoder = adapters.adapter("qoder").unwrap();
+    let record_kinds = qoder.record_kinds.as_ref().expect("record_kinds declared");
+    assert_eq!(record_kinds.transcript, "qoder-session");
+    let root = record_kinds.root_session.as_ref().expect("root kind");
+    assert_eq!(root.kind, "qoder-session");
+    assert_eq!(
+        root.resume_shape,
+        ["print-work-site", "print-work-site-boxed"]
+    );
+    for (name, hands, boundary) in [
+        ("print-work-site", "none", "not applicable"),
+        ("print-work-site-boxed", "boxed", "namespace"),
+    ] {
+        let shape = qoder.resume.shape(name).unwrap();
+        assert_eq!(
+            shape.status,
+            crate::agents::ResumeStatus::Supported,
+            "{name}"
+        );
+        assert!(
+            matches!(
+                &shape.identity,
+                crate::agents::ResumeIdentity::Measured {
+                    version,
+                    applies_to,
+                    wrapper_digest: None
+                } if version == "1.2.1" && applies_to == "1.2.1"
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            (shape.boundaries.clone(), shape.hands.clone()),
+            (vec![boundary.to_string()], hands.to_string()),
+            "{name}"
+        );
+        assert_eq!(shape.classes, ["work"], "{name}");
+        assert!(
+            shape.evidence.interface.is_some()
+                && shape.evidence.restrictions.is_some()
+                && shape.evidence.root.is_some()
+                && shape.evidence.accounting.is_some(),
+            "{name}"
+        );
+    }
 }
 
 /// `workspace`'s copy of Qoder's example with its `mcp` shapes kept where
-/// `keep` holds of a shape's invocation.
+/// `keep` holds of a shape's invocation and hands.
 #[cfg(target_os = "linux")]
-fn qoder_shapes(workspace: &Workspace, keep: impl Fn(&str) -> bool) -> &Workspace {
+fn qoder_shapes(workspace: &Workspace, keep: impl Fn(&str, &str) -> bool) -> &Workspace {
     let file = workspace.path("adapters/qoder.json");
     let mut adapter: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     let shapes = adapter["mcp"]["shapes"].as_array_mut().unwrap();
-    shapes.retain(|shape| keep(shape["invocation"].as_str().unwrap()));
+    shapes.retain(|shape| {
+        let invocation = match &shape["invocation"] {
+            Value::String(word) => word.clone(),
+            Value::Object(map) => map
+                .get("resume")
+                .and_then(Value::as_str)
+                .map(|name| format!("resume:{name}"))
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let hands = shape["hands"].as_str().unwrap().to_string();
+        keep(&invocation, &hands)
+    });
     std::fs::write(file, adapter.to_string()).unwrap();
+    workspace
+}
+
+/// `workspace` with its `researcher` office boxing its hands.
+fn boxed_office(workspace: &Workspace) -> &Workspace {
+    let office = workspace.path("agents/researcher.json");
+    let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
+    body["hands"] = json!("workspace");
+    std::fs::write(office, body.to_string()).unwrap();
     workspace
 }
 
@@ -1073,43 +1376,136 @@ fn si2_cause(workspace: &Workspace) -> Option<StrictCause> {
     survey.unwrap().strict["work"][0].clone()
 }
 
-/// SI2 past the lifted fence on Linux (#1178), the one host the record
-/// measured: the example's measured cold and replacement shapes without
-/// hands admit a work seat, and each is needed; the same office boxing its
-/// hands is refused.
+/// The one `qoder-fast` candidate's argv of `compiled`'s work seat, behind
+/// the engine's executable.
+fn qoder_argv(compiled: Result<Bundle, CompileError>) -> Vec<String> {
+    let bundle = compiled.unwrap();
+    assert_eq!(chain(&bundle), ["qoder-fast"]);
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("a single seat");
+    };
+    candidates[0].argv[1..].to_vec()
+}
+
+/// [`si2`]'s one candidate's argv ([`qoder_argv`]).
+#[cfg(target_os = "linux")]
+fn si2_argv(workspace: &Workspace) -> Vec<String> {
+    qoder_argv(si2(workspace))
+}
+
+/// SI2 past the lifted fence on Linux (#1178, #1235), the one host the
+/// record measured: the example's measured cold and replacement shapes
+/// admit a work seat without hands and the same office boxing its hands,
+/// each by its own hands' shapes, and every one of the four is needed.
 #[cfg(target_os = "linux")]
 #[test]
-fn si2_admits_a_qoder_seat_without_hands_and_refuses_it_boxed() {
-    assert_eq!(chain(&si2(&qoder_workspace()).unwrap()), ["qoder-fast"]);
-    for missing in ["cold", "replacement"] {
-        let workspace = qoder_workspace();
-        assert_eq!(
-            si2_refusal(qoder_shapes(&workspace, |shape| shape != missing)),
-            format!(
-                "bundle: seat 'work' (office 'researcher') in realm '<unmapped>': provider \
-                 'qoder' has no measured strict MCP configuration for '{missing}'"
-            )
-        );
-    }
-    let boxed = qoder_workspace();
-    let office = boxed.path("agents/researcher.json");
-    let mut body: Value = serde_json::from_slice(&std::fs::read(&office).unwrap()).unwrap();
-    body["hands"] = json!("workspace");
-    std::fs::write(office, body.to_string()).unwrap();
-    let Err(refused @ CompileError::Invalid(_)) = si2(&boxed) else {
-        panic!("a boxed qoder seat compiled or was refused otherwise");
-    };
+fn si2_admits_a_qoder_seat_without_hands_or_boxed_by_its_own_shapes() {
+    let unboxed = si2_argv(&qoder_workspace());
+    // The boxed seat's tools are dormant beside its hands: it carries no
+    // grant of its own, so the driver's refusal of one never meets it.
+    let boxed = si2_argv(boxed_office(&qoder_workspace()));
+    assert_eq!(boxed, unboxed[..unboxed.len() - 2]);
     assert_eq!(
-        refused.to_string(),
-        "bundle: seat 'work': agent 'researcher' cannot be served by provider 'qoder' on \
-         model 'qoder-fast': the provider declares hands unsupported (level 1 is unboxed \
-         (#1178, decision 0075): a boxed Qoder turn, its egress and its process reach are \
-         not measured (docs/evidence/adapters/qoder-cli-1-1.md, Not measured), so a site \
-         that boxes its hands refuses this seat), so the agent's hands cannot be put in the \
-         box and the agent would run with the harness's own tools. A capability the \
-         provider cannot express fails compilation here rather than degrading silently at \
-         run time"
+        boxed,
+        [
+            "driver",
+            "qoder",
+            "--",
+            "-m",
+            "Fast",
+            "--reasoning-effort",
+            "high"
+        ]
     );
+    for office in ["unboxed", "boxed"] {
+        let hands = if office == "boxed" { "boxed" } else { "none" };
+        let resume = if office == "boxed" {
+            "print-work-site-boxed"
+        } else {
+            "print-work-site"
+        };
+        for missing in ["cold", "replacement", resume] {
+            let workspace = qoder_workspace();
+            if office == "boxed" {
+                boxed_office(&workspace);
+            }
+            let kept = |invocation: &str, kind: &str| {
+                !(kind == hands
+                    && (invocation == missing || invocation == format!("resume:{missing}")))
+            };
+            assert_eq!(
+                si2_refusal(qoder_shapes(&workspace, kept)),
+                format!(
+                    "bundle: seat 'work' (office 'researcher') in realm '<unmapped>': provider \
+                     'qoder' has no measured strict MCP configuration for '{missing}'"
+                ),
+                "{office}"
+            );
+        }
+    }
+}
+
+/// A boxed qoder seat is held to decision 0075 ruling 5 as an unboxed one
+/// is (#1235, C8): refused at a gate, and outside the listed offices.
+#[test]
+fn a_boxed_qoder_seat_outside_the_listed_offices_or_at_a_gate_is_refused() {
+    let workspace = qoder_workspace();
+    boxed_office(&workspace);
+    let unlisted = workspace.refusal(seat("researcher", "work"), &["reviewer"]);
+    assert!(
+        matches!(&unlisted, ProvisionalRefusal::Unlisted { model, .. } if model == "qoder-fast"),
+        "{unlisted:?}"
+    );
+    let gate = workspace.refusal(seat("researcher", "gate"), &["researcher"]);
+    assert!(
+        matches!(&gate, ProvisionalRefusal::Gate { model, .. } if model == "qoder-fast"),
+        "{gate:?}"
+    );
+}
+
+/// `workspace`'s copy of Qoder's example with every shape measured on
+/// `host`.
+fn qoder_hosted<'a>(workspace: &'a Workspace, host: &str) -> &'a Workspace {
+    let file = workspace.path("adapters/qoder.json");
+    let mut adapter: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+    for shape in adapter["mcp"]["shapes"].as_array_mut().unwrap() {
+        shape["measured_on"]["host"] = json!(host);
+    }
+    std::fs::write(file, adapter.to_string()).unwrap();
+    workspace
+}
+
+/// Under the standing fence, macOS's production fence, which keeps every
+/// other harness's SI2 verdict on its record (#1235, D2; decision 0115): a
+/// boxed qoder seat on a host its adapter declares no shape for is refused
+/// when the bundle compiles, in the words a missing measured shape draws
+/// past the lifted fence, and on the host its shapes are measured on it
+/// compiles. The same seat without hands still waits on the fence.
+#[test]
+fn the_standing_fence_refuses_a_boxed_qoder_seat_on_a_host_with_no_measured_shape() {
+    let (here, other) = match cfg!(target_os = "macos") {
+        true => ("macos", "linux"),
+        false => ("linux", "macos"),
+    };
+    let compiled = |host: &str, boxed: bool| {
+        let workspace = qoder_workspace();
+        qoder_hosted(&workspace, host);
+        if boxed {
+            boxed_office(&workspace);
+        }
+        workspace.compile(seat("researcher", "work"), &["researcher"])
+    };
+    match compiled(other, true) {
+        Err(refused @ CompileError::Capability(_)) => assert_eq!(
+            refused.to_string(),
+            "bundle: seat 'work' (office 'researcher') in realm '<unmapped>': provider 'qoder' \
+             has no measured strict MCP configuration for 'cold'"
+        ),
+        other => panic!("not a capability refusal: {:?}", other.map(drop)),
+    }
+    assert_eq!(qoder_argv(compiled(here, true))[..2], ["driver", "qoder"]);
+    assert_eq!(qoder_argv(compiled(other, false))[..2], ["driver", "qoder"]);
 }
 
 /// SI2 past the lifted fence on macOS (#1178; decision 0063): the record
@@ -1186,17 +1582,17 @@ fn agy_office_with_effort(model: &str, effort: &str) -> Workspace {
 }
 
 /// [`agy_workspace`] with its `researcher` office hiring `model` alone, at
-/// `high`, an effort all six models take.
+/// `high`, an effort every agy model takes.
 fn agy_office(model: &str) -> Workspace {
     agy_office_with_effort(model, "high")
 }
 
-/// Decision 0021's addendum of 2026-11-22 (#1252) and #1382: every agy model
-/// holds a work office the realm does not list.
+/// Decision 0021's addendum of 2026-11-22 (#1252), #1382 and #1563: every
+/// promoted agy model holds a work office the realm does not list. The
+/// provisional `agy-helium` is held to the operator's list instead.
 #[test]
-fn every_agy_model_holds_an_office_no_provisional_list_names() {
+fn every_promoted_agy_model_holds_an_office_no_provisional_list_names() {
     for model in [
-        "agy-argon",
         "agy-carbon",
         "agy-claude-opus",
         "agy-claude-sonnet",
@@ -1217,37 +1613,46 @@ fn the_agy_claude_models_launch_at_their_three_measured_efforts() {
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),
     ] {
-        for effort in ["low", "medium", "high"] {
-            let workspace = agy_office_with_effort(alias, effort);
-            let bundle = workspace.compile(seat("researcher", "work"), &[]).unwrap();
-            assert_eq!(chain(&bundle), [alias]);
-            let SeatBody::Invocation(Invocation::Single { candidates, .. }) =
-                &bundle.seats["work"].body
-            else {
-                panic!("one agy seat");
-            };
-            assert_eq!(
-                candidates[0].argv[1..],
-                [
-                    "driver",
-                    "agy",
-                    "--",
-                    "--model",
-                    slug,
-                    "--effort",
-                    effort,
-                    "--allow",
-                    "command(git),command(gh pr view)",
-                ]
-            );
-        }
+        assert_agy_model_launches(alias, slug, &["low", "medium", "high"], &[]);
     }
 }
 
-/// Decision 0021's addendum (#1252) and #1382: Neon and Carbon are agy's
-/// judges, so a gate seats either, while Hydrogen, Argon, Claude Opus and
-/// Claude Sonnet draw the refusal of a model outside `judges` (decision 0041
-/// ruling 3).
+/// Each of `efforts` composes `alias` to `slug`'s concrete model in a work
+/// seat of `offices`, carrying the office's two grants.
+fn assert_agy_model_launches(alias: &str, slug: &str, efforts: &[&str], offices: &[&str]) {
+    for effort in efforts {
+        let workspace = agy_office_with_effort(alias, effort);
+        let bundle = workspace
+            .compile(seat("researcher", "work"), offices)
+            .unwrap();
+        assert_eq!(chain(&bundle), [alias]);
+        let SeatBody::Invocation(Invocation::Single { candidates, .. }) =
+            &bundle.seats["work"].body
+        else {
+            panic!("one agy seat");
+        };
+        assert_eq!(
+            candidates[0].argv[1..],
+            [
+                "driver",
+                "agy",
+                "--",
+                "--model",
+                slug,
+                "--effort",
+                effort,
+                "--allow",
+                "command(git),command(gh pr view)",
+            ]
+        );
+    }
+}
+
+/// Decision 0021's addendum (#1252), #1382 and #1563: Neon and Carbon are agy's
+/// judges, so a gate seats either, while Hydrogen, Claude Opus and Claude
+/// Sonnet draw the refusal of a promoted model outside `judges` (decision 0041
+/// ruling 3). The provisional `agy-helium` draws the tier's gate refusal
+/// instead (decision 0075 ruling 5), tested beside its measured launch.
 #[test]
 fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() {
     for judge in ["agy-neon", "agy-carbon"] {
@@ -1255,12 +1660,7 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
         let compiled = workspace.compile(seat("researcher", "gate"), &[]);
         assert_eq!(chain(&compiled.unwrap()), [judge]);
     }
-    for model in [
-        "agy-hydrogen",
-        "agy-argon",
-        "agy-claude-opus",
-        "agy-claude-sonnet",
-    ] {
+    for model in ["agy-hydrogen", "agy-claude-opus", "agy-claude-sonnet"] {
         let workspace = agy_office(model);
         let refused = workspace.compile(seat("researcher", "gate"), &[]);
         let Err(CompileError::Invalid(words)) = refused else {
@@ -1276,13 +1676,14 @@ fn an_agy_gate_seats_neon_and_carbon_and_refuses_its_other_models_as_no_judge() 
     }
 }
 
-/// Agy's example maps six aliases to their base slugs — four Gemini 4 models
-/// holding decision 0021's promotion ruling (#1252) and two Claude 5.5 work
-/// models without a promotion ruling (#1382) — with none marked `provisional`,
-/// Carbon and Neon its judges, and hands that ride no argument (#1224): the
-/// engine HOME's document carries the server.
+/// Agy's example maps six aliases to their base slugs — three Gemini 4 models
+/// holding decision 0021's promotion ruling (#1252, after Argon left Antigravity
+/// CLI 1.5.30 in #1563), two Claude 5.5 work models without a promotion ruling
+/// (#1382), and the provisional Gemini Helium model (`agy-helium`, decision
+/// 0075 ruling 5) — with Carbon and Neon its judges, and hands that ride no
+/// argument (#1224): the engine HOME's document carries the server.
 #[test]
-fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_hands() {
+fn the_agy_example_maps_six_aliases_one_provisional_two_judges_and_argumentless_hands() {
     let workspace = agy_workspace();
     let loaded = Adapters::load(&workspace.path("adapters")).unwrap();
     let agy = loaded.adapter("agy").unwrap();
@@ -1290,19 +1691,46 @@ fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_h
         .map(|(alias, slug)| (alias.as_str(), slug.as_str()))
         .collect();
     let expected = [
-        ("agy-argon", "gemini-4-argon"),
         ("agy-carbon", "gemini-4-carbon"),
         ("agy-claude-opus", "claude-opus-5-5"),
         ("agy-claude-sonnet", "claude-sonnet-5-5"),
+        ("agy-helium", "gemini-helium"),
         ("agy-hydrogen", "gemini-4-hydrogen"),
         ("agy-neon", "gemini-4-neon"),
     ];
     assert_eq!(slugs, expected);
-    assert!(agy.provisional.is_empty(), "{:?}", agy.provisional);
+    assert_eq!(
+        agy.provisional
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["agy-helium"]
+    );
+    assert_eq!(
+        agy.efforts,
+        ["low", "medium", "high", "xhigh"],
+        "Antigravity CLI 1.6.1 refuses max for gemini-helium"
+    );
     assert_eq!(agy.trust_tier, TrustTier::Trusted);
     assert_eq!(agy.judges, ["agy-carbon", "agy-neon"]);
     assert_eq!(agy.hands, Some(Vec::new()));
     assert_eq!(agy.hands_notice, None);
+}
+
+/// Agy's provisional `agy-helium` (decision 0075 ruling 5): it compiles as a
+/// work seat only in an office `provisional_offices` lists, never at a gate,
+/// and composes `--model gemini-helium --effort <level>` for each of Antigravity
+/// CLI 1.6.1's four measured levels (`low`, `medium`, `high`, `xhigh`).
+#[test]
+fn agy_helium_is_provisional_and_launches_its_four_measured_efforts() {
+    let workspace = agy_office("agy-helium");
+    provisional_office_refusals(&workspace, "agy-helium", "agy");
+    assert_agy_model_launches(
+        "agy-helium",
+        "gemini-helium",
+        &["low", "medium", "high", "xhigh"],
+        &["researcher"],
+    );
 }
 
 /// `workspace`'s copy of Agy's example with the `mcp` shapes of `hands`
@@ -1575,14 +2003,15 @@ fn shipped_compiles(adapters: &Path) -> Vec<(String, Result<(), String>)> {
 
 const OPENCODE_ALIAS: &str = "opencode-qwen4-max";
 
-fn opencode_workspace(hands: bool) -> Workspace {
+fn example_workspace(provider: &str, alias: &str, hands: bool) -> Workspace {
     let workspace = Workspace::new();
-    let example = shipped().join("docs/examples/adapters/opencode.json");
-    std::fs::copy(example, workspace.path("adapters/opencode.json")).unwrap();
-    workspace.agent("researcher", &[OPENCODE_ALIAS]);
+    let file = format!("adapters/{provider}.json");
+    let example = shipped().join("docs/examples").join(&file);
+    std::fs::copy(example, workspace.path(&file)).unwrap();
+    workspace.agent("researcher", &[alias]);
     let path = workspace.path("agents/researcher.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    agent["efforts"] = json!({(OPENCODE_ALIAS): "high"});
+    agent["efforts"] = json!({(alias): "high"});
     agent["tools"] = json!({"allow": ["cargo", "gh-pr-view"]});
     if hands {
         agent["hands"] = json!("workspace");
@@ -1591,12 +2020,34 @@ fn opencode_workspace(hands: bool) -> Workspace {
     workspace
 }
 
+fn example_argv(workspace: &Workspace) -> Vec<String> {
+    let bundle = workspace
+        .compile(seat("researcher", "work"), &["researcher"])
+        .unwrap();
+    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &bundle.seats["work"].body
+    else {
+        panic!("one candidate");
+    };
+    candidates[0].argv.clone()
+}
+
 #[test]
 fn the_opencode_example_serves_only_listed_work_offices() {
-    let workspace = opencode_workspace(false);
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, false);
     let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
     let opencode = adapters.adapter("opencode").unwrap();
-    assert_eq!(opencode.models.len(), 4);
+    assert_eq!(opencode.models.len(), 8);
+    for (alias, pin) in [
+        ("opencode-gemini4-neon", "google-ai-plan/gemini-4-neon"),
+        ("opencode-gemini4-carbon", "google-ai-plan/gemini-4-carbon"),
+        (
+            "opencode-gemini4-hydrogen",
+            "google-ai-plan/gemini-4-hydrogen",
+        ),
+        ("opencode-gemini-helium", "google-ai-plan/gemini-helium"),
+    ] {
+        assert_eq!(opencode.models[alias], pin);
+    }
     assert_eq!(
         opencode.provisional.iter().collect::<Vec<_>>(),
         opencode.models.keys().collect::<Vec<_>>()
@@ -1604,15 +2055,8 @@ fn the_opencode_example_serves_only_listed_work_offices() {
     assert_eq!(opencode.judges, Vec::<String>::new());
     assert_eq!(opencode.hands, Some(Vec::new()));
 
-    let admitted = workspace
-        .compile(seat("researcher", "work"), &["researcher"])
-        .unwrap();
-    let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &admitted.seats["work"].body
-    else {
-        panic!("a single seat");
-    };
     assert_eq!(
-        candidates[0].argv[1..],
+        example_argv(&workspace)[1..],
         [
             "driver",
             "opencode",
@@ -1630,10 +2074,8 @@ fn the_opencode_example_serves_only_listed_work_offices() {
 }
 
 #[cfg(target_os = "linux")]
-#[test]
-fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
-    let workspace = opencode_workspace(true);
-    let compiled = si2(&workspace).unwrap();
+fn assert_boxed_hands_argv(workspace: &Workspace, provider: &str, tail: &[&str]) {
+    let compiled = si2(workspace).unwrap();
     let SeatBody::Invocation(Invocation::Single { candidates, .. }) = &compiled.seats["work"].body
     else {
         panic!("one candidate");
@@ -1642,16 +2084,214 @@ fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
         crate::bundle::mcp::McpIntent::of_candidate(&candidates[0]),
         Some(crate::bundle::mcp::McpIntent::Hands)
     );
+    let mut expected = vec!["driver", provider, "--"];
+    expected.extend_from_slice(tail);
+    assert_eq!(candidates[0].argv[1..], expected[..]);
+}
+
+#[cfg(target_os = "linux")]
+fn assert_boxed_opencode_argv(workspace: &Workspace, concrete: &str) {
+    assert_boxed_hands_argv(
+        workspace,
+        "opencode",
+        &["-m", concrete, "--variant", "high"],
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_opencode_in_the_boxed_shape_without_native_grants() {
+    let workspace = example_workspace("opencode", OPENCODE_ALIAS, true);
+    assert_boxed_opencode_argv(&workspace, "alibaba-token-plan/qwen4-max");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn opencode_ultra_office_compiles_only_with_boxed_hands() {
+    for (alias, concrete) in [
+        ("opencode-gemini4-carbon", "google-ai-plan/gemini-4-carbon"),
+        ("opencode-gemini-helium", "google-ai-plan/gemini-helium"),
+    ] {
+        let unboxed = example_workspace("opencode", alias, false);
+        let refusal = si2(&unboxed).unwrap_err();
+        assert!(matches!(refusal, CompileError::Invalid(_)), "{refusal}");
+        assert!(
+            refusal
+                .to_string()
+                .contains(brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING),
+            "{refusal}"
+        );
+        let boxed = example_workspace("opencode", alias, true);
+        assert_boxed_opencode_argv(&boxed, concrete);
+    }
+}
+
+#[test]
+fn opencode_ultra_inline_pin_refuses_unboxed_hands_at_compile_time() {
+    for flag in ["-m", "--model"] {
+        let workspace = example_workspace("opencode", "opencode-gemini4-neon", false);
+        let command = inline_on(
+            "opencode",
+            "work",
+            &[flag, "google-ai-plan/gemini-4-neon", "--variant", "high"],
+        );
+        let Err(CompileError::Invalid(words)) = workspace.compile(command, &[]) else {
+            panic!("expected the inline boxing refusal for {flag}");
+        };
+        assert_eq!(
+            words,
+            format!(
+                "seat 'work': {}",
+                brokkr_protocol::adapter_data::OPENCODE_ULTRA_BOXING
+            )
+        );
+    }
+}
+
+#[test]
+fn the_grok_example_is_provisional_and_never_admits_a_gate() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let grok = adapters.adapter("grok").unwrap();
     assert_eq!(
-        candidates[0].argv[1..],
+        grok.models
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("grok-45", "grok-4.5"),
+            ("grok-46", "grok-4.6"),
+            ("grok-47", "grok-4.7"),
+            ("grok-47-fast", "grok-4.7-build-fast"),
+        ],
+    );
+    assert_eq!(
+        grok.provisional.iter().collect::<Vec<_>>(),
+        grok.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(grok.judges, Vec::<String>::new());
+    assert_eq!(grok.hands, None);
+    assert_eq!(grok.trust_tier, TrustTier::Untrusted);
+    assert_eq!(
+        example_argv(&workspace)[1..],
         [
             "driver",
-            "opencode",
+            "grok",
             "--",
             "-m",
-            "alibaba-token-plan/qwen4-max",
-            "--variant",
-            "high"
+            "grok-4.7",
+            "--reasoning-effort",
+            "high",
+            "--allow-bash",
+            "cargo,gh pr view",
         ]
+    );
+    provisional_office_refusals(&workspace, "grok-47", "grok");
+}
+
+#[test]
+fn grok_inline_requires_an_office_even_without_a_grok_adapter() {
+    let workspace = Workspace::new();
+    let work = inline_on(
+        "grok",
+        "work",
+        &["-m", "grok-4.7", "--reasoning-effort", "high"],
+    );
+    assert_eq!(
+        workspace.refusal(work, &["researcher"]),
+        ProvisionalRefusal::InlineHarness {
+            seat: "work".into(),
+            harness: "grok".into()
+        }
+    );
+}
+
+#[test]
+fn a_grok_adapter_cannot_promote_its_models_or_advertise_judges() {
+    let workspace = example_workspace("grok", "grok-47", false);
+    let path = workspace.path("adapters/grok.json");
+    let full: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    for field in ["models", "judges"] {
+        let mut adapter = full.clone();
+        if field == "models" {
+            adapter["models"]["grok-47"] = json!("grok-4.7");
+        } else {
+            adapter["judges"] = json!(["grok-47"]);
+        }
+        std::fs::write(&path, adapter.to_string()).unwrap();
+        assert!(
+            matches!(Adapters::load(&workspace.path("adapters")),
+            Err(LibraryError::Invalid(reason)) if reason.ends_with(
+                "dispatches 'grok', which requires every model to be provisional and judges to be empty"
+            )),
+            "{field}"
+        );
+    }
+}
+
+fn vibe_workspace(hands: bool) -> Workspace {
+    let workspace = Workspace::new();
+    let file = workspace.path("adapters/vibe.json");
+    let example = shipped().join("docs/examples/adapters/vibe.json");
+    std::fs::copy(example, &file).unwrap();
+    let mut body = json!({
+        "description": "a fixture office",
+        "charter": "charters/researcher.md",
+        "models": ["vibe-mistral-large-4"],
+        "efforts": {"vibe-mistral-large-4": "high"},
+    });
+    if hands {
+        body["hands"] = json!("workspace");
+    }
+    write_office(&workspace, &body);
+    workspace
+}
+
+#[test]
+fn the_vibe_example_is_provisional_with_boxed_hands_and_listed_work_offices() {
+    let workspace = vibe_workspace(false);
+    let adapters = Adapters::load(&workspace.path("adapters")).unwrap();
+    let vibe = adapters.adapter("vibe").unwrap();
+    assert_eq!(
+        vibe.models
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("vibe-mistral-5-flash", "mistral-5-0-flash"),
+            ("vibe-mistral-5-nano", "mistral-5-0-nano"),
+            ("vibe-mistral-large-4", "mistral-large-4-0"),
+        ],
+    );
+    assert_eq!(
+        vibe.provisional.iter().collect::<Vec<_>>(),
+        vibe.models.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(vibe.judges, Vec::<String>::new());
+    assert_eq!(vibe.hands, Some(Vec::new()));
+    assert_eq!(vibe.trust_tier, TrustTier::Untrusted);
+    assert_eq!(
+        example_argv(&workspace)[1..],
+        [
+            "driver",
+            "vibe",
+            "--",
+            "--model",
+            "mistral-large-4-0",
+            "--thinking",
+            "high",
+        ]
+    );
+    provisional_office_refusals(&workspace, "vibe-mistral-large-4", "vibe");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_vibe_in_the_boxed_shape_without_native_grants() {
+    let workspace = vibe_workspace(true);
+    assert_boxed_hands_argv(
+        &workspace,
+        "vibe",
+        &["--model", "mistral-large-4-0", "--thinking", "high"],
     );
 }

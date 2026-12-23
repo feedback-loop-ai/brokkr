@@ -260,7 +260,7 @@ test('a stopping run wears no live pulse and no running now box', () => {
       status_word: 'stopping',
       standing: 'stopping',
       park_reason: null,
-      detail: 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr conclude` closes it.',
+      detail: 'stop accepted at seq 93; no ending written. If no driver is running it, `brokkr runs conclude` closes it.',
     },
     phases: [
       { name: 'implement', strategy: null, visits: 1, current: false, plain: true, columns: [], returns: [] },

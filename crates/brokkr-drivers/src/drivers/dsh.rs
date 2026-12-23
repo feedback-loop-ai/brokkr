@@ -73,11 +73,13 @@ impl HarnessDriver for DshDriver {
     }
 
     fn driver_name(&self) -> String {
-        "deepseek-harness".to_string()
+        crate::adapter_data::AdapterKind::Dsh
+            .capability_name()
+            .to_owned()
     }
 
     fn provider_name(&self) -> &'static str {
-        "dsh"
+        crate::adapter_data::AdapterKind::Dsh.command_name()
     }
 
     fn supports_resume(&self) -> bool {
@@ -138,7 +140,7 @@ impl HarnessDriver for DshDriver {
         let invocation = invoke_dsh_launch_observed(
             plan.launch,
             plan.command,
-            ctx.bindings,
+            &ctx.secrets.current(),
             run.probe,
             &mut emit,
             wait,

@@ -1,0 +1,7 @@
+mkdir("/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json.lock", 0777) = 0
+openat(AT_FDCWD, "/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json", O_RDONLY|O_CLOEXEC) = 20
+rmdir("/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json.lock") = 0
+mkdir("/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json.lock", 0777) = 0
+openat(AT_FDCWD, "/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json", O_RDONLY|O_CLOEXEC) = 20
+openat(AT_FDCWD, "/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json", O_WRONLY|O_CREAT|O_TRUNC|O_CLOEXEC, 0600) = 22
+rmdir("/var/tmp/probe-pi/engine/ultra-agent-copy/auth.json.lock") = 0

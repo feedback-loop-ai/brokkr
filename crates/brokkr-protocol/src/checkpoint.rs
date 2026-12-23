@@ -1,6 +1,6 @@
 //! A seat-record checkpoint, typed once (#346): every field the published
 //! seat-record contracts let a checkpoint carry, from `seat-record/v1` to
-//! `seat-record/v9`, `effort` and `reasoning_output_tokens` among them.
+//! `seat-record/v10`, `effort` and `reasoning_output_tokens` among them.
 //!
 //! A reader that forwards a checkpoint past the journal destructures this
 //! type whole, so a field added here is a compile error at every such
@@ -56,6 +56,20 @@ pub struct Checkpoint {
     pub reasoning_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub total_cost_usd: Option<f64>,
+    /// What one turn was billed in the harness's own credits, after its
+    /// discounts (`seat-record/v10`); `original_credits` is before them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_credits: Option<f64>,
+    /// The credits of every request the invocation was billed for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_credits: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub billed_requests: Option<u64>,
+    /// The share of the model's context window in use, above 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_usage_ratio: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_usage: Option<BTreeMap<String, ModelUsage>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -138,12 +152,15 @@ pub struct StampedBoundary(#[serde(with = "recorded_boundary")] pub Option<Bound
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SessionRef(pub Option<String>);
 
-/// One model's share of a session's accounting (`seat-record/v9`).
+/// One model's share of a session's accounting (`seat-record/v9`; its
+/// `credits` are v10's).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credits: Option<f64>,
     /// A subset of `output_tokens`, as `cache_read_tokens` is of
     /// `input_tokens`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

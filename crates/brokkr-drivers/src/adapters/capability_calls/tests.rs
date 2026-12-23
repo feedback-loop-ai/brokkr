@@ -247,6 +247,7 @@ fn codex_rows(events: &[Value]) -> Vec<Value> {
     let mut rows = Vec::new();
     let mut transcript = Transcript::resolve(TranscriptKind::CodexThread).unwrap();
     let mut echo = CodexThreadEcho::default();
+    let mut cold_usage = Default::default();
     let (mut turn, mut meta) = (1, Map::new());
     for event in events {
         let refused = fold_codex_into(
@@ -255,6 +256,7 @@ fn codex_rows(events: &[Value]) -> Vec<Value> {
             &mut meta,
             &mut transcript,
             &mut echo,
+            &mut cold_usage,
             &mut rows,
         );
         assert_eq!(refused, None);
@@ -279,6 +281,19 @@ fn dsh_rows(turns: u64, events: &[Value], bindings: &[BoundSecret]) -> Vec<Value
 /// receives it.
 fn carrying(mut row: Value, observation: Observation) -> Value {
     row[OBSERVATION_KEY] = serde_json::to_value(observation).unwrap();
+    row
+}
+
+fn codex_row(step: &str, call: &str, seen_tool: Tool) -> Value {
+    carrying(
+        json!({"step": step, "turn": 1, "harness": "codex"}),
+        seen(Format::Codex, Some(call), seen_tool),
+    )
+}
+
+fn named_item(step: &str, tool: &str, call: &str, seen_tool: Tool) -> Value {
+    let mut row = codex_row(step, call, seen_tool);
+    row["tool"] = json!(tool);
     row
 }
 
@@ -343,30 +358,26 @@ fn the_folds_write_each_calls_shown_tool_and_its_observation() {
         json!({"type": "item.completed", "item": {"id": "item_3", "type": ""}}),
         json!({"type": "item.completed", "item": {"id": "item_4"}}),
     ];
-    let item = |step: &str, tool: &str, call: &str, seen_tool: Tool| {
-        let row = json!({"step": step, "turn": 1, "tool": tool, "harness": "codex"});
-        carrying(row, seen(Format::Codex, Some(call), seen_tool))
-    };
     let category = "mcp_tool_call";
     assert_eq!(
         codex_rows(&events),
         vec![
-            item("item-started", category, "item_0", mcp("engine", LONG_TOOL)),
-            item(
+            named_item("item-started", category, "item_0", mcp("engine", LONG_TOOL)),
+            named_item(
                 "item-completed",
                 category,
                 "item_0",
                 mcp("engine", LONG_TOOL)
             ),
-            item("item-completed", category, "item_1", unidentified(category)),
-            item(
+            named_item("item-completed", category, "item_1", unidentified(category)),
+            named_item(
                 "item-started",
                 "command_execution",
                 "item_2",
                 named("command_execution")
             ),
-            item("item-completed", "", "item_3", named("")),
-            item("item-completed", "unknown", "item_4", Tool::Missing),
+            codex_row("item-completed", "item_3", named("")),
+            named_item("item-completed", "unknown", "item_4", Tool::Missing),
         ]
     );
 

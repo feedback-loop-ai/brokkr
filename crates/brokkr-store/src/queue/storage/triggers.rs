@@ -9,6 +9,7 @@ use std::sync::LazyLock;
 
 use rusqlite::Connection;
 
+use super::super::realm::{MIGRATION_QUEUE_V9, MIGRATION_QUEUE_V9_COLUMN};
 use super::{
     MIGRATION_QUEUE_V1, MIGRATION_QUEUE_V2, MIGRATION_QUEUE_V3, MIGRATION_QUEUE_V4,
     MIGRATION_QUEUE_V5, MIGRATION_QUEUE_V6, MIGRATION_QUEUE_V7_HOLDS, MIGRATION_QUEUE_V8,
@@ -16,7 +17,7 @@ use super::{
 use crate::StoreError;
 
 /// Canonical SQLite trigger definitions (`name -> sqlite_master.sql`) installed
-/// by `MIGRATION_QUEUE_V1..V8`, derived once from the migration DDL itself so
+/// by `MIGRATION_QUEUE_V1..V9`, derived once from the migration DDL itself so
 /// [`queue_intact`](super::queue_intact) and [`has_foreign_queue_triggers`] verify each trigger's
 /// full SQL body rather than its name alone.
 static EXPECTED_QUEUE_TRIGGERS: LazyLock<BTreeMap<String, String>> = LazyLock::new(|| {
@@ -30,6 +31,8 @@ static EXPECTED_QUEUE_TRIGGERS: LazyLock<BTreeMap<String, String>> = LazyLock::n
         MIGRATION_QUEUE_V6,
         MIGRATION_QUEUE_V7_HOLDS,
         MIGRATION_QUEUE_V8,
+        MIGRATION_QUEUE_V9_COLUMN,
+        MIGRATION_QUEUE_V9,
     ] {
         conn.execute_batch(batch)
             .expect("canonical queue migration batch");

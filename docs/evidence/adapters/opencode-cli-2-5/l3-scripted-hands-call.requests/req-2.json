@@ -1,0 +1,68 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as l3-scripted-hands-call.requests/req-1.json $.messages[0].content",
+    "chars": 1639,
+    "sha256": "c12ef8c6803341db60ab49406a2e8327c722a39d82d7450f82bfb727a0029eba"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "brokkr-hands_workspace_exec",
+      "arguments": "{\"command\":\"echo made > made-by-hands.txt; pwd\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "exit=0\nstdout:\n/var/tmp/probe-opencode2/work/l3-scripted-hands-call\n\nstderr:\n"
+  }
+ ],
+ "tools": [
+  {
+   "type": "function",
+   "function": {
+    "name": "brokkr-hands_workspace_exec",
+    "description": "Run a shell command in the workspace and return its stdout, stderr and exit code.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "command": {
+       "type": "string",
+       "description": "the shell command"
+      }
+     },
+     "required": [
+      "command"
+     ]
+    },
+    "strict": false
+   }
+  }
+ ],
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000,
+ "reasoning_effort": "high",
+ "thinking": {
+  "type": "enabled"
+ }
+}

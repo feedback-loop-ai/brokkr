@@ -94,7 +94,7 @@ fn a_v7_gate_reads_back_its_findings_and_covered_and_a_v6_one_reads_nothing() {
         file: "a.rs".into(),
         line: None,
         summary: "s".into(),
-        severity: "low",
+        severity: Severity::Low,
         security: false,
         participant: "e2".into(),
         producer: "review".into(),

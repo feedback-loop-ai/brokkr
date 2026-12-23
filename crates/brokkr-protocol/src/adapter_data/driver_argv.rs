@@ -9,6 +9,8 @@
 //! At most one `--` directly behind `<kind>` is consumed as the convention's
 //! separator; any further `--` belongs to `tail`.
 
+use super::{split_route, AdapterKind, BoxedRoute, OPENCODE_ULTRA_ROUTE, PI_ULTRA_ROUTE};
+
 /// The literal token behind the engine executable that marks a decision 0009
 /// driver dispatch (`<engine> driver <kind> [--] ...`).
 pub const DRIVER_VERB: &str = "driver";
@@ -46,6 +48,38 @@ impl<'a> DriverDispatch<'a> {
                 }
             }
             _ => DriverDispatch::Raw,
+        }
+    }
+
+    /// The boxed-only OAuth route this launch's model pin addresses, if any
+    /// (decision 0166 for pi, #1705 for opencode).
+    pub fn boxed_hands_route(self, model_id: &str) -> Option<BoxedRoute> {
+        let Self::Driver { kind, .. } = self else {
+            return None;
+        };
+        let route = split_route(model_id).0;
+        if kind == AdapterKind::Pi.command_name() && route == Some(PI_ULTRA_ROUTE) {
+            Some(BoxedRoute::PiUltra)
+        } else if kind == AdapterKind::Opencode.command_name()
+            && route == Some(OPENCODE_ULTRA_ROUTE)
+        {
+            Some(BoxedRoute::OpencodeUltra)
+        } else {
+            None
+        }
+    }
+
+    /// Whether this launch requires the engine's workspace box (decision 0166, #1705).
+    pub fn requires_boxed_hands(self, model_id: &str) -> bool {
+        self.boxed_hands_route(model_id).is_some()
+    }
+
+    /// The flag this dispatch spells its model pin on when it differs from
+    /// the engine's `--model`; opencode declares `-m` (#1705).
+    pub fn model_pin_flag(self) -> Option<&'static str> {
+        match self {
+            Self::Driver { kind, .. } if kind == AdapterKind::Opencode.command_name() => Some("-m"),
+            _ => None,
         }
     }
 }

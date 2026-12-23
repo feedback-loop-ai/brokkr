@@ -1,0 +1,17 @@
+List the sessions running on this machine
+
+Usage: muse sessions --json [--watch]
+
+Prints one JSON object, {"sessions": [...]}, with one entry per running
+session: sessionId, name, workspaceLabel, openedBy, binaryVersion and
+attachable, plus sideOf, its source session, on a side chat's entry.
+It reads the local session registry and connects to no session.
+
+With --watch it keeps running: after the first list it prints a new
+list, one JSON object per line, whenever the list changes, and it ends
+when its input ends or its output is closed.
+
+Options:
+  --json      Print the list as JSON (required)
+  --watch     Print a new list on each registry change
+  -h, --help  Print help

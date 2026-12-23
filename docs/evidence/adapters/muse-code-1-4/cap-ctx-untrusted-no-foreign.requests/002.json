@@ -1,0 +1,118 @@
+{
+ "method": "POST",
+ "path": "/v1/responses",
+ "header_names": [
+  "accept",
+  "accept-encoding",
+  "authorization",
+  "content-length",
+  "content-type",
+  "host",
+  "traceparent",
+  "user-agent",
+  "x-client-id",
+  "x-meta-ai-gateway-session-id",
+  "x-tbh-agent-role",
+  "x-tbh-contributor-mode",
+  "x-tbh-root-session-id",
+  "x-tbh-session-id",
+  "x-tbh-thread-id"
+ ],
+ "headers_kept": {
+  "x-client-id": "tbh:exec",
+  "x-tbh-contributor-mode": "0",
+  "x-tbh-agent-role": "main",
+  "content-type": "application/json",
+  "user-agent": "muse-build/1.4.28 (non-interactive; linux-x86_64; build 6e0a20b82fdab9e08ea5fa21cb894d1ef1d7e14c)"
+ },
+ "body": {
+  "model": "muse-spark-1.3",
+  "input": [
+   {
+    "type": "message",
+    "role": "developer",
+    "content": {
+     "elided": "unified diff against requests-shared/developer-message.txt (patch it to get this text)",
+     "chars": 34772,
+     "sha256": "7a06bc56e5ebadfa2122db5d31897febcb667703b1b83f8bb9d598599058ee36",
+     "diff": [
+      "--- requests-shared/developer-message.txt\n",
+      "+++ this text\n",
+      "@@ -1,3 +1,3 @@\n",
+      " <system-reminder source=\"workspace-identity\">\n",
+      "-Workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "+Workspace root: /var/tmp/probe-muse/work/ctx/ws\n",
+      " Workspace-relative tool paths resolve against this root.\n",
+      "@@ -10,2 +10,10 @@\n",
+      " The bypass flags --disable-approval, --disable-sandbox, and --yolo (both bypasses plus workspace trust) are fixed at launch; a restart changes them.\n",
+      "+\n",
+      "+<system-reminder source=\"rules-file\">\n",
+      "+Muse Code loaded standing rules at session open. Follow higher-priority instructions first. If user and project rules conflict, project rules win.\n",
+      "+\n",
+      "+<rules-file scope=\"user\" path=\"$CONFIG_DIR/AGENTS.md\">\n",
+      "+Context marker MARK-H-MUSECFG-AGENTS.\n",
+      "+</rules-file>\n",
+      "+</system-reminder>\n",
+      " \n",
+      "@@ -96,3 +104,12 @@\n",
+      " </skill>\n",
+      "+<skill id=\"mark-h-agents-skill\" scope=\"user\" path=\"$HOME/.agents/skills/askill/SKILL.md\">\n",
+      "+<description>Skill marker MARK-H-AGENTS-SKILL. Use when asked about markers.</description>\n",
+      "+</skill>\n",
+      "+<skill id=\"mark-h-muse-skill\" scope=\"user\" path=\"$CONFIG_DIR/skills/mskill/SKILL.md\">\n",
+      "+<description>Skill marker MARK-H-MUSE-SKILL. Use when asked about markers.</description>\n",
+      "+</skill>\n",
+      " </skill-catalog>\n",
+      "+<skill-diagnostics>\n",
+      "+<diagnostic code=\"project-skills-untrusted\" path=\".agents/skills\" scope=\"project\">project skills skipped because workspace is untrusted</diagnostic>\n",
+      "+</skill-diagnostics>\n",
+      " </system-reminder>\n",
+      "@@ -146,4 +163,4 @@\n",
+      " <system-reminder source=\"session-identity\">\n",
+      "-Current session id: 01a269f1-4a4f-7e42-a80f-c3a4d019a171\n",
+      "-Current session log: /var/tmp/probe-muse/homes/cap/.local/share/muse/sessions/2026/12/12/01a269f1-4a4f-7e42-a80f-c3a4d019a171/session.jsonl\n",
+      "+Current session id: 01a269fd-e4a7-71f1-92bd-8df465a8e115\n",
+      "+Current session log: /var/tmp/probe-muse/homes/ctx/.local/share/muse/sessions/2026/12/12/01a269fd-e4a7-71f1-92bd-8df465a8e115/session.jsonl\n",
+      " Usual session log pattern: ${XDG_DATA_HOME:-$HOME/.local/share}/muse/sessions/YYYY/MM/DD/SESSION_ID/session.jsonl\n",
+      "@@ -153,6 +170,6 @@\n",
+      " Sandbox is enabled for shell tools (bash, bash_input). The filesystem is readable. Writes are allowed under:\n",
+      "-- workspace root: /var/tmp/probe-muse/work/cap-tl\n",
+      "-- runtime temp root: /var/tmp/probe-muse/homes/cap/tmp/muse-shell-sandbox-9c7fc1e0-4207-4c06-b872-7de34dc4f440, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      "+- workspace root: /var/tmp/probe-muse/work/ctx/ws\n",
+      "+- runtime temp root: /var/tmp/probe-muse/homes/ctx/tmp/muse-shell-sandbox-b3db1e44-7f44-4d3b-91ab-3dda2dc0e37a, and the per-session POSIX shm dir (/dev/shm, Linux only)\n",
+      " - /tmp: full subtree is readable and writable\n",
+      "-- current TMPDIR: /var/tmp/probe-muse/homes/cap/tmp (full subtree is readable and writable)\n",
+      "+- current TMPDIR: /var/tmp/probe-muse/homes/ctx/tmp (full subtree is readable and writable)\n",
+      " The resolved active-repository Git storage is also writable. Writes outside those exact roots are denied. Nested or unrelated .git paths and .muse, .agents, .sl, .hg, .eden, .aws, .husky, .vscode, .cursor, .mcp.json, .envrc, .claude/settings.json, .claude/settings.local.json, and .gemini/settings.json stay read-only; system temp roots remain full read/write except sandbox-owned enforcer files.\n"
+     ]
+    }
+   },
+   {
+    "type": "message",
+    "role": "user",
+    "content": "Reply READY."
+   }
+  ],
+  "instructions": {
+   "elided": "same as requests-shared/instructions.txt",
+   "chars": 64435,
+   "sha256": "c58f7e2fd6983764cb12ddc2e275b2bebfe1ec91880fe48689f95c557c62fa4b"
+  },
+  "max_output_tokens": 128000,
+  "store": false,
+  "tools": {
+   "elided": "same as requests-shared/tools.json",
+   "chars": 52417,
+   "sha256": "3a7632134a24af6bcd64279a893b0e1a4adaee4fa853a929a98f9d2f3f6ed29a"
+  },
+  "reasoning": {
+   "effort": "high",
+   "summary": "auto"
+  },
+  "include": [
+   "reasoning.encrypted_content"
+  ],
+  "prompt_cache_key": "tbh:main:01a269fd-e4a7-71f1-92bd-8df465a8e115",
+  "stream": true
+ }
+}

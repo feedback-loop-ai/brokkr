@@ -19,6 +19,7 @@ pub mod engine;
 pub mod keep_refs;
 pub mod launch;
 mod lock_file;
+mod lock_identity;
 mod phase_name;
 pub mod places;
 pub mod realms;
@@ -89,6 +90,9 @@ mod git_pin_fixture;
 #[cfg(test)]
 #[path = "../../../tests/support/git_signed_fixture.rs"]
 mod git_signed_fixture;
+#[cfg(test)]
+#[path = "../../../tests/support/journal_alias.rs"]
+mod journal_alias;
 #[cfg(test)]
 #[path = "../../../tests/support/late.rs"]
 mod late;

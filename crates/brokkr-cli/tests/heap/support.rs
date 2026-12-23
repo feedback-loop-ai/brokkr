@@ -117,6 +117,7 @@ fn source(kind: TranscriptKind) -> Vec<u8> {
             ",",
             "]}",
         ),
+        TranscriptKind::QoderSession => ("", claude_row, "", ""),
         TranscriptKind::None => panic!("the `None` kind names no transcript to measure"),
     };
     let cap = usize::try_from(SOURCE_CAP).expect("the cap fits in memory");

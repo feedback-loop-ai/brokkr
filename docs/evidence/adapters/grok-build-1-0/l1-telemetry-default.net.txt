@@ -1,0 +1,4 @@
+dns api.mixpanel.com 2
+dns api.x.ai 8
+dns cli-chat-proxy.grok.com 8
+dns grok.com 4

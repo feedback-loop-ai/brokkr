@@ -1,0 +1,142 @@
+{
+  "provider": "muse",
+  "trust_tier": "untrusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [],
+    "measured": "docs/evidence/adapters/muse-code-1-4.md, Host and versions: “Meta account login (muse login, device code) in ~/.config/muse/auth.json.” The environment notes say META_API_KEY “wins over the login”. The driver uses the login."
+  },
+  "binary": "muse",
+  "hint": "Use the versioned muse-bin-<version> installed by the launcher. docs/evidence/adapters/muse-code-1-4.md, Served model and effort: “The effort actually sent appears nowhere in the stream, the session log or its trace log”. Brokkr checks the pin at launch.",
+  "driver": [
+    "{brokkr}",
+    "driver",
+    "muse",
+    "--"
+  ],
+  "models": {
+    "muse-wonder-1-0": {
+      "id": "muse-wonder-1.0",
+      "tier": "provisional"
+    },
+    "muse-ember-1-1": {
+      "id": "muse-ember-1.1",
+      "tier": "provisional"
+    },
+    "muse-ember-1-0": {
+      "id": "muse-ember-1.0",
+      "tier": "provisional"
+    },
+    "muse-spark-1-3": {
+      "id": "muse-spark-1.3",
+      "tier": "provisional"
+    },
+    "muse-spark-1-2": {
+      "id": "muse-spark-1.2",
+      "tier": "provisional"
+    }
+  },
+  "judges": [],
+  "model_flag": "--model",
+  "efforts": [
+    "minimal",
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max"
+  ],
+  "effort_flag": "--reasoning-effort",
+  "tool_permissions": {
+    "flag": "--brokkr-shell-grants",
+    "separator": ",",
+    "names": {
+      "cargo": "cargo",
+      "codex": "codex",
+      "dsh": "dsh",
+      "git": "git",
+      "ls": "ls",
+      "mkdir": "mkdir",
+      "node": "node",
+      "npm": "npm",
+      "npx": "npx",
+      "rg": "rg",
+      "specify": "specify",
+      "gh-pr-view": "gh pr view",
+      "gh-run-view": "gh run view"
+    }
+  },
+  "mcp": {
+    "carriage": {
+      "unsupported": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): “The run’s own server needs --trust-workspace, and trust brings the repository in.”"
+    },
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): “MCP startup withheld 1 server: workspace is untrusted.” (cap-mcp-user-project); cap-si2-hostile-repo-untrusted withholds the run server and project server."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Permissions in headless mode: “Only :read-only refused anything, and what it refused was a write.”"
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Permissions in headless mode: “Reading outside the workspace is allowed under every mode measured” (read_file /etc/hostname). There is no store isolation measurement."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Not measured: “sandboxed bash, the --sandbox-network modes and the sandbox_permissions escalation parameter of bash remain unmeasured.”"
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): “The project scope goes away only by not trusting the workspace.” cap-si2-hostile-repo-untrusted withholds the replacement’s run server and the private HOME omits user MCP configuration."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Not measured: “sandboxed bash” remains unmeasured. Use the same unboxed tool posture for replacement."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Permissions in headless mode: under the default on-request with the sandbox off, “cat /etc/hostname and read_file anywhere do not” go to the judge, and “Reading outside the workspace is allowed under every mode measured” (read_file /etc/hostname). There is no store isolation measurement."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, The OS sandbox does not work on this host: “Every shell command fails” under the default posture. There is no process isolation measurement."
+        }
+      }
+    ]
+  },
+  "native_capabilities": {
+    "known": {}
+  },
+  "hands": {
+    "unsupported": "docs/evidence/adapters/muse-code-1-4.md, Questions for the operator: “L1 and L2 now, L3 held until the engine’s MCP server can be admitted without workspace trust”. This adapter serves level 1."
+  },
+  "resume": {
+    "work-site": {
+      "status": "unsupported",
+      "identity": {
+        "unknown": "docs/evidence/adapters/muse-code-1-4.md, Level 2: “A mistyped id on a rejoin silently starts a new, empty session.”"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "not applicable"
+      ],
+      "hands": "none",
+      "reason": "docs/evidence/adapters/muse-code-1-4.md, Level 2: “The headless rejoin is exec --session-id”. This level-one driver launches in a fresh HOME each time."
+    }
+  }
+}

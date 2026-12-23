@@ -9,6 +9,10 @@ use brokkr_core::envelope::EventType;
 use serde_json::json;
 
 use super::*;
+use crate::store_target::http::ClientError;
+use brokkr_hands::secret::{store_set, STORE_TOKEN_NAME};
+use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
+use brokkr_store_http::Endpoint;
 
 /// A temporary directory under the canonical temporary root: macOS's
 /// `/var` is a link to `/private/var`, and R5 keeps every tree under a
@@ -414,4 +418,56 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
         ]
     );
     assert!(tree.is_dir(), "doctor removes nothing");
+}
+
+#[test]
+fn doctor_reports_http_target_and_sealed_token_without_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.env");
+    let store = SecretsStore {
+        path: path.clone(),
+        source: SecretsStoreSource::Flag,
+    };
+    match http::token(&store) {
+        Err(ClientError::MissingToken(at)) => assert_eq!(at, path),
+        other => panic!("expected MissingToken, got {other:?}"),
+    }
+
+    let endpoint = Endpoint::parse("https://journal.example.net/").unwrap();
+    let secrets = Ok(store);
+    let mut report = Report {
+        healthy: true,
+        lines: Vec::new(),
+    };
+    report_store(&mut report, StoreProbe::Http(&endpoint), &secrets);
+    assert!(!report.healthy);
+    let token = "this-token-must-stay-out-of-doctor";
+    assert_eq!(store_set(&path, STORE_TOKEN_NAME, token).unwrap(), None);
+
+    let mut report = Report {
+        healthy: true,
+        lines: Vec::new(),
+    };
+    report_store(&mut report, StoreProbe::Http(&endpoint), &secrets);
+    assert!(report.healthy);
+    let text = format!("{:?}", report.lines);
+    assert!(text.contains("https://journal.example.net"));
+    assert!(text.contains(&format!("resolves from '{}'", path.display())));
+    assert!(!text.contains(token));
+
+    let missing = Err(brokkr_runtime::places::SecretsStoreError::HostUnplaced(
+        Box::new(brokkr_runtime::admission::HostError::Unplaced),
+    ));
+    let reason = missing.as_ref().unwrap_err().to_string();
+    let mut report = Report {
+        healthy: true,
+        lines: Vec::new(),
+    };
+    report_store(&mut report, StoreProbe::Http(&endpoint), &missing);
+    assert!(!report.healthy);
+    assert_eq!(
+        report.lines[1],
+        format!("MISSING  {STORE_TOKEN_NAME}: {reason}"),
+        "operator sees why the token cannot be resolved"
+    );
 }

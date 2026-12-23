@@ -1,57 +1,131 @@
 # Unreleased
 
-Changes merged since v0.19.0 that the next release's notes carry.
+Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Added
 
-- **OpenCode sessions and transcripts** (#1654). Unboxed OpenCode work
-  seats can rejoin their confirmed session on the measured 1.19.6 shape.
-  The local transcript reader shows messages, reasoning and tool state
-  from the retained export.
+- **Gemini Helium on pi's Google AI Ultra adapter.** The example `pi`
+  adapter adds the provisional alias `pi-gemini-helium` for
+  `google-ai-ultra/gemini-helium`, requiring boxed hands and accepting the
+  same `low`, `medium`, `high` and `xhigh` thinking levels as Neon and
+  Hydrogen.
+- **The `agy` example adapter adds Gemini Helium as a provisional model.**
+  `docs/examples/adapters/agy.json` maps `agy-helium` to `gemini-helium` at
+  `low`, `medium`, `high` and `xhigh` effort; Antigravity CLI 1.6.1 refuses
+  `max` for it
+  ([evidence](../evidence/adapters/agy-cli-1-5.md#seventeenth-measurement-on-161-gemini-helium-2026-12-18)).
+  The alias starts provisional under decision 0075 ruling 5: it holds only
+  the offices `realms.json` lists in `provisional_offices` and never a gate
+  or `judges` entry
+  ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
+- **A Qoder CLI seat holds boxed hands** (#1235). The example adapter
+  declares `"hands": {"workspace": []}` and its cold and replacement
+  shapes boxed, measured on Qoder CLI 1.1.95 on Linux; its shapes without
+  hands and its carriage now cite 1.1.95 too. Where a site boxes its
+  hands, `brokkr driver qoder` launches `--permission-mode dont_ask`,
+  `--tools ""` and one grant, the engine's `workspace` tool, beside the
+  engine's server alone; a boxed seat that passes `--allowed-tools` of
+  its own is refused before Qoder starts. Qoder does not fail closed, so
+  the driver does: a boxed turn whose init does not show the engine's
+  server `connected`, or shows any other server or tool, is refused, and
+  one that records a permission denial, or a tool error saying the
+  engine's server is not connected on a call of the engine's tool, fails;
+  it succeeds only on a result row whose `permission_denials` is an empty
+  list. A boxed seat on a host or shape with no measured boxed shape is
+  refused when its bundle compiles, whichever way the MCP fence stands, and
+  again at launch, never launched with Qoder's own tools; under the standing
+  fence macOS refuses it while a seat without hands waits on the fence as
+  before. The shared major-version guard refuses a different major and lets
+  a same-major drift such as 1.1.101 launch, with `brokkr doctor` warning
+  against the measured 1.1.95 for the controller to re-measure. The unboxed
+  seat is unchanged, the seat stays provisional and untrusted, its egress
+  stays `uncontracted` and its `judges` stay empty; decision 0115 (proposed)
+  records the rules ([Qoder boxed
+  hands](../guides/provider-adapters.md#qoder-boxed-hands)).
+- OpenCode seats can now run Gemini 4 Neon (`google-ai-plan/gemini-4-neon`),
+  Gemini 4 Carbon (`google-ai-plan/gemini-4-carbon`), Gemini 4 Hydrogen
+  (`google-ai-plan/gemini-4-hydrogen`), and Gemini Helium
+  (`google-ai-plan/gemini-helium`) through the Google AI Ultra plan (#1705).
+  Seats on `google-ai-plan/*` require boxed hands by default, stage only the
+  single `google-ai-plan` credential row from the operator's `opencode.db`
+  (opened read-only/immutable) into an ephemeral mode-0600 `OPENCODE_DB`,
+  mask initial and refreshed credential secrets, classify Ultra quota/limit
+  errors into the rate-limit refusal class, and record cost as not reported.
+- **Mistral Vibe provisional driver (levels 1 to 3).** `brokkr driver vibe`
+  adds the example `vibe` adapter with provisional aliases
+  `vibe-mistral-large-4`, `vibe-mistral-5-flash` and `vibe-mistral-5-nano`,
+  isolated `VIBE_HOME` credential and config staging, per-model thinking
+  level checks, typed stream and `export.json` folding, unboxed kept
+  sessions and boxed workspace MCP hands. Set `BROKKR_VIBE_BIN` to pin the
+  CLI; decision 0177 records the rulings.
+- **Qoder CLI level 2 keeps and rejoins sessions** (#1234, decision 0178).
+  Under an adapter-declared `qoder-session` kind, `brokkr driver qoder`
+  stages only the operator's minimal Qoder auth files into an engine-owned
+  `--config-dir` under the keyed run-local scratch tree (mode 0700/0600,
+  never mutating `~/.qoder`, masking the staged credentials). A cold kept
+  turn passes `--session-id <UUID>`, verifies `system/init` names that
+  exact session and pinned model, emits `SeatTurn` live on real observed
+  work (not buffered behind the marker write), syncs the identity/turn
+  marker on clean exit 0 before publishing the kept session, and records
+  the transcript under `<config-dir>` with locator
+  `projects/<cwd-slug>/<UUID>.jsonl` when `<= 80` chars or `<UUID>.jsonl`
+  when longer (`seat-record.v9`'s 80-character locator bound). A warm turn passes `--resume
+  <UUID>` and confirms the offered session id, pinned model and fresh work
+  from the provider stream; exit 42 (missing or duplicate session), a
+  mismatched session id and a substituted model fail closed. Boxed seats
+  keep the boxed flags and fail-closed checks. `brokkr inspect` reads the
+  `<UUID>.jsonl` transcript as `qoder-session` (turns, assistant text,
+  reasoning, tool calls and results; malformed or missing files fail
+  closed). The example adapter declares `record_kinds` and Linux qodercli
+  1.2.1 resume shapes for unboxed and boxed work seats ([the 1.2.1
+  record](../evidence/adapters/qoder-cli-1-2.md)).
 
-- **Boxed hands for opencode** (#1655). Listed provisional work and
-  review offices can use the engine's workspace tool with native
-  opencode tools disabled. The driver refuses a reported hands-server
-  startup failure before it accepts a turn.
-
-- **Retained transcripts and confirmed rejoin for pi** ([#1650](https://github.com/feedback-loop-ai/brokkr/issues/1650)).
-  `brokkr inspect` reads an unboxed pi seat's retained turns, tool results and
-  recorded aborts. An eligible unboxed work seat on pi 1.9.0 rejoins by its
-  exact file path when pi confirms the original ID, creation timestamp
-  and working directory. Each unboxed visit passes the engine's session directory
-  and reapplies the isolation flags.
-
-- **Boxed hands for pi** ([#1651](https://github.com/feedback-loop-ai/brokkr/issues/1651)).
-  A listed office at a boxing site uses the engine's workspace tool.
-  The driver disables pi's built-in tools and refuses the turn unless
-  pi declares exactly the engine workspace tool. Boxed turns use `--no-session`.
+- **Qoder CLI credits, context use and quota** (#1266, #1267). A Qoder seat
+  now journals the credits each turn was billed, the session's total and
+  each model's share, its billed requests, and the share of the context
+  window in use, under the new `seat-record/v10` contract. `brokkr stats
+  costs` and `brokkr runs compare` print them per seat, per model and for
+  the run. An account whose allowance is exhausted is refused as
+  `quota_exhausted` in the rate-limit class, where it used to end as an
+  unexplained exit 1. Qoder CLI 1.2.1 reports every token count and dollar
+  figure as 0, so both stay `not reported` ([the
+  record](../evidence/adapters/qoder-cli-1-2.md)).
 
 ## Changed
 
-- **Codex `astra` now maps to `gpt-6.3-astra`** (#1675).
-  With a ChatGPT login, hosts need `codex-cli 0.177.1` or later to use it.
-
-- **Typed seat input and checkpoint**
-  ([#346](https://github.com/feedback-loop-ai/brokkr/issues/346), slice 1).
-  The engine composes a seat's requested input through one typed document,
-  whose canonical bytes, and so every input digest a run records, are the
-  ones it wrote before. A driver reads each `start` once: a start whose
-  correlation or input fields are not text is refused by name before
-  anything launches, as
-  `seat refused to start: its input is not the shape the driver protocol names`.
-  The Looper bridge reads checkpoints
-  through the typed seat record and now forwards `effort` and
-  `reasoning_output_tokens`; `cache_write_5m_tokens`,
-  `cache_write_1h_tokens` and the other fields outside the producer
-  vocabulary stay withheld, each by name, and a checkpoint the typed record
-  cannot read leaves nothing.
+- **`brokkr stats costs` and `brokkr runs compare` print `not reported` for
+  a figure nobody reported.** A seat's `cost_usd`, `input_tokens` and
+  `output_tokens`, a run's `total_cost_usd` and the comparison's
+  `cost_delta_usd` used to print `0.0` or be left out. A script that reads
+  one of them as a number must now also accept that string.
 
 ## Fixed
 
-- **Scaffolded runs finish under `boundary: container`** ([#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570)).
-  Seat harnesses and engine Git reads trust the exact checkout. Container
-  startup leaves an absent secrets store untouched, and the read-only
-  tree check permits the active run's ledger and its directory entry.
-  Codex runs with its sandbox off and approvals never under the outer
-  container, with read-only seats still covered by the tree check
-  ([decision 0162](../decisions/0162-a-scaffold-finishes-under-the-container-boundary.md)).
+- **Grok Build 1.0.106 seats finish live turns.** The driver finds a bare
+  `grok` on the host's `PATH` (an install in `~/.local/bin` needs no
+  `BROKKR_GROK_BIN`) and keeps the child's own `PATH` at `/usr/bin:/bin`.
+  The hook and the stream accept `read_file` with `offset` and `limit`, a
+  tool call that ends in an `error`, and a shell success without `stdout` or
+  with `stderr` and `exitCode`; each used to end the turn as indeterminate
+  ([the live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+- **Muse Code seats launch under `boundary: namespace`.** The driver refused
+  every start without a `scratch_dir`, which the runtime supplies only under
+  `boundary: container` with `workspace_scratch` enabled. With none supplied,
+  it now stages Muse's private HOME in a `0700` directory under the host's
+  `/tmp`, outside the worktree, and removes it when the turn ends. A supplied
+  `scratch_dir` keeps its containment checks, and an empty or relative one
+  still refuses ([provider
+  adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness);
+  decision 0173's addendum, proposed).
+- **Driver seat records omit zero counters and zero cost.** pi, grok,
+  opencode and codex write token counts, `num_turns` and checkpoint `turn`
+  only when positive, and opencode omits a zero `total_cost_usd`. Tool
+  checkpoints in pi, grok and opencode now carry only seat-record fields
+  (`tool`, `target`, a positive `turn`) instead of unadmitted
+  `tool_use_id`/`is_error`/`status`, so finished turns' checkpoints and
+  results satisfy `seat-record.v9` instead of failing at journal commit.
+  pi's `input_tokens` now includes `cache_read_tokens`, as the contract
+  requires and claude, grok and opencode already did. Pi still requires the
+  wire `toolCallId` and `isError` fields before folding a tool event,
+  refuses a tool name the seat record's `tool` field would refuse, and
+  omits a projected checkpoint `target` that is empty.

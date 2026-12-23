@@ -45,7 +45,11 @@ impl Transcript {
                 Kind::ClaudeSession => claude_home_from(operator_home),
                 Kind::CodexThread => codex_home_from(std::env::var_os("CODEX_HOME"), operator_home),
                 Kind::DshSession => dsh_home(),
-                Kind::AgyConversation | Kind::PiSession | Kind::OpencodeSession => None,
+                Kind::AgyConversation
+                | Kind::PiSession
+                | Kind::OpencodeSession
+                | Kind::QoderSession
+                | Kind::VibeSession => None,
                 Kind::None => Some(PathBuf::new()),
             },
         )
@@ -74,7 +78,7 @@ impl Transcript {
 
     pub(crate) fn retained(kind: Kind, home: PathBuf, locator: &str) -> Self {
         let mut transcript = Transcript::at(kind, home);
-        transcript.locator = locator.chars().take(LOCATOR_LIMIT).collect();
+        transcript.locator = store_locator(kind, locator);
         transcript
     }
 
@@ -82,6 +86,10 @@ impl Transcript {
         let mut transcript = Transcript::at(Kind::OpencodeSession, home);
         transcript.locator = locator;
         transcript
+    }
+
+    pub(crate) fn vibe(home: PathBuf, locator: &str) -> Self {
+        Transcript::retained(Kind::VibeSession, home, locator)
     }
 
     pub(crate) fn none() -> Self {
@@ -109,13 +117,13 @@ impl Transcript {
         &mut self,
         locator: Locator<'_>,
         session_meta: &mut Map<String, Value>,
-        emit: &mut impl FnMut(&Emitted),
+        emit: &mut (impl FnMut(&Emitted) + ?Sized),
     ) -> Value {
         let display = match &locator {
             Locator::Session(identity) => identity.display.as_str(),
             Locator::Retained(display) => *display,
         };
-        self.locator = display.chars().take(LOCATOR_LIMIT).collect();
+        self.locator = store_locator(self.kind, display);
         let captured = match locator {
             Locator::Session(identity) => Some(identity),
             Locator::Retained(_) => None,
@@ -129,7 +137,7 @@ impl Transcript {
     pub(crate) fn finish(
         &mut self,
         session_meta: &mut Map<String, Value>,
-        emit: &mut impl FnMut(&Emitted),
+        emit: &mut (impl FnMut(&Emitted) + ?Sized),
     ) {
         if !self.journaled {
             self.publish(None, session_meta, emit);
@@ -172,7 +180,7 @@ impl Transcript {
         &mut self,
         identity: Option<CapturedId>,
         session_meta: &mut Map<String, Value>,
-        emit: &mut impl FnMut(&Emitted),
+        emit: &mut (impl FnMut(&Emitted) + ?Sized),
     ) -> Value {
         let transcript = self.value();
         session_meta.insert("transcript".into(), transcript.clone());
@@ -411,6 +419,28 @@ impl DshHome {
     }
 }
 
+/// Keep `opencode-session` locators whole and keep `qoder-session` locators
+/// within `seat-record.v9`'s 80-character cap: when
+/// `projects/<cwd-slug>/<uuid>.jsonl` exceeds 80 chars, store `<uuid>.jsonl`
+/// (resolved under `projects/*/<uuid>.jsonl` on read).
+fn store_locator(kind: Kind, display: &str) -> String {
+    match kind {
+        Kind::QoderSession if display.chars().count() > LOCATOR_LIMIT => display
+            .rsplit('/')
+            .next()
+            .expect("non-empty qoder locator")
+            .to_string(),
+        Kind::QoderSession | Kind::OpencodeSession => display.to_string(),
+        Kind::ClaudeSession
+        | Kind::CodexThread
+        | Kind::DshSession
+        | Kind::AgyConversation
+        | Kind::PiSession
+        | Kind::VibeSession
+        | Kind::None => display.chars().take(LOCATOR_LIMIT).collect(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -489,12 +519,12 @@ mod tests {
     #[test]
     fn every_transcript_refusal_reads_as_it_always_has() {
         let _env = crate::env_guard::EnvGuard::lock();
-        assert_eq!(
-            Transcript::resolve(Kind::PiSession),
-            Err(TranscriptRefusal::NoHome {
-                kind: Kind::PiSession
-            })
-        );
+        for kind in [Kind::PiSession, Kind::QoderSession, Kind::AgyConversation] {
+            assert_eq!(
+                Transcript::resolve(kind),
+                Err(TranscriptRefusal::NoHome { kind })
+            );
+        }
         for (error, text) in [
             (
                 TranscriptRefusal::NoHome {

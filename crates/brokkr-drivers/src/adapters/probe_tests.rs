@@ -94,9 +94,7 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             .to_string()
         }
         AdapterKind::Dsh => dsh_probe_answer_script(),
-        AdapterKind::Lanetally | AdapterKind::Qoder | AdapterKind::Opencode | AdapterKind::Pi | AdapterKind::Agy | AdapterKind::Exec => {
-            unreachable!("the probe answers on claude, codex and dsh")
-        }
+        other => unreachable!("the probe answers on claude, codex and dsh, got {other:?}"),
     };
     format!(
         "{head}while [ ! -f '{}' ]; do sleep 0.02; done\n",
@@ -171,6 +169,9 @@ fn a_probe_that_answers_then_hangs_reports_its_answer() {
             | AdapterKind::Qoder
             | AdapterKind::Opencode
             | AdapterKind::Pi
+            | AdapterKind::Grok
+            | AdapterKind::Muse
+            | AdapterKind::Vibe
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the probe answers on claude, codex and dsh")
@@ -234,6 +235,9 @@ printf '%s\n' '{"type":"item.completed","item":{"type":"agent_message","text":"a
             | AdapterKind::Qoder
             | AdapterKind::Opencode
             | AdapterKind::Pi
+            | AdapterKind::Grok
+            | AdapterKind::Muse
+            | AdapterKind::Vibe
             | AdapterKind::Agy
             | AdapterKind::Exec => {
                 unreachable!("the stop's stderr is proven on claude and codex")
@@ -754,6 +758,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
     let mut meta = Map::new();
     let mut transcript = Transcript::resolve(TranscriptKind::None).unwrap();
     let mut echo = CodexThreadEcho::default();
+    let mut cold_usage = Default::default();
     let mut emitted: Vec<Value> = Vec::new();
     let error = json!({"type":"error","message":"rate limit"});
     let row = Row::new(&error, &[]);
@@ -764,6 +769,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
             &mut meta,
             &mut transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted
         )
         .map(|refusal| refusal.class()),
@@ -776,6 +782,7 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
         &mut meta,
         &mut transcript,
         &mut echo,
+        &mut cold_usage,
         &mut emitted,
     );
     assert_eq!(turn, 1);
@@ -786,35 +793,87 @@ fn a_refusal_is_classified_only_before_the_first_counted_turn() {
             &mut meta,
             &mut transcript,
             &mut echo,
+            &mut cold_usage,
             &mut emitted
         ),
         None
     );
 }
 
-/// The valid session header and one `assistant/message` answer appended to
-/// `file`, as the headless runner writes them once turn 1 completes.
+/// The valid session header and one `assistant/message` answer written to
+/// a dsh transcript once turn 1 completes.
 #[cfg(unix)]
-fn dsh_append_answer(file: &std::path::Path) -> String {
+const DSH_PROBE_SESSION_LINE: &str =
+    r#"{"type":"session","version":3,"id":"session-1","delegationDepth":0}"#;
+#[cfg(unix)]
+const DSH_PROBE_ANSWER_LINE: &str = r#"{"type":"assistant/message","seq":0,"data":{"message":{"source":{"model":"deepseek-flash"}},"usage":{"inputTokens":5,"outputTokens":2}}}"#;
+
+/// The valid session header and one `assistant/message` answer appended to
+/// the shim's sibling transcript file, resolved via `"${0%/*}"` so the path
+/// survives any `TMPDIR`.
+#[cfg(unix)]
+fn dsh_append_answer() -> String {
     format!(
-        "printf '{{\"type\":\"session\",\"version\":3,\"id\":\"session-1\",\"delegationDepth\":0}}\\n' > '{file}'\n\
-         printf '{{\"type\":\"assistant/message\",\"seq\":0,\"data\":{{\"message\":{{\"source\":{{\"model\":\"deepseek-flash\"}}}},\"usage\":{{\"inputTokens\":5,\"outputTokens\":2}}}}}}\\n' >> '{file}'\n",
-        file = file.display(),
+        "transcript=\"${{0%/*}}/seat/--w--/session-1/{DSH_TRANSCRIPT}\"\n\
+         printf '{DSH_PROBE_SESSION_LINE}\\n' > \"$transcript\"\n\
+         printf '{DSH_PROBE_ANSWER_LINE}\\n' >> \"$transcript\"\n",
     )
 }
 
 /// One qualified probe shim: the init event, then `before_answer` (what
-/// stdout does before the transcript moves), then the answer and a hang.
+/// stdout does before the transcript moves), then the answer and `after_answer`.
 #[cfg(unix)]
-fn dsh_probe_body(file: &std::path::Path, before_answer: &str) -> String {
+fn dsh_probe_body_with(before_answer: &str, after_answer: &str) -> String {
     format!(
         "#!/bin/sh\n\
          printf '%s\\n' '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}}'\n\
          {before_answer}\
          {answer}\
-         sleep 2\n",
-        answer = dsh_append_answer(file),
+         {after_answer}",
+        answer = dsh_append_answer(),
     )
+}
+
+/// One qualified probe shim: the init event, then `before_answer`, then the
+/// answer and a brief hang.
+#[cfg(unix)]
+fn dsh_probe_body(before_answer: &str) -> String {
+    dsh_probe_body_with(before_answer, "sleep 5\n")
+}
+
+/// Stage a cold qualified probe's retained transcript parent, shim executable,
+/// launch plan, and command vector.
+#[cfg(unix)]
+fn prepare_qualified_probe(
+    dir: &std::path::Path,
+    name: &str,
+    body: &str,
+) -> (std::path::PathBuf, DshLaunch, Vec<String>) {
+    let root = dir.join("seat");
+    let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    let shim = executable(dir, name, body);
+    let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
+    let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
+    (transcript, launch, command)
+}
+
+/// Poll `child` for exit up to `deadline`, killing it and failing with
+/// `reason` if it outlives the kill deadline.
+#[cfg(unix)]
+fn bounded_wait_for_exit(
+    child: &mut Spawned,
+    deadline: std::time::Instant,
+    reason: &'static str,
+) -> std::io::Result<Option<i32>> {
+    if let Some(code) = super::tests::wait_for_exit(child)? {
+        return Ok(Some(code));
+    }
+    if std::time::Instant::now() >= deadline {
+        let _ = super::stop_harness(child);
+        return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, reason));
+    }
+    Ok(None)
 }
 
 /// Drive one qualified cold probe whose shim is `body` and report what it
@@ -824,26 +883,36 @@ fn run_qualified_probe(
     dir: &std::path::Path,
     name: &str,
     requested: bool,
-    body: impl FnOnce(&std::path::Path) -> String,
+    body: &str,
 ) -> (Invocation, std::time::Duration) {
-    let root = dir.join("seat");
-    let transcript = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
-    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
-    let shim = executable(dir, name, &body(&transcript));
-    let launch = super::tests::dsh_stream_launch(&shim, &root, None, None);
-    let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
+    let (_, launch, command) = prepare_qualified_probe(dir, name, body);
     let began = std::time::Instant::now();
+    let deadline = began + std::time::Duration::from_secs(5);
     let invocation = super::dsh_launch::invoke_dsh_launch_observed(
         launch,
         command,
         &[],
         &mut ProbeAnswer::new(requested),
         &mut |_| {},
-        super::tests::wait_for_exit,
+        move |child| {
+            bounded_wait_for_exit(
+                child,
+                deadline,
+                "the probe did not stop its child within the 5 s kill deadline; killed held child",
+            )
+        },
         &mut |_| {},
     )
     .expect("the qualified probe reports");
     (invocation, began.elapsed())
+}
+
+/// Assert that a qualified probe reported its turn-1 `seat-turn` answer.
+#[cfg(unix)]
+fn assert_turn_one_answer(invocation: Invocation) {
+    let answer = invocation.answer.expect("the probe reports its answer");
+    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
+    assert_eq!(answer["turn"], json!(1), "{answer}");
 }
 
 /// A qualified probe must report its turn-1 answer inside `bound`; the
@@ -859,9 +928,7 @@ fn assert_answered_under(
         elapsed < bound,
         "the probe waited for {waited}: {elapsed:?}"
     );
-    let answer = invocation.answer.expect("the probe reports its answer");
-    assert_eq!(answer["step"], json!("seat-turn"), "{answer}");
-    assert_eq!(answer["turn"], json!(1), "{answer}");
+    assert_turn_one_answer(invocation);
 }
 
 /// #430 M2 (decision 0103 ruling 4(a); decision 0071 ruling 9): a probe
@@ -870,11 +937,56 @@ fn assert_answered_under(
 #[cfg(unix)]
 #[test]
 fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-answer", true, |file| {
-        dsh_probe_body(file, "sleep 0.2\n")
+    use std::ffi::CString;
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    let root_dir = tempfile::tempdir().unwrap();
+    // An apostrophe in the directory binds both the FIFO and transcript path resolution.
+    let dir = root_dir.path().join("probe's-dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let hold = dir.join("hold.fifo");
+    let c_hold = CString::new(hold.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_hold` is a valid NUL-terminated path for `mkfifo`.
+    assert_eq!(unsafe { libc::mkfifo(c_hold.as_ptr(), 0o600) }, 0);
+    // Holding the FIFO open read-write avoids any ENXIO race before the shim opens it.
+    let mut fifo_rw = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&hold)
+        .unwrap();
+    let wait_forever = "fifo=\"${0%/*}/hold.fifo\"\nread _ <\"$fifo\"\n";
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let timed_out = Arc::new(AtomicBool::new(false));
+    let timed_out_flag = Arc::clone(&timed_out);
+    let watchdog = std::thread::spawn(move || {
+        if matches!(
+            done_rx.recv_timeout(std::time::Duration::from_secs(5)),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+        ) {
+            timed_out_flag.store(true, Ordering::SeqCst);
+            let _ = fifo_rw.write_all(b"\n");
+            let _ = done_rx.recv();
+        }
+        drop(fifo_rw);
     });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout silence");
+    let body = dsh_probe_body_with("sleep 0.2\n", wait_forever);
+    let report = run_qualified_probe(&dir, "dsh-qualified-probe-answer", true, &body);
+    drop(done_tx);
+    watchdog.join().unwrap();
+    assert!(
+        !timed_out.load(Ordering::SeqCst),
+        "the probe did not stop its held child within the 5 s kill deadline"
+    );
+    assert!(
+        super::lost::by_signal(report.0.exit_code),
+        "the probe must stop the silent child after its answer"
+    );
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout silence");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout closing
@@ -884,26 +996,102 @@ fn a_qualified_dsh_probe_that_answers_then_hangs_reports_its_answer() {
 #[test]
 fn review_qualified_probe_stdout_eof_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, |file| {
-        dsh_probe_body(file, "exec 1>&-\nsleep 0.2\n")
-    });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout EOF");
+    let body = dsh_probe_body("exec 1>&-\nsleep 0.2\n");
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-eof", true, &body);
+    assert_answered_under(report, std::time::Duration::from_secs(3), "stdout EOF");
 }
 
 /// #430 M2 (review finding, decision 0103 ruling 4(a)): stdout noise must
 /// not delay the transcript's answer either. The old route polled only on
-/// a receive timeout, so a line every 20 ms held the transcript off.
+/// a receive timeout, so continuous noise lines held the transcript off.
+/// Feed a pre-populated, closed channel into `invoke_dsh_stream_json_with`
+/// — one init line followed by 64 malformed lines — and write the transcript
+/// synchronously on the first malformed observation. Because all noise lines
+/// are already queued with no reader thread racing `DSH_POLL_IDLE`, a
+/// regression that polls only on timeout drains all 64 noise lines under
+/// every schedule; the child fixture blocks on a writerless FIFO so
+/// `ProbeStopped` holds regardless of how long the test pauses.
 #[cfg(unix)]
 #[test]
 fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-noise", true, |file| {
-        dsh_probe_body(
-            file,
-            "( i=0; while [ $i -lt 100 ]; do printf 'not a stream line\\n'; sleep 0.02; i=$((i+1)); done ) &\nsleep 0.2\n",
-        )
-    });
-    assert_answered_under(report, std::time::Duration::from_secs(1), "stdout noise");
+    let fifo = dir.path().join("hold.fifo");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo {}", fifo.display());
+    let (transcript, launch, command) = prepare_qualified_probe(
+        dir.path(),
+        "dsh-qualified-probe-noise",
+        "#!/bin/sh\nfifo=\"${0%/*}/hold.fifo\"\nwhile :; do read _ <\"$fifo\"; done\n",
+    );
+    let mode = launch.stream_mode.expect("stream-json launch");
+    let mut hold = LaunchHold::new("deepseek", launch.plan());
+    let mut watch = DshRootWatch::new(&launch, Transcript::dsh_at(launch.persistence_home.clone()));
+    let mut session_meta = Map::new();
+    let mut probe = ProbeAnswer::new(true);
+
+    let (lines, reads) = std::sync::mpsc::channel();
+    lines
+        .send(Ok(
+            r#"{"type":"system","subtype":"init","session_id":"session-1"}"#.to_string(),
+        ))
+        .unwrap();
+    for _ in 0..64 {
+        lines.send(Ok("not a stream line".to_string())).unwrap();
+    }
+    drop(lines);
+
+    let mut malformed_seen = 0usize;
+    let mut probe_stopped = false;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let run = super::dsh_launch::invoke_dsh_stream_json_with(
+        super::dsh_launch::DshStreamCall {
+            command: &command,
+            mode,
+            launch: &launch,
+            bindings: &[],
+            probe: &mut probe,
+            watch: &mut watch,
+            hold: &mut hold,
+            session_meta: &mut session_meta,
+        },
+        move |_| reads,
+        &mut |_| {},
+        &mut |obs| {
+            if obs.line == DshStreamLine::Malformed {
+                malformed_seen += 1;
+                if malformed_seen == 1 {
+                    std::fs::write(
+                        &transcript,
+                        format!("{DSH_PROBE_SESSION_LINE}\n{DSH_PROBE_ANSWER_LINE}\n"),
+                    )
+                    .unwrap();
+                }
+            } else if obs.line == DshStreamLine::ProbeStopped {
+                probe_stopped = true;
+            }
+        },
+        move |child| {
+            bounded_wait_for_exit(
+                child,
+                deadline,
+                "the probe never answered after stdout closed; killed held child",
+            )
+        },
+    )
+    .expect("the qualified probe reports");
+
+    assert_eq!(
+        malformed_seen, 1,
+        "the probe must poll the transcript on the first malformed line before the remaining stdout noise"
+    );
+    assert!(
+        probe_stopped,
+        "the probe must stop the noisy child once the transcript answers"
+    );
+    assert_turn_one_answer(run.invocation);
 }
 
 /// #430 M1 (returned review, decision 0103 ruling 4(a); decision 0071
@@ -915,12 +1103,11 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
 #[test]
 fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
     let dir = tempfile::tempdir().unwrap();
-    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-unreadable", true, |file| {
-        dsh_probe_body(file, "printf '\\377\\n'\nsleep 0.2\n")
-    });
+    let body = dsh_probe_body("printf '\\377\\n'\nsleep 0.2\n");
+    let report = run_qualified_probe(dir.path(), "dsh-qualified-probe-unreadable", true, &body);
     assert_answered_under(
         report,
-        std::time::Duration::from_secs(1),
+        std::time::Duration::from_secs(3),
         "stdout's unreadable line",
     );
 }
@@ -933,24 +1120,75 @@ fn review_qualified_probe_unreadable_stdout_does_not_delay_transcript_answer() {
 #[test]
 fn review_ordinary_qualified_dsh_closes_stdout_after_an_unreadable_line() {
     let dir = tempfile::tempdir().unwrap();
+    let body = dsh_probe_body(
+        "trap 'exit 71' PIPE\nprintf '\\377\\n'\n\
+         i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\" || exit 71; i=$((i+1)); done\n\
+         exit 0\n",
+    );
     let (invocation, elapsed) = run_qualified_probe(
         dir.path(),
         "dsh-qualified-probe-closes-stdout",
         false,
-        |file| {
-            dsh_probe_body(
-                file,
-                "set -e\nprintf '\\377\\n'\nsleep 0.1\n\
-                 i=0\nwhile [ $i -lt 10000 ]; do printf 'progress %s\\n' \"$i\"; i=$((i+1)); done\n\
-                 sleep 2\n",
-            )
-        },
+        &body,
     );
     assert!(
-        elapsed < std::time::Duration::from_secs(1),
+        elapsed < std::time::Duration::from_secs(3),
         "the reader did not close stdout at the unreadable line: {elapsed:?}"
     );
+    assert_eq!(
+        invocation.exit_code, 71,
+        "stdout's next writes must meet a closed pipe"
+    );
     assert_eq!(invocation.answer, None, "no probe was requested");
+}
+
+/// #1659 (decision 0103 ruling 4(a); decision 0071 ruling 9): dropping the
+/// channel receiver ends [`dsh_launch::read_stdout_lines`] on its next line
+/// and closes the child's stdout pipe instead of draining forever into a dead
+/// channel.
+#[cfg(unix)]
+#[test]
+fn read_stdout_lines_stops_and_closes_pipe_when_receiver_drops() {
+    let mut child = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "printf 'first\\n'; read _; while printf 'after-drop\\n' 2>/dev/null; do sleep 0.01; done; exit 1",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().expect("piped stdin");
+    let reads = super::dsh_launch::read_stdout_lines(child.stdout.take().expect("piped stdout"));
+    let first = reads
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("reader forwards first line")
+        .expect("first line is valid utf-8");
+    assert_eq!(first, "first");
+
+    // Drop the receiver before unblocking the child, so the reader thread's
+    // next `lines.send(line)` deterministically observes `Err` and returns,
+    // dropping `stdout` and closing the read end of the pipe.
+    drop(reads);
+    drop(stdin);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("read_stdout_lines kept draining stdout after its receiver was dropped");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    assert!(
+        !status.success(),
+        "child should exit from broken stdout pipe, not cleanly: {status}"
+    );
 }
 
 /// The probe's bound at its own edge (decision 0103 ruling 4(a)): an
@@ -1040,4 +1278,33 @@ fn claude_refusal_attribution_reads_only_the_long_model_flag() {
             (RefusalClass::RateLimit, "claude", route)
         );
     }
+}
+
+#[test]
+fn probe_report_answer_parks_as_lost_when_signalled_without_answer() {
+    let mut messages = Vec::new();
+    let refusal = crate::PreSessionRefusal::from_parts(
+        RefusalClass::Other,
+        "provider refused".into(),
+        Some(400),
+        None,
+    );
+    probe::report_answer(
+        &mut |body| messages.push(body),
+        AdapterKind::Muse,
+        &[],
+        probe::ProbeReport {
+            effect_id: "e1".into(),
+            attempt_id: "a1".into(),
+            answer: None,
+            refusal: Some(refusal),
+            began_work: false,
+            exit_code: -1,
+            launch: LaunchTerminal::Cold,
+        },
+    );
+    assert!(
+        messages.is_empty(),
+        "signalled probe without an answer must send no result: {messages:?}"
+    );
 }

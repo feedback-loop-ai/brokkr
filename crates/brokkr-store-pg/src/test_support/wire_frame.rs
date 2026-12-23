@@ -4,12 +4,16 @@
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-pub(crate) fn send_frame(stream: &mut TcpStream, tag: u8, payload: &[u8]) {
+pub(crate) fn try_send_frame(stream: &mut TcpStream, tag: u8, payload: &[u8]) -> bool {
     let mut buf = Vec::with_capacity(payload.len() + 5);
     buf.push(tag);
     buf.extend_from_slice(&((payload.len() + 4) as i32).to_be_bytes());
     buf.extend_from_slice(payload);
-    stream.write_all(&buf).expect("write server frame");
+    stream.write_all(&buf).is_ok()
+}
+
+pub(crate) fn send_frame(stream: &mut TcpStream, tag: u8, payload: &[u8]) {
+    assert!(try_send_frame(stream, tag, payload), "write server frame");
 }
 
 pub(crate) fn read_startup(stream: &mut TcpStream) -> Vec<u8> {

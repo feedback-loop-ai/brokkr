@@ -116,16 +116,26 @@ pub(crate) fn classified(journal: &Path, error: StoreError) -> StoreError {
         | StoreError::Worktree(_)
         | StoreError::SeatTree(_)
         | StoreError::ProjectionLag { .. }
+        | StoreError::FencedAppendRolledBack { .. }
+        | StoreError::FencedAppendLanded { .. }
         | StoreError::DivergentEventLog { .. }
         | StoreError::InvalidManifest { .. }
         | StoreError::Import(_)
         | StoreError::Io(_)
         | StoreError::UnsafeRunId(_)
         | StoreError::SymlinkRefused(_)
+        | StoreError::HardLinkRefused { .. }
+        | StoreError::JournalIdentityChanged(_)
+        | StoreError::SplitSessionUnsupported
+        | StoreError::RunLockHeld
+        | StoreError::MultipleRunSessions
+        | StoreError::LockLost
+        | StoreError::CommitIndeterminate(_)
         | StoreError::InvalidPath(_)
         | StoreError::ForeignDatabase { .. }
         | StoreError::ProviderWait(_)
-        | StoreError::CooldownFieldOutOfRange { .. } => return error,
+        | StoreError::CooldownFieldOutOfRange { .. }
+        | StoreError::UnsupportedTopology(_) => return error,
     };
     StoreError::Damaged {
         journal: journal.to_path_buf(),

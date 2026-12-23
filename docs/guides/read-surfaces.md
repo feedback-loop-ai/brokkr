@@ -331,9 +331,14 @@ verbatim, and reading writes nothing.
 
 ### `brokkr queue list` — what waits, and why
 
-The dispatcher's queue (decision 0068), in order: each waiting entry with
-admission's word on it — `admissible`, or every reason it waits or is
-held. An entry nothing else stops (no operator hold, no unmet wait, no
+The dispatcher's queue (decision 0068, amended by proposed decision 0152),
+in the active realm's order: the realms take turns, and within each realm
+priority comes first, higher before lower, then place. `queue list` covers
+the active realm (`--realm`, else `--repo` or the working directory) and
+prints `REALM` when it covers every realm, which it does on `--all-realms`
+or when no realm resolves (warning on stderr); `--json` carries `realm` on
+each row that has one. Each waiting entry shows admission's word on it —
+`admissible`, or every reason it waits or is held. An entry nothing else stops (no operator hold, no unmet wait, no
 realm drift) is then measured against this machine, and the first check
 it does not meet is its reason, in this order: the host configuration is
 declared and readable; what the entry seats, and what every running run

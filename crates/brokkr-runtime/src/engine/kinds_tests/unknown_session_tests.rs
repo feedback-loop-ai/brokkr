@@ -13,7 +13,15 @@ use super::*;
 
 const SERVE: &str = "BROKKR_KEPT_RETRACTION_SERVE";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    PiUnknown,
+    OpencodePreTurn,
+    OpencodePostTurn,
+}
+
 struct Harness {
+    scenario: Scenario,
     driver: AdapterKind,
     kind: &'static str,
     id: &'static str,
@@ -31,6 +39,7 @@ fn unknown_pi_session_is_retracted_and_no_longer_offered() {
             "::unknown_pi_session_is_retracted_and_no_longer_offered"
         ),
         Harness {
+            scenario: Scenario::PiUnknown,
             driver: AdapterKind::Pi,
             kind: PI_TRANSCRIPT_KIND,
             id: "00000000-0000-4000-8000-000000000000",
@@ -43,20 +52,41 @@ fn unknown_pi_session_is_retracted_and_no_longer_offered() {
 }
 
 #[test]
-fn unknown_opencode_session_is_retracted_and_no_longer_offered() {
+fn unknown_opencode_session_declines_and_the_cold_root_replaces_it() {
     check(
         concat!(
             module_path!(),
-            "::unknown_opencode_session_is_retracted_and_no_longer_offered"
+            "::unknown_opencode_session_declines_and_the_cold_root_replaces_it"
         ),
         Harness {
+            scenario: Scenario::OpencodePreTurn,
             driver: AdapterKind::Opencode,
             kind: OPENCODE_TRANSCRIPT_KIND,
             id: "ses_missing",
-            version: "1.19.6",
-            pin: ["-m", "deepseek/deepseek-flash", "--variant", "high"],
+            version: "2.5.1",
+            pin: ["-m", "deepseek/deepseek-flash", "--variant", "low"],
             binary_override: "BROKKR_OPENCODE_BIN",
-            diagnostic: "Session not found",
+            diagnostic: "opencode export does not contain the recorded pre-turn history",
+        },
+    );
+}
+
+#[test]
+fn post_turn_opencode_history_decline_retracts_root_so_next_offer_is_cold() {
+    check(
+        concat!(
+            module_path!(),
+            "::post_turn_opencode_history_decline_retracts_root_so_next_offer_is_cold"
+        ),
+        Harness {
+            scenario: Scenario::OpencodePostTurn,
+            driver: AdapterKind::Opencode,
+            kind: OPENCODE_TRANSCRIPT_KIND,
+            id: "ses_missing",
+            version: "2.5.1",
+            pin: ["-m", "deepseek/deepseek-flash", "--variant", "low"],
+            binary_override: "BROKKR_OPENCODE_BIN",
+            diagnostic: "opencode export does not contain the recorded pre-turn history",
         },
     );
 }
@@ -84,13 +114,7 @@ impl Harness {
             identity["type"] = json!("session");
             fs::write(home.join(&locator), format!("{identity}\n")).unwrap();
         } else {
-            let export = json!({
-                "info": {"id": self.id, "directory": work,
-                    "model": {"providerID": "deepseek", "id": "deepseek-flash", "variant": "high"}},
-                "messages": [],
-            });
-            fs::write(home.join(OPENCODE_TRANSCRIPT_FILE), export.to_string()).unwrap();
-            fs::write(home.join("sessions.db"), "").unwrap();
+            self.fixture_opencode(work, &home);
         }
         let row = json!({
             "step": "harness-started", "model": self.pin[1], "launch": "cold",
@@ -100,13 +124,69 @@ impl Harness {
         (anchor.path().join(site), row)
     }
 
+    fn fixture_opencode(&self, work: &Path, home: &Path) {
+        let recordings = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../docs/evidence/adapters/opencode-cli-2-5");
+        let read = |name| fs::read_to_string(recordings.join(name)).unwrap();
+        let mut export: Value = serde_json::from_str(&read("session-export-resumed.json")).unwrap();
+        let recorded = export["info"]["id"].as_str().unwrap();
+        let rows = read("resume-cold.ndjson").replace(recorded, self.id);
+        let warm_rows = read("resume-warm.ndjson").replace(recorded, self.id);
+        export["info"]["id"] = json!(self.id);
+        export["info"]["location"]["directory"] = json!(work);
+        export["info"]["model"] = export["messages"][1]["model"].clone();
+        export["messages"].as_array_mut().unwrap().truncate(3);
+        fs::write(work.join("cold.ndjson"), rows).unwrap();
+        fs::write(work.join("warm.ndjson"), warm_rows).unwrap();
+        fs::write(work.join("cold.json"), export.to_string()).unwrap();
+        fs::write(home.join(OPENCODE_TRANSCRIPT_FILE), export.to_string()).unwrap();
+        // OpenCode 2.x can create this ID again without its previous messages.
+        let mut empty = export.clone();
+        empty["messages"] = json!([]);
+        fs::write(work.join("lost.json"), empty.to_string()).unwrap();
+        let initial_db = if self.scenario == Scenario::OpencodePostTurn {
+            export
+        } else {
+            empty
+        };
+        fs::write(home.join("sessions.db"), initial_db.to_string()).unwrap();
+    }
+
     fn unknown_binary(&self, work: &Path) -> std::path::PathBuf {
         let binary = work.join("harness");
-        let stderr = if self.driver == AdapterKind::Pi {
-            format!("No session found matching '{}'", self.id)
-        } else {
-            "Error: Session not found".into()
-        };
+        if self.driver == AdapterKind::Opencode {
+            let run_body = if self.scenario == Scenario::OpencodePostTurn {
+                r#"    printf '%s\n' "${11}" >> run-calls
+    cat >/dev/null
+    sed "s/ses_missing/${11}/g" lost.json > "$OPENCODE_DB"
+    sed "s/ses_missing/${11}/g" warm.ndjson
+    printf '{"result":"complete"}' > result.json"#
+            } else {
+                r#"    cat >/dev/null
+    sed "s/ses_missing/${11}/g" cold.json > "$OPENCODE_DB"
+    sed "s/ses_missing/${11}/g" cold.ndjson
+    printf '{"result":"complete"}' > result.json"#
+            };
+            fs::write(
+                &binary,
+                format!(
+                    r#"#!/bin/sh
+set -eu
+case "$1" in
+--version) printf 'opencode v2.5.1\n' ;;
+session) cat "$OPENCODE_DB" ;;
+run)
+{run_body}
+    ;;
+esac
+"#
+                ),
+            )
+            .unwrap();
+            fs::set_permissions(&binary, fs::Permissions::from_mode(0o700)).unwrap();
+            return binary;
+        }
+        let stderr = format!("No session found matching '{}'", self.id);
         fs::write(
             &binary,
             format!(
@@ -166,15 +246,108 @@ fn check(test: &str, harness: Harness) {
     );
     journal.attempt("rejoin");
     let report = rejoin(&harness, test, &owner, &work, inputs, offer.provider_id);
+    assert!(report.stderr.contains(harness.diagnostic), "{report:?}");
+    for row in report
+        .checkpoints
+        .iter()
+        .filter(|row| row.get("root_session").is_some())
+    {
+        journal.wrote(&context, row.clone(), None);
+    }
+    match harness.scenario {
+        Scenario::OpencodePreTurn => {
+            assert_opencode_replacement(&report, &journal, &context, harness.id);
+        }
+        Scenario::OpencodePostTurn => {
+            assert_opencode_post_turn_decline(&work, &report, &journal, &context, &cold);
+        }
+        Scenario::PiUnknown => assert_pi_retraction(&report, &journal, &context, &cold),
+    }
+}
+
+fn assert_opencode_replacement(
+    report: &AttemptReport,
+    journal: &Journal,
+    context: &SiteContext,
+    missing: &str,
+) {
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+        "{report:?}"
+    );
+    let cold = report
+        .checkpoints
+        .iter()
+        .find(|row| row["step"] == "harness-started")
+        .unwrap();
+    assert_eq!(cold["launch"], "cold");
+    assert_eq!(cold["resume_refusal"], "instance-changed");
+    assert!(report
+        .checkpoints
+        .iter()
+        .all(|row| row["step"] != "root-retracted"));
+    let root = journal.offer(context, false).unwrap();
+    assert_ne!(root.provider_id, missing);
+    assert_eq!(cold["root_session"]["id"], root.provider_id);
+}
+
+fn assert_opencode_post_turn_decline(
+    work: &Path,
+    report: &AttemptReport,
+    journal: &Journal,
+    context: &SiteContext,
+    cold: &Value,
+) {
     assert!(
         matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
         "{report:?}"
     );
-    assert!(report.stderr.contains(harness.diagnostic), "{report:?}");
-    for row in &report.checkpoints {
-        journal.wrote(&context, row.clone(), None);
-    }
-    assert_eq!(journal.offer(&context, false), None);
+    assert_eq!(report.refusal, None);
+    let steps: Vec<&str> = report
+        .checkpoints
+        .iter()
+        .filter_map(|row| row["step"].as_str())
+        .collect();
+    let declined = report
+        .checkpoints
+        .iter()
+        .find(|row| row["step"] == "harness-started")
+        .unwrap();
+    let retracted = report
+        .checkpoints
+        .iter()
+        .find(|row| row["step"] == "root-retracted")
+        .unwrap();
+    assert_eq!(
+        &steps[steps.len() - 2..],
+        ["root-retracted", "harness-started"]
+    );
+    assert_eq!(
+        (&declined["launch"], &declined["resume_refusal"]),
+        (&json!("cold"), &json!("instance-changed"))
+    );
+    let mut expected = cold["root_session"].clone();
+    expected["persistent"] = json!(false);
+    assert_eq!(retracted["root_session"], expected);
+    let id = cold["root_session"]["id"].as_str().unwrap();
+    assert_eq!(
+        fs::read_to_string(work.join("run-calls")).unwrap(),
+        format!("{id}\n")
+    );
+    assert_eq!(journal.offer(context, false), None);
+}
+
+fn assert_pi_retraction(
+    report: &AttemptReport,
+    journal: &Journal,
+    context: &SiteContext,
+    cold: &Value,
+) {
+    assert!(
+        matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+        "{report:?}"
+    );
+    assert_eq!(journal.offer(context, false), None);
     let mut expected = cold["root_session"].clone();
     expected["persistent"] = json!(false);
     assert_eq!(report.checkpoints.len(), 1);

@@ -1,21 +1,24 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::ProjectionStore`] (decision 0128 ruling 5).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
     checked_seq, envelope_seq_bounds, evaluate_projection_parity, manifest_meta,
-    missing_manifest_feature, read_verified_log, rebuild_run_header, reconcile_projection_batch,
-    sort_verified_runs, validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionParity,
-    ProjectionPlan, StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
+    missing_manifest_feature, read_verified_log_checked, rebuild_run_header,
+    reconcile_projection_batch, sort_verified_runs, validate_projection_apply, EventLog,
+    ProjectionBatchOps, ProjectionParity, ProjectionPlan, RebuildCheck, StoredProjectionEvent,
+    StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
+use crate::fence::{try_projection_with_active_tx, DeferredProjection, PgHandleIdentity};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -57,6 +60,8 @@ const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
      ORDER BY run_id, seq";
 const LOCK_PROJECTION_TABLES_SQL: &str =
     "LOCK TABLE brokkr_projected_runs, brokkr_projected_events IN EXCLUSIVE MODE";
+const REBUILD_PROJECTED_RUNS_SQL: &str =
+    "SELECT run_id FROM brokkr_projected_runs UNION SELECT run_id FROM brokkr_projected_events";
 const DELETE_PROJECTED_EVENTS_SQL: &str = "DELETE FROM brokkr_projected_events";
 const DELETE_PROJECTED_RUNS_SQL: &str = "DELETE FROM brokkr_projected_runs";
 const COUNT_ALL_PROJECTED_EVENTS_SQL: &str = "SELECT COUNT(*) FROM brokkr_projected_events";
@@ -81,16 +86,39 @@ fn divergent(run_id: &str) -> StoreError {
 }
 
 pub(crate) fn apply_envelopes(
-    client: &mut PgClient,
+    client: &Arc<Mutex<PgClient>>,
+    identity: &PgHandleIdentity,
     run_id: &str,
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     validate_projection_apply(run_id, manifest, envelopes)?;
-    client.in_transaction(
+    if try_projection_with_active_tx(client, identity, run_id, manifest, envelopes, |tx| {
+        apply_batch_tx(tx, run_id, manifest, envelopes)
+    })? {
+        return Ok(());
+    }
+    crate::lock_client(client).in_transaction(
         |tx| apply_batch_tx(tx, run_id, manifest, envelopes),
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn apply_deferred_projections(
+    deferred: Vec<DeferredProjection>,
+) -> Result<(), StoreError> {
+    for item in deferred {
+        crate::lock_client(&item.client)
+            .in_transaction(
+                |tx| apply_batch_tx(tx, &item.run_id, item.manifest.as_ref(), &item.envelopes),
+                PgError::into_store_error,
+            )
+            .map_err(|source| StoreError::ProjectionLag {
+                run_id: item.run_id,
+                source: Box::new(source),
+            })?;
+    }
+    Ok(())
 }
 
 /// List projected runs in deterministic `(created_at, run_id)` UTF-8 byte order
@@ -173,11 +201,25 @@ fn list_run_headers_with_bundle(
 }
 
 pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {
+    rebuild_from_checked(client, log, RebuildCheck::LostRuns(&BTreeSet::new()))
+}
+
+pub(crate) fn rebuild_from_checked(
+    client: &mut PgClient,
+    log: &dyn EventLog,
+    mut check: RebuildCheck<'_>,
+) -> Result<u64, StoreError> {
     client.in_transaction(
         |tx| {
             tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
                 .map_err(PgError::into_store_error)?;
-            let mut verified = read_verified_log(log)?;
+            let projected = tx
+                .query(REBUILD_PROJECTED_RUNS_SQL, &[])
+                .map_err(PgError::into_store_error)?;
+            for row in projected.rows {
+                check.run(row.get_str(0).map_err(PgError::into_store_error)?)?;
+            }
+            let mut verified = read_verified_log_checked(log, &mut check)?;
             rebuild_from_verified_tx(tx, &mut verified)
         },
         PgError::into_store_error,
@@ -649,4 +691,40 @@ fn upsert_projected_run(
     )
     .map_err(PgError::into_store_error)?;
     Ok(())
+}
+
+pub(crate) fn inspect_doctor_snapshot(
+    event_log: &Mutex<PgClient>,
+) -> Result<(Vec<VerifiedRun>, Result<ProjectionParity, StoreError>), StoreError> {
+    enum SnapshotAbort {
+        ProjectionFailed,
+        Store(StoreError),
+    }
+
+    let mut client = crate::lock_client(event_log);
+    let mut verified_out = None;
+    let mut proj_err_out = None;
+    match client.in_transaction_with_begin(
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+        |tx| {
+            let verified =
+                crate::event_log::read_verified_log_tx(tx).map_err(SnapshotAbort::Store)?;
+            match inspect_projection_parity_tx(tx, &verified) {
+                Ok(parity) => Ok((verified, parity)),
+                Err(err) => {
+                    verified_out = Some(verified);
+                    proj_err_out = Some(err);
+                    Err(SnapshotAbort::ProjectionFailed)
+                }
+            }
+        },
+        |pg| SnapshotAbort::Store(pg.into_store_error()),
+    ) {
+        Ok((verified, parity)) => Ok((verified, Ok(parity))),
+        Err(SnapshotAbort::ProjectionFailed) => Ok((
+            verified_out.expect("verified set before ProjectionFailed"),
+            Err(proj_err_out.expect("proj_err set before ProjectionFailed")),
+        )),
+        Err(SnapshotAbort::Store(err)) => Err(err),
+    }
 }

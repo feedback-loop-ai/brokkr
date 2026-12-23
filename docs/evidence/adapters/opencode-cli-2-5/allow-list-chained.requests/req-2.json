@@ -1,0 +1,126 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as allow-list-chained.requests/req-1.json $.messages[0].content",
+    "chars": 6765,
+    "sha256": "54c0c111d82b78439b0e9d37f291506629dfbc78bcdb30b8f7cb9f256214fb03"
+   }
+  },
+  {
+   "role": "user",
+   "content": "run it"
+  },
+  {
+   "role": "assistant",
+   "content": null,
+   "tool_calls": [
+    {
+     "id": "call_1_0",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1 && touch chained.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_1",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1 $(touch subst.txt)\"}"
+     }
+    },
+    {
+     "id": "call_1_2",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1; touch semi.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_3",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1 | tee pipe.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_4",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1 > redir.txt\"}"
+     }
+    },
+    {
+     "id": "call_1_5",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls `touch bt.txt`\"}"
+     }
+    },
+    {
+     "id": "call_1_6",
+     "type": "function",
+     "function": {
+      "name": "shell",
+      "arguments": "{\"command\":\"ls -1\\ntouch newline.txt\"}"
+     }
+    }
+   ],
+   "reasoning_content": ""
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_0",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_1",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_2",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_3",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_4",
+   "content": "(no output, exit code 0)"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_5",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  },
+  {
+   "role": "tool",
+   "tool_call_id": "call_1_6",
+   "content": "{\"error\":{\"type\":\"permission.rejected\",\"message\":\"Permission denied: shell\"},\"content\":[]}"
+  }
+ ],
+ "tools": {
+  "elided": "same as requests-shared/tools.json",
+  "chars": 16087,
+  "sha256": "c304542ad81bb10128e5c019c723a0d8fb4238b440faa284a83f3d7266ac0f74",
+  "form": "the tools array as json.dumps(indent=1)"
+ },
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

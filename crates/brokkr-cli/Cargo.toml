@@ -54,6 +54,7 @@ brokkr-core = { workspace = true }
 brokkr-bridge = { workspace = true }
 brokkr-store = { workspace = true }
 brokkr-store-pg = { workspace = true }
+brokkr-store-http = { workspace = true }
 brokkr-protocol = { workspace = true }
 brokkr-hands = { workspace = true }
 brokkr-drivers = { workspace = true }
@@ -81,6 +82,8 @@ icu_normalizer = { workspace = true }
 # detached Ed25519 signing, base64 encoding, and key-buffer zeroization
 # for recovery bundles (decision 0145, #1606). No registry version moves.
 ring = { workspace = true }
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = "1.15.1"
 base64 = { workspace = true }
 zeroize = { workspace = true }
 

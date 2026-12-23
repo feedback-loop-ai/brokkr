@@ -1,0 +1,22 @@
+{
+ "model": "deepseek-flash",
+ "messages": [
+  {
+   "role": "system",
+   "content": {
+    "elided": "same as cap-invalid-type-mcp.requests/req-1.json $.messages[0].content",
+    "chars": 1601,
+    "sha256": "37d2633604327e10e054ec13ab8bb2c06b00471768ae1fd5bebf7f321d550249"
+   }
+  },
+  {
+   "role": "user",
+   "content": "Reply with exactly READY"
+  }
+ ],
+ "stream": true,
+ "stream_options": {
+  "include_usage": true
+ },
+ "max_tokens": 256000
+}

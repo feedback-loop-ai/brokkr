@@ -24,7 +24,7 @@ fn validator(version: SeatRecordVersion) -> &'static jsonschema::Validator {
 }
 
 /// Each contract's result branch alone, compiled once, by version.
-static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 9] = [const { OnceLock::new() }; 9];
+static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 10] = [const { OnceLock::new() }; 10];
 
 /// `version`'s contract with its top-level `oneOf` narrowed to the result
 /// branch (fix round 0109a1r7, X3): every published seat-record contract
@@ -90,8 +90,8 @@ fn validated_by(
         return Err(refuse("/"));
     }
     for (at, result) in results_of(record, version) {
-        // Under v9 (`0.17`+), enforce strict `u64` integer decoding on every
-        // integer count field (admitting built-in 0.17.0 `u64` records while
+        // Under v9 and later (`0.17`+), enforce strict `u64` integer decoding
+        // on every integer count field (admitting built-in 0.17.0 `u64` records while
         // deliberately refusing JSON float-encoded counts such as `5.0`,
         // including hypothetical tagged 0.17.0 custom `exec`-script floats,
         // per the 2026-12-06 operator ruling on Decision 0035's 2026-12-05
@@ -100,7 +100,7 @@ fn validated_by(
         let strict = version.carries_v9_accounting();
         check_subsets(result, at, strict, &refuse)?;
         if strict {
-            for key in ["turn", "num_turns", "inner_checkpoints"] {
+            for key in ["turn", "num_turns", "inner_checkpoints", "billed_requests"] {
                 u64_count(result, key, at, true, &refuse)?;
             }
             check_cache_write_tiers(result, at, &refuse)?;
@@ -110,10 +110,9 @@ fn validated_by(
     Ok(())
 }
 
-/// Read an integer count field as `u64`. Under `strict` (`SeatRecordVersion::V9`),
-/// any present
-/// value that `as_u64()` rejects — such as a JSON float-encoded integer `1.0`
-/// or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
+/// Read an integer count field as `u64`. Under `strict` (`SeatRecordVersion::V9`
+/// and later), any present value that `as_u64()` rejects — such as a JSON
+/// float-encoded integer `1.0` or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
 /// is explicitly refused rather than treated as absent.
 fn u64_count(
     object: &Value,
@@ -182,8 +181,8 @@ fn check_cache_write_tiers(
 }
 
 /// Enforce [`SUBSETS`] and strict `u64` count decoding within each entry of a
-/// v9 `model_usage` map. The offending model key is not echoed in the refusal
-/// path.
+/// v9 (and later) `model_usage` map. The offending model key is not echoed in
+/// the refusal path.
 fn check_model_usage_subsets(
     object: &Value,
     at: &str,
