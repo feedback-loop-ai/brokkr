@@ -3498,3 +3498,206 @@ Each mutation compiled, was applied alone, and was restored:
 
 Pending: the full workspace suite, which the verify seat runs next, exact
 coverage, `jscpd`, macOS, and `quality/ratchet.sh api`.
+
+## Round 12: a deadline for every engine Git read
+
+Commission `1088-landing-r12`. The work took three implement visits. What the
+first two observed is credited to them. Everything else was run in the third
+visit, in the seat box, on Git 2.53.0.
+
+### The defect, confirmed
+
+Plain Git in a fresh repository, each command under `timeout 3`:
+
+| Stalled file | Question | Result |
+|---|---|---|
+| included configuration is a FIFO | `rev-parse --git-dir`, `rev-parse --git-common-dir`, `config user.name` | none returned (exit 124) |
+| `objects/info/alternates` is a FIFO | `rev-parse --git-dir`, `rev-parse --git-common-dir` | returned (exit 0) |
+| the same | `rev-parse HEAD^{tree}` | did not return (exit 124) |
+
+This agrees with the commission for 2.53.0. Its account of 2.56.1, where every
+`rev-parse` opens the alternates, was not checked here: that Git is not in the
+box. The unbounded code was wider than the commission's list. `pins.rs`,
+`private_common/git.rs`, `heads/tree.rs`, `keep_refs.rs`, `places/ignored.rs`,
+`worktree/git.rs` and `phase_guard.rs` had it too.
+
+### Every engine Git read and its answer
+
+The sites were found by searching all non-test Rust under `crates/` for
+`.output()`, `.status()`, `.spawn()`, `spawned::*` and every builder of a Git
+command. The number in brackets is the commission's line.
+
+| Site | What it asks | Answer |
+|---|---|---|
+| `hands/git/ask.rs` `launch_question` | the direction questions | bounded before this round, now by the shared runner |
+| `hands/git.rs` `git_dirs_for` | the two Git directories | bounded; the second is asked only after the first is answered |
+| `hands/git.rs` `git_identity_for` | `user.name`, `user.email` | bounded |
+| `hands/git.rs` `toplevel` (642) | `--is-inside-work-tree`, `--show-toplevel` | bounded |
+| `hands/git/pins.rs` `discovery_answer` | discovery in `resolve`, `resolve_bare` | bounded; alternates checked first |
+| `hands/private_common/git.rs` `run_git_with_env`, `git_with_stdin` | staging and promotion of the private store | bounded |
+| `engine/worktree.rs` `preflight_pinned_tree` (273) | `ls-files --stage` | bounded |
+| `engine/worktree.rs` `read_tree_with_pinned` (367) | `status` | bounded |
+| `engine/worktree.rs` `git_head_pinned_trust`, `git_candidate_pinned`, `rev_parse_scoped`, `rev_parse_bounded` (541, whose helper is gone) | `rev-parse` | bounded |
+| `engine/worktree.rs` `rev_parse_output_full` (609), `pinned_output` (736) | the presence and missing-candidate probes | bounded |
+| `snapshot.rs` `head_in_snapshot` (265), `git_output` (806), `git_stdout_with_stdin` | every step of the snapshot | bounded; an unanswered `HEAD` is no longer an unborn one |
+| `anchor.rs` `ask_git` (126, 187) | every anchor and verify question | bounded; also `keep_refs.rs` `git_under` |
+| `engine/gate_read.rs` `observe_git_diff` (302), `observe_worktree` (332), `read_bounded_patch`; `gate_read/objects.rs` | the diff, the listings, `check-ignore`, patches and objects | bounded; one latch for each observation |
+| `engine/heads/tree.rs` `stdout` | the tracked tree | bounded |
+| `engine/phase_guard.rs` `docs_class` | the delivery classes | bounded |
+| `places/ignored.rs`, `worktree/git.rs` `run_git` | ignored bundles, the base commit | bounded |
+| `brokkr-drivers` `dsh_launch.rs` `git_context`, `probe/observe.rs` | `git_facts` | bounded through it; a stall refuses the launch |
+| `brokkr-cli` `ledger.rs`, `folder/tracked.rs`, `verbs/backup/git.rs` | the operator's own verbs | **not bounded, not engine reads.** Their pins are bounded, but a FIFO met later holds the command until the operator ends it. No run waits on them. Follow-up. |
+| `brokkr-cli` `recipes.rs` `clone` | `git clone` of the source an operator names | not bounded: it reads that source, and no run waits on it |
+| `brokkr-cli` `doctor.rs` | `git --version` | reads no repository |
+
+`snapshot.rs` also opens the index itself. A probe with a FIFO index was refused
+before that open, by the bounded `ls-files` of the preflight, after one wait.
+
+### What changed in meaning
+
+- `git_facts`, `git_dirs_for`, `drifted` and the identity read return a refusal
+  where Git gave no answer. They used to answer that no repository stood there.
+- A gate whose `HEAD` cannot be read refuses the arm, or settles the close with
+  the cause. An arm and a close that both failed to read it used to agree.
+- A partly written batch is refused (`InputRefused`). The third visit found that
+  no test caught the loss of this rule, with 398 tests passing under the
+  mutation, and added `git/tests/bounded.rs`.
+- Two questions that ended together each doubted the same orphan, and both
+  refused a healthy answer. The second visit found this through four failing
+  `brokkr-runtime` tests and fixed it in `process/attempts.rs`. It was a fault
+  of the product, not of the tests.
+
+### The boxed FIFO test
+
+`boxed_seat_included_fifo_build_failure_closes_at_the_include` hung because the
+box server is a process of its own, which no test deadline reaches. The harness
+now makes the FIFO after the server's start, and a writer that ends with the
+seat's tree answers each open with a malformed section. The build is therefore
+refused at once, with the same assertions as before. The engine's own reads
+have the test deadline. There is no new production setting.
+
+### Mutations
+
+Each compiled, was applied alone to a copy of the tree and was restored. "Hangs"
+means the test had not ended 90 s after a mutation that removed the bound, and
+was killed. The tests' own deadline is 3 or 10 s.
+
+| Mutation | Caught by |
+|---|---|
+| `git_answer` answers none for any cause | `an_included_fifo_leaves_the_git_directories_and_identity_unanswered`, `an_included_fifo_refuses_every_pin_after_one_wait`, `an_unanswered_recheck_of_a_sealed_reach_is_not_a_clean_one` |
+| `git_dirs_for` asks again after a stall | the first and third of those |
+| the alternates check passes everything | `a_fifo_for_alternates_refuses_before_git_is_asked`, `a_fifo_for_alternates_refuses_a_linked_worktree_before_git_is_asked` |
+| it looks in the Git directory, not the common one | the second of those |
+| a deadline ends the leader alone | `a_stalled_question_leaves_no_process_behind` |
+| a store step runs unbounded | `a_stalled_git_step_is_named_with_its_deadline` hangs |
+| a partial batch is an answer; a failed Git loses its complaint to it | `an_answer_to_a_batch_not_read_whole_is_no_answer`, for each |
+| an unfinished write is a whole one | `a_batch_still_unwritten_at_the_drain_is_refused` |
+| the `io::Error` loses its cause, or its kind | `an_unanswered_cause_survives_as_an_io_error`, for each |
+| a question keeps a doubt that was proved gone; a driver loses one | `a_question_outlives_a_doubt_it_proved_gone_and_a_driver_does_not`, for each |
+| a dsh launch goes on without the facts | `a_stalled_repository_gives_a_dsh_launch_no_git_context` |
+| the arm reads an unanswered `HEAD` as none | `a_head_the_arm_cannot_read_refuses_the_arm` |
+| the close does | `a_head_the_close_cannot_read_settles_with_the_unanswered_cause` |
+| the arm reads the host beside an unread private tree | `an_arm_that_cannot_read_the_private_tree_does_not_wait_on_the_host` |
+| the tree reader is unbounded | `a_tree_the_arm_cannot_read_is_waited_on_once` hangs |
+| the class reader is unbounded | `a_stalled_repository_declares_no_docs_class_after_one_wait` hangs |
+| a pin asks on past an unanswered question | the same test, `an_included_config_a_seat_made_a_fifo_is_waited_on_once` |
+| a carry reads the head of an unread tree | `a_stalled_repository_is_read_once_for_a_carry` |
+| the door skips an unanswered box | `a_held_reach_git_gives_no_answer_of_refuses_the_door_after_one_wait` |
+| evidence loses the question's words | `an_unanswered_git_question_keeps_its_own_words` |
+| an unanswered candidate, unpinned or pinned, is probed as missing | `a_stalled_branch_leaves_the_head_and_candidate_unread_after_one_wait`, for each |
+| a stalled listing is called refused | `a_stall_past_the_pin_leaves_the_tree_unrun` |
+| the status runs unbounded | the same test hangs |
+| an unanswered pin is called refused | `an_included_fifo_leaves_every_unpinned_read_unanswered` |
+| the gate-read latch never sets | the three `a_stalled_..._is_waited_on_once_by_each_observation` |
+| a gate-read question is unbounded | two of those had not ended at 90 s |
+| an anchor reads an unanswered question as no ref; asks unbounded | `a_stalled_repository_refuses_the_anchor_after_one_wait`; it hangs |
+| a batch question is asked without the runner | `a_stalled_repository_refuses_every_keep_ref_question_after_one_wait` |
+| an unanswered snapshot `HEAD` is unborn; a step is unbounded | `a_stalled_repository_refuses_the_snapshot_at_the_step_that_waited`; it hangs |
+| the ignore question is unbounded | `a_stalled_bundle_repository_refuses_the_ignore_question_after_one_wait` hangs |
+| the base commit is asked unbounded; an unanswered one is none | `a_stalled_repository_gives_no_base_commit_and_is_waited_on_once` hangs; it fails |
+
+`a_fifo_for_alternates_refuses_every_unpinned_read_unasked` was not mutated on
+its own: the check it reads through is the one mutated in the third row.
+
+No test runs a bounded question inside a driver whose reaper is serving. That
+such a child keeps its status rests on `Spawned`, which has its own tests.
+
+### The landing commits
+
+- `2310d46eee`: read with `--remerge-diff`. One fault. The merge took
+  `parse_agent` past its complexity allowance of 28, because it kept both sides'
+  additions. `agent::declared` now reads the security flag too, and behaviour is
+  the same. `quality/ratchet.sh crap`, which measures it, needs the coverage
+  run. The two removed test items, an opencode session test and `to_outlast`,
+  are gone from `main` too.
+- `2480e9c636` and `ccea953aef`: each changed expectation corrected the test.
+  Git prints a tab after the scope. A linked `commondir` is refused at build by
+  decision 0168 ruling 3. The clean control runs a work seat, which reads no
+  gate `HEAD`. The arm asks its data pair of the checkout and of the external
+  module, which makes four. The control asks for the effective hooks directory,
+  because the key it asked for is unset. The boxed body writes its result where
+  the exec driver's contract says. A changed link is expected at the link. The
+  rest show the box a repository its script fetches from, stop the Git monitor
+  a test started, or drop a variable the case says is unset.
+- `66104ccf11`: the design's list of proposed decisions ran `0164–0168`, which
+  after the renumbering took in `main`'s 0165 and 0166. It names the three now.
+- `8d2c193cd7`: no fault found.
+
+### Observed by the operator's assistant on the host
+
+At `a1033a801e`, unboxed, as that commit records. None of it was repeated here.
+
+- `engine direction_tests::boxed`, including the included FIFO case, passed on
+  Git 2.53.0 and 2.56.1. The alternates FIFO case passed on both.
+- The process census passed on Git 2.56.1.
+- In the three library suites every failure passed when run alone, except three
+  tests that need `git-lfs`, one that needs a user namespace and one that the
+  host's snapd mount refuses.
+
+### Gates observed in the seat box
+
+**The boxed direction tests skip here and report `ok`. That is not evidence, and
+no boxed result is claimed from this visit.** They are counted in the totals
+below.
+
+- `brokkr-protocol` `process::`: 189 passed, 1 ignored.
+- `brokkr-hands` `hands::git`: 308 passed, 1 failed. `hands::namespace
+  hands::container::tests hands::tests hands::private_common`: 412 passed,
+  1 failed. The two are `file_deadlines_identify_the_listing_and_stop_at_first_failure`
+  and `git_build_deadline_checks_stop_at_own_file_and_include_fifo`. Each gives
+  a question that must first answer 500 ms or 150 ms, and that question ran out
+  of time beside the rest of the suite. Each passed 3 of 3 alone. Both limits
+  predate this round and were left as they are, so they can fail again under
+  load. The three tests of `git/tests/bounded.rs` came later and passed 3 of 3.
+- `an_arm_and_its_close_read_the_process_table_no_more_for_more_questions`
+  passed, unchanged.
+- `brokkr-runtime` `direction_tests engine::arm_refusal_tests engine::worktree
+  snapshot engine::gate_read` and the new tests elsewhere: 224 passed.
+- `brokkr-drivers` `dsh`: 335 passed.
+- `brokkr-cli` `it`, for dsh, drivers, hands and the container boundary: 119
+  passed, 2 failed.
+  `a_pass_hands_its_run_to_a_driver_of_its_own_that_completes_it` passed alone.
+  `the_shipped_hands_less_codex_seats_read_measured_where_u0b_measured_them`
+  fails each time. This box gives the worktree a private common directory, so
+  compiling any bundle of the checkout is refused. The engine built from
+  `ccea953aef` refuses it with the same words. Three document tests fail in the
+  checkout for this reason too.
+- The same crate's `doc_truth decisions_index doc_samples init_doctor`, on an
+  export of the final tree into a repository of its own: 122 passed. That
+  includes the four tests above that fail in the checkout.
+- `library compile` of `recipes/self` and `recipes/verify`: exit 0, from an
+  export of the tree, for the same reason.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings` and `bash quality/ratchet.sh
+  files`: clean on the final tree.
+- `cargo check --tests` for `aarch64-apple-darwin` of the protocol, hands,
+  drivers, runtime and CLI crates finished, with a stub in place of the C
+  compiler. Nothing was linked or run for macOS.
+
+### Pending
+
+- The full workspace suite, which the verify seat runs next, exact coverage,
+  `jscpd`, `quality/ratchet.sh crap` and the API snapshots. The snapshots were
+  edited by hand, because `cargo public-api` is not installed here.
+- The boxed tests on the host, on Git 2.53.0 and 2.56.1, at the final commit.
+- macOS CI.

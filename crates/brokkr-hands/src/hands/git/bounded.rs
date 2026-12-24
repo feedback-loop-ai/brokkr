@@ -280,3 +280,7 @@ pub(super) fn question_lock() -> std::sync::MutexGuard<'static, ()> {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
+
+#[cfg(test)]
+#[path = "tests/bounded.rs"]
+mod tests;

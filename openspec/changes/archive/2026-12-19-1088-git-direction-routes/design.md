@@ -38,7 +38,7 @@ The production tree, docs, quality baselines and workflows still match
    between two possible arms. `sequence.rs:383` arms each step after start.
    The journal admits different responses on either side of start.
 
-Decisions 0164–0168 are proposed. Their current descriptions of read-only
+Decisions 0164, 0167 and 0168 are proposed. Their current descriptions of read-only
 module configuration and immovable links need revision together. Git rewrites
 a module's `config` by lock and rename during an ordinary update (item 58).
 A mount at a symlink can cover its target while the link remains replaceable.
@@ -534,8 +534,10 @@ complete answers. Pin the production constants `GIT_QUESTION_DEADLINE`
    `Result<ExitStatus, Unsettled>` directly. Its second wait currently
    discards errors and conflates them with signals. The harness probe
    takes `.code()` on success. Preserve the driver's existing cleanup
-   result. Question limits and pipe readers stay in `ask.rs`.
-4. `Ran` distinguishes `Exited { status, stdout, first_line }`, `Deadline`,
+   result. Question limits and pipe readers stand in `git/bounded.rs`,
+   which `ask.rs` and every other engine read share (amended in round 12).
+4. `Ran` distinguishes `Exited { status, stdout, first_line }` and
+   `Unanswered(Unanswered)`, whose causes include `Deadline`,
    `NotStarted(io::ErrorKind)`, `Unsettled(Unsettled)`,
    `ReadFailed(io::ErrorKind)` and `OverBound`. Preserve
    `ExitStatusKind::Code` and `Signal` separately. `Question::answers`
@@ -573,6 +575,43 @@ nothing behind:
 The children only say whether something may be left. They never attribute, so
 decision 0099's rule that the snapshot attributes still holds. No answer is
 cached and no question was dropped.
+
+**Engine reads outside the direction questions (round 12).** The rules above
+held the direction questions alone. Any other engine Git read of a repository a
+seat may have written could still meet a FIFO and never return. Each now runs
+through `git/bounded.rs`:
+
+- **One runner.** `bounded::run` starts the child as a question, drains both
+  pipes, ends the tree and proves it settled, and only then hands bytes on.
+  `launch_question`, `bounded_output`, `bounded_output_within` (a smaller
+  answer bound, never a larger one) and `bounded_output_with_input` are its
+  callers. The two production constants are unchanged and still not
+  configurable. An exit code is an answer. A signal, a stall or a failed start
+  is not.
+- **Input.** A batch is written beside the reads of its answer. A success that
+  did not take the whole batch is `InputRefused`, because it answers only part
+  of the question. A Git that exits with a failure keeps its own complaint.
+- **No answer is not "no repository".** `git_answer` gives the bytes of a
+  success, none for any other exit, and `GitPinError::Unanswered` otherwise.
+  So `git_facts`, `git_dirs_for`, `drifted` and the identity read return a
+  `Result`. One case still reads as none, as before: a Git that never started
+  where no `.git` entry stands.
+- **One wait an observation.** Every reader stops at its first unanswered
+  question. `gate_read` has many readers in one observation, so they share a
+  `Questions` latch. The latch lives as long as the observation and holds no
+  answer. Separate observations, such as a refused close and the run's anchor
+  after it, each wait at most once.
+- **`objects/info/alternates`.** Git from 2.56 opens it in every `rev-parse`.
+  `GitPins::resolve`, `resolve_explicit_bare` and `git_dirs_for` refuse one that
+  is not a regular file before Git is asked. A file further along the chain it
+  names is left to the deadline.
+- **Shared doubt.** Two questions that end together can each doubt one orphan,
+  and both refused a healthy answer. A question's doubts now end with the
+  table read that proves them all gone. A doubt that comes later stands, and a
+  driver's doubts are kept.
+
+The operator's own foreground verbs in `brokkr-cli` (`ledger`, `backup`, the
+folder migration and `recipe add`) keep their plain reads. They hold no run.
 
 ### DD8 — One captured environment and two invocation policies
 
@@ -741,10 +780,12 @@ name the entry. `EmptyHooksPath` can name a file or command origin,
 | `CloseQuestion { repository, question: DataQuestion, cause, diagnostic }` | Only a failed pinned data question at close, with canonical region top, never an arm number. |
 | DD5's three budget variants | Refusal 11 at arm. Preserve the existing close limit evidence. |
 | `PrimaryCommonDir`, `WorktreeConfigEnabled`, `UnresolvableEntry` | Distinct decision 0164 errors. Use a closed cause for unusable entries and discovery disagreement. |
+| `Unanswered { repository, cause }` | An engine read outside the arm's and the close's own questions gave no answer (round 12). It has no refusal number. |
 | Physical, direction and I/O errors | Preserve their own variants. A resolution error, including `NotFound` after discovery, cannot authorize an unchecked launch. |
 
 `Unanswered` carries `Failed(ExitStatusKind)`, `Deadline`, `NotStarted`,
-`Unsettled`, `ReadFailed`, `OverBound` or `Malformed(AnswerShape)` with
+`Unsettled`, `ReadFailed`, `OverBound`, `InputRefused` or
+`Malformed(AnswerShape)` with
 DD7's typed details. Keep optional first-line text separate.
 
 **Projection.** Introduce `GitPinError::refusal_kind` with its first
@@ -887,6 +928,10 @@ event field, core admission rule or replay parser changes.
   optional first diagnostic line. Flatten it into the numbered arm cause
   or the cause of `CloseQuestion { close_question, cause }`. The latter
   names the canonical region top, with no number.
+- A read outside the direction questions that got no answer, in practice a
+  gate's `HEAD`, is `{"arm_refused":<path>,"cause":{"unanswered":<cause>}}` at
+  arm and `{"close_unanswered":<path>,"cause":<cause>}` at close (round 12). It
+  names no question and no number.
 - Use `NonRegularIndex { non_regular_index }` at close. Retain
   `DirectionChanged`, `DirectionManifestTooLarge` for all three close
   limits, `EntryChanged` and `NearerGit`. No conversion by message text,
@@ -1823,7 +1868,9 @@ count skipped operations as attempts must fail before any write.
 
 ## Seams this design introduces
 
-`ask_with` is the only new substitution point. It supplies one launch
+`ask_with` is the only new substitution point. Its launch and the engine's
+other bounded reads share `bounded::run`, whose `spawn` closure is private to
+`git/`. It supplies one launch
 operation with typed inputs, limits and outcome (DD7). Different
 questions change data and parsing. They require no new multi-operation
 contract across a process or service boundary. Use a closure under
