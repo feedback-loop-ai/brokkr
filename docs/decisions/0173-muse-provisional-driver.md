@@ -99,3 +99,31 @@ the main list
     `paths` and `glob` lists also need an argument type the gate does not have.
     Admitting it needs one seat-shaped turn in which `search` ran, kept as hook
     event, stream, session log and export.
+
+## Addendum — 2026-12-24, proposed: the todo tool, and results matched to their task
+
+Live 1.4.28 reviews were reported to call `write_todos`, and to run two
+`read_file` tasks that both ended before either `tool.result` arrived. The
+driver refused both turns. The rulings continue the main list ([what was
+reported](../evidence/adapters/muse-code-1-4.md#todo-calls-and-interleaved-tasks)).
+
+11. `write_todos` is admitted under ruling 4 on the reported rows, with its one
+    recorded argument, `todos`. Its answer, `{"items", "ok", "revision"}`, must
+    say `ok: true` and count the todos the call sent. The
+    `todo.snapshot.updated` row is read on stdout in the reported shape alone,
+    and any other shape under that name refuses the turn. No capture shows its
+    form in the session log or the export, so there it is an unknown row like
+    any other: passed over unless it names a call or a task. The first capture
+    must replace this. `muse.write_todos` stays denied.
+12. A `write_todos` call may have run without the engine's hook. The reported
+    call succeeded while the gate denied every name outside its table, so the
+    hook did not stop it. The audit accepts the call when the session log shows
+    no hook run for it and the gate logged no decision. If either is there,
+    both must be, and must allow the call. This holds for `write_todos` alone,
+    because the call opens no file and runs no program. For every other tool a
+    missing hook still refuses the turn, since a missing hook fails open.
+13. In stdout, the session log and the export, each result of a call that ran
+    must be the same text as the output of the task bound to that call. A
+    result that differs, or whose task or output is missing from that source,
+    refuses the turn. The order in which tasks end and results arrive decides
+    nothing. In every recording that has both texts they are equal.

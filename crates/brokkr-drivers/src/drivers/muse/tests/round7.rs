@@ -519,7 +519,7 @@ fn round7_v6_shared_argument_table_admits_matching_workdir_and_refuses_mismatch(
         Problem::UnknownMember,
     );
 
-    assert_eq!(ADMITTED_TOOLS.len(), 4);
+    assert_eq!(ADMITTED_TOOLS.len(), 5);
     let has_workdir = |tool| {
         gate::tool_arguments(tool)
             .unwrap()

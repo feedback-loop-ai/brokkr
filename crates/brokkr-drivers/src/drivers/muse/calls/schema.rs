@@ -4,6 +4,8 @@
 
 use serde_json::Value;
 
+use super::JsonSource;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in super::super) struct Types(u8);
 
@@ -79,6 +81,10 @@ pub(in super::super) enum Field {
     OutputChunk,
     StringList,
     EmptyList,
+    /// A list of `write_todos` items.
+    Todos,
+    /// Exactly this text.
+    Word(&'static str),
     Object(&'static Shape),
     /// An object read by its shape unless its `kind` is `failed`, a body no
     /// capture shows (decision 0173 ruling 9).
@@ -188,6 +194,7 @@ const ARRAY_OR_OBJECT: Types = Types::ARRAY.or(Types::OBJECT);
 mod rows;
 mod run_rows;
 mod session_rows;
+mod todo_rows;
 
 pub(in super::super) use rows::RESULT_TEXT;
 use rows::{
@@ -673,21 +680,33 @@ static AUDITED_ROWS: &[RowSpec] = &[
     ),
 ];
 
-pub(in super::super) fn all_rows() -> impl Iterator<Item = &'static RowSpec> {
+/// The rows `source` is held to. A row known from stdout alone does not close
+/// its tag in the durable sources, whose form of it nobody has seen.
+pub(in super::super) fn rows(source: JsonSource) -> impl Iterator<Item = &'static RowSpec> {
+    let stdout_only = match source {
+        JsonSource::Stream => todo_rows::STDOUT_TODO_ROWS,
+        JsonSource::SessionLog | JsonSource::Export | JsonSource::Decision => &[],
+    };
     AUDITED_ROWS
         .iter()
         .chain(run_rows::IGNORED_RUN_ROWS)
         .chain(session_rows::IGNORED_SESSION_ROWS)
+        .chain(stdout_only)
 }
 
-pub(super) fn row(tag: &str, payload_kind: &str, event_kind: &str) -> Option<&'static RowSpec> {
-    all_rows().find(|spec| {
+pub(super) fn row(
+    source: JsonSource,
+    tag: &str,
+    payload_kind: &str,
+    event_kind: &str,
+) -> Option<&'static RowSpec> {
+    rows(source).find(|spec| {
         spec.tag == tag && spec.payload_kind == payload_kind && spec.event_kind == event_kind
     })
 }
 
-pub(super) fn has_tag(tag: &str) -> bool {
-    all_rows().any(|spec| spec.tag == tag)
+pub(super) fn has_tag(source: JsonSource, tag: &str) -> bool {
+    rows(source).any(|spec| spec.tag == tag)
 }
 
 const RAN_KINDS: &[&str] = &[

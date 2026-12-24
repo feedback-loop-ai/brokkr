@@ -7,6 +7,7 @@ use uuid::Uuid;
 use super::launch::Pin;
 mod corpus;
 mod host_temp;
+mod live_tools;
 mod live_wire;
 mod round10;
 mod round11;
@@ -26,7 +27,7 @@ use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::tests::{binding, executable};
 use crate::drivers::tests::helpers::{adapter_recording, launch_ctx, strings};
 use crate::drivers::SeatArgv;
-use synth::synth_committed;
+use synth::{synth_committed, synth_output};
 
 pub(crate) const PIN: &str = "muse-spark-1.3";
 const LIVE_SESSION: &str = "0199bbbb-0000-7000-8000-000000000001";
@@ -1516,6 +1517,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
         ),
         synth_hook_start(id, "r_post", "PostToolUse", "c1"),
         synth_hook_end(id, "r_post", "PostToolUse", "completed", &[], None),
+        synth_output(id, "c1", &synth_shell_result("ls -1")),
         synth_result(id, "c1", &synth_shell_result("ls -1")),
         end,
     ]

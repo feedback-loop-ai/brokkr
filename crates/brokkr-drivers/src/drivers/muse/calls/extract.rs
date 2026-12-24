@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use super::super::gate;
 use super::super::wire::JsonSource;
 use super::super::Error;
 use super::schema::{self, Field, OutcomeSite, Shape};
@@ -137,6 +138,14 @@ pub(super) fn check_empty_list(value: &Value, source: JsonSource) -> Result<(), 
     } else {
         Err(source.error())
     }
+}
+
+pub(super) fn check_todos(value: &Value, source: JsonSource) -> Result<(), Error> {
+    gate::todo_count(value).map(|_| ()).ok_or(source.error())
+}
+
+pub(super) fn check_word(value: &Value, word: &str, source: JsonSource) -> Result<(), Error> {
+    (value == word).then_some(()).ok_or(source.error())
 }
 
 pub(super) fn is_non_tool_task_kind(kind: &str) -> bool {

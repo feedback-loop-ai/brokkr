@@ -4,7 +4,7 @@
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{durable_run_env, PIN};
+use super::{durable_run_env, envelope, PIN, UPDATED_SESSION};
 
 fn durable_step_env(
     session: Uuid,
@@ -76,4 +76,41 @@ pub(super) fn synth_committed(id: Uuid, call_id: &str, name: &str, args: Value) 
         json!({"kind": "assistant_tool_calls_committed", "message_id": "m1", "response_id": response_id, "tool_calls": [{"id": "t1", "call_id": call_id, "name": name, "args": encoded}]}),
     );
     format!("{open}\n{close}\n{committed}")
+}
+
+/// One stdout `task.lifecycle` row of the recorded session.
+pub(super) fn synth_task_row(task: &str, event: Value) -> String {
+    let kind = event["kind"].as_str().unwrap().to_owned();
+    envelope(
+        UPDATED_SESSION.parse().unwrap(),
+        &format!("task.lifecycle.{kind}"),
+        json!({
+            "command_id": UPDATED_SESSION,
+            "kind": "task_lifecycle",
+            "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
+            "task_id": task,
+            "task_stream": {"id": task, "kind": "task"},
+            "event": event,
+        }),
+    )
+}
+
+/// The stdout rows that bind `task` to `call` and report its output.
+pub(super) fn synth_ran_task(call: &str, task: &str, chunk: &str) -> [String; 2] {
+    [
+        json!({"kind": "scheduled", "task_id": task, "idempotency_key": format!("tool:{call}")}),
+        json!({"kind": "output", "task_id": task, "final_result": true, "chunk": chunk}),
+    ]
+    .map(|event| synth_task_row(task, event))
+}
+
+/// The session log's output row of the task a synthetic hook binds to `call`.
+pub(super) fn synth_output(id: Uuid, call: &str, chunk: &str) -> String {
+    let task = format!("t_{call}");
+    let event = json!({"kind": "output", "task_id": task, "final_result": true, "chunk": chunk});
+    envelope(
+        id,
+        "runtime.session",
+        json!({"kind": "task", "run_id": id.to_string(), "task_id": task, "event": event}),
+    )
 }

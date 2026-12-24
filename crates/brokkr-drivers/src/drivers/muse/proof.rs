@@ -497,6 +497,12 @@ fn verify_blocked(id: &str, call: &CommittedCall, ctx: &AuditContext<'_>) -> Res
     Ok(())
 }
 
+/// Whether Muse answered a todo call itself, without asking the engine's hook.
+/// A hook that did run, or a decision it did record, is held to like any other.
+fn runs_unhooked(id: &str, class: ToolClass, ctx: &AuditContext<'_>) -> bool {
+    class == ToolClass::Plan && !ctx.hooks.contains_key(id) && !ctx.entries.contains_key(id)
+}
+
 fn verify_ran(
     id: &str,
     call: &CommittedCall,
@@ -505,7 +511,8 @@ fn verify_ran(
 ) -> Result<(), Error> {
     let input = call.args.shell().ok_or(Error::ShellResult)?;
     let label = call_label(&call.name, &input.command, id);
-    if ctx.hooks.get(id) != Some(&HookStatus::Allowed) {
+    let unhooked = runs_unhooked(id, class, ctx);
+    if !unhooked && ctx.hooks.get(id) != Some(&HookStatus::Allowed) {
         return Err(Error::HookFailed(label));
     }
     if ctx.log.rejected.contains(id) {
@@ -517,7 +524,7 @@ fn verify_ran(
             && entry.tool == call.name
             && entry_matches_input(entry, &input, ctx.workspace)
     });
-    if !allowed_entry {
+    if !unhooked && !allowed_entry {
         return Err(Error::Unaudited(label));
     }
     if class == ToolClass::Shell || !matches!(input.command, CommandField::Absent) {
