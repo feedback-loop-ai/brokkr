@@ -31,6 +31,7 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -107,7 +108,7 @@ pub(crate) use anchor::call_scratch;
 #[cfg(test)]
 pub(crate) use anchor::ScratchUnmade;
 pub use anchor::{Anchor, Narrowed};
-use held::Held;
+use held::{Held, Removal};
 use unprivate::stood;
 pub(crate) use unprivate::Unprivate;
 #[cfg(test)]
@@ -332,21 +333,42 @@ impl Session {
         self.held.remove(&self.dir)
     }
 
-    /// Remove the tree when SIGTERM, SIGINT or SIGHUP ends the process,
-    /// which then exits with the code `code` gives the signal, so the
+    /// Remove the tree when `termination` ends the process. For a server
+    /// blocked on its stdin: its `Drop` never runs then.
+    pub fn remove_on_termination(&self, termination: &Termination) -> Result<(), SessionError> {
+        let tree = (self.dir.clone(), self.held.removal()?);
+        *termination.tree() = Some(tree);
+        Ok(())
+    }
+}
+
+/// The end SIGTERM, SIGINT or SIGHUP gives a server from here on: its
+/// session's tree is removed, once it has one, and the process exits.
+/// Observed before the server's first Git question, which would otherwise
+/// take the signals and exit beside the removal (#1088).
+pub struct Termination(Arc<Mutex<Option<(PathBuf, Removal)>>>);
+
+impl Termination {
+    /// The process exits with the code `code` gives the signal, so the
     /// binary's one table of exit codes holds this one too.
-    /// For a server blocked on its stdin: its `Drop` never runs then.
-    pub fn remove_on_termination(&self, code: fn(i32) -> i32) -> Result<(), SessionError> {
+    pub fn observed(code: fn(i32) -> i32) -> Result<Self, SessionError> {
         let mut signals = Signals::new(TERMINATION)?;
-        let (dir, removal) = (self.dir.clone(), self.held.removal()?);
+        let ending = Termination(Arc::default());
+        let observed = Termination(Arc::clone(&ending.0));
         std::thread::spawn(move || {
             // `forever` ends only when the handle is closed, and nothing
             // closes it: the first item is the first signal.
             let signal = signals.forever().next().unwrap_or(SIGTERM);
-            removal.remove(&dir);
+            if let Some((dir, removal)) = ending.tree().take() {
+                removal.remove(&dir);
+            }
             std::process::exit(code(signal));
         });
-        Ok(())
+        Ok(observed)
+    }
+
+    fn tree(&self) -> MutexGuard<'_, Option<(PathBuf, Removal)>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 

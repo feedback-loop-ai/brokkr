@@ -909,7 +909,7 @@ pub fn brokkr_hands::hands::Session::create_under(&std::path::Path, &str) -> cor
 pub fn brokkr_hands::hands::Session::path(&self) -> &std::path::Path
 pub fn brokkr_hands::hands::Session::placed(&str, &brokkr_hands::hands::Placement) -> core::result::Result<brokkr_hands::hands::Session, brokkr_hands::hands::SessionError>
 pub fn brokkr_hands::hands::Session::placed_for(&self, &std::path::Path) -> core::result::Result<(), brokkr_hands::hands::Misplaced>
-pub fn brokkr_hands::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_hands::hands::SessionError>
+pub fn brokkr_hands::hands::Session::remove_on_termination(&self, &brokkr_hands::hands::Termination) -> core::result::Result<(), brokkr_hands::hands::SessionError>
 impl core::ops::drop::Drop for brokkr_hands::hands::Session
 pub fn brokkr_hands::hands::Session::drop(&mut self)
 pub struct brokkr_hands::hands::SnapshotGitScope
@@ -917,6 +917,9 @@ impl brokkr_hands::hands::SnapshotGitScope
 pub fn brokkr_hands::hands::SnapshotGitScope::new(&std::path::Path) -> core::result::Result<Self, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::SnapshotGitScope::with_checkout(self, &std::path::Path, &std::path::Path, &std::path::Path) -> core::result::Result<Self, brokkr_hands::hands::SnapshotError>
 pub fn brokkr_hands::hands::SnapshotGitScope::workdir(&self) -> &std::path::Path
+pub struct brokkr_hands::hands::Termination(_)
+impl brokkr_hands::hands::Termination
+pub fn brokkr_hands::hands::Termination::observed(fn(i32) -> i32) -> core::result::Result<Self, brokkr_hands::hands::SessionError>
 pub struct brokkr_hands::hands::TreeMutation
 pub brokkr_hands::hands::TreeMutation::added: alloc::vec::Vec<std::path::PathBuf>
 pub brokkr_hands::hands::TreeMutation::after_sha256: alloc::string::String

@@ -109,7 +109,7 @@ pub use private_common::{
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, reap_dead_sessions_under, Legacy};
 #[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Listing, Misplaced, Narrowed, Placement, ReapCause, Reaped};
-#[rustfmt::skip] pub use session::{Session, SessionError, SEAT_SCRATCH};
+#[rustfmt::skip] pub use session::{Session, SessionError, Termination, SEAT_SCRATCH};
 
 /// The workdir is bound at its own path, so the paths a prompt names are
 /// the paths the command sees.

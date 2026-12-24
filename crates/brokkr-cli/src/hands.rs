@@ -10,8 +10,8 @@ use std::process::ExitCode;
 use brokkr_hands::broker::Refusal;
 use brokkr_hands::hands::{
     self, Base64UrlError, BindRefusal, HandsBoundary, HandsSpec, Keyed, Placement, Sealed, Session,
-    SessionError, SpecRefusal, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION,
-    SPEC_OPTION,
+    SessionError, SpecRefusal, Termination, REACH_BASE64URL_OPTION, REACH_OPTION,
+    SPEC_BASE64URL_OPTION, SPEC_OPTION,
 };
 use brokkr_runtime::places::SkipError;
 use clap::builder::ArgPredicate;
@@ -755,8 +755,9 @@ fn run_serve(
     // here until the harness closes the server's stdin, or a
     // termination signal ends the server (#415). Its place is
     // proved first, so a refused one leaves nothing (#1091 ar3).
+    let termination = Termination::observed(Exit::of_signal)?;
     let session = session("serve", &anchored(&workdir, &sealed)?)?;
-    session.remove_on_termination(Exit::of_signal)?;
+    session.remove_on_termination(&termination)?;
     let stdin = std::io::stdin();
     let (input, output) = (stdin.lock(), std::io::stdout());
     let path = session.path().to_path_buf();

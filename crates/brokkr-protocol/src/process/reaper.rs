@@ -130,8 +130,13 @@ impl Drop for Release {
     }
 }
 
-/// Spawn `builder` as a held child, under the registry's lock.
+/// Spawn `builder` as a held child, under the registry's lock. A process
+/// that serves no driver holds none and runs no sweep, so there one spawn
+/// does not wait for another's fork and exec.
 pub(super) fn spawn(builder: &mut Command) -> Result<(Child, Release)> {
+    if !handled().serving {
+        return Ok((builder.spawn()?, Release(None)));
+    }
     let (child, token) = handled().spawn(builder, pidfd, table::stat_of)?;
     let pid = Pid::from_child(&child).as_raw_pid();
     Ok((child, Release(token.map(|token| (pid, token)))))

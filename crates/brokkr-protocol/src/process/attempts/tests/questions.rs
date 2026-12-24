@@ -171,12 +171,20 @@ fn a_question_outlives_a_doubt_it_proved_gone_and_a_driver_does_not() {
 /// refused the engine a means. Its leader's birth is its own row's.
 #[test]
 fn a_question_is_admitted_on_the_engines_children_or_the_full_table() {
+    if !in_its_own_engine(
+        "process::attempts::tests::questions::a_question_is_admitted_on_the_engines_children_or_the_full_table",
+    ) {
+        return;
+    }
+    // The first attempt's host is the tracker's: never the planted one.
+    let mut first = Launched::question(&mut Command::new("true")).unwrap();
+    first.child.wait().unwrap();
+    drop(first);
     let admitted = |host: Host| {
-        let mut registry = registry([]);
-        let (mut child, key) = registry.ask(host, &mut Command::new("true")).unwrap();
+        let (mut child, question) = Attempt::ask(&mut Command::new("true"), host).unwrap();
         let born = table::birth(Pid::from_child(&child));
+        let live = live().attempts.remove(&question.key()).unwrap();
         child.wait().unwrap();
-        let live = registry.attempts.remove(&key).unwrap();
         assert!(born.is_some());
         let known = match live.before {
             Before::Children { ids, born: read } => {
@@ -356,4 +364,69 @@ fn a_descendant_a_question_leaves_is_ended_with_it() {
         assert!(row.is_none_or(|row| row.zombie), "{leave}: {left} runs on");
         std::fs::remove_file(&file).unwrap();
     }
+}
+
+type Start = fn(&mut Command, Host) -> Result<(Spawned, Attempt), Unspawned>;
+
+/// How many of a question and then `second` are between fork and exec at
+/// once, each held there until both are or 200 ms passed.
+fn forking(second: Start) -> usize {
+    use std::io::{pipe, Read};
+    use std::os::fd::AsRawFd;
+    let ((mut arrived, arrive), (go, release)) = (pipe().unwrap(), pipe().unwrap());
+    rustix::io::ioctl_fionbio(&arrived, true).unwrap();
+    let (here, held) = (arrive.as_raw_fd(), go.as_raw_fd());
+    let start = |spawn: Start| {
+        let mut command = Command::new("true");
+        // SAFETY: two system calls, on descriptors open in this process.
+        let wait = move || unsafe {
+            let mut byte = 0_u8;
+            libc::write(here, (&raw const byte).cast(), 1);
+            let mut end = libc::pollfd {
+                fd: held,
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            libc::poll(&raw mut end, 1, 10_000);
+            libc::read(held, (&raw mut byte).cast(), 1);
+            Ok(())
+        };
+        // SAFETY: `wait` makes system calls and allocates nothing.
+        unsafe { std::os::unix::process::CommandExt::pre_exec(&mut command, wait) };
+        let (mut child, _attempt) = spawn(&mut command, Host::REAL).unwrap();
+        child.wait().unwrap();
+    };
+    let mut reached = 0;
+    let mut count = |least: usize| {
+        let until = Instant::now() + Duration::from_millis(200);
+        while reached < least && Instant::now() < until {
+            reached += arrived.read(&mut [0; 2]).unwrap_or(0);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        reached
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| start(Attempt::ask));
+        assert_eq!(count(1), 1);
+        scope.spawn(|| start(second));
+        let both = count(2);
+        std::io::Write::write_all(&mut &release, &[0; 2]).unwrap();
+        both
+    })
+}
+
+/// Questions fork beside each other, so many threads' questions do not wait
+/// for one another's exec. A driver's admission waits for the question to be
+/// registered: its read of the table would find an unknown leader. Mutation:
+/// a question holding the gate alone, or a driver not taking it. A tick that
+/// comes between two questions parts them, so they get more than one try.
+#[test]
+fn questions_fork_beside_each_other_and_a_driver_beside_none() {
+    if !in_its_own_engine(
+        "process::attempts::tests::questions::questions_fork_beside_each_other_and_a_driver_beside_none",
+    ) {
+        return;
+    }
+    assert!((0..20).any(|_| forking(Attempt::ask) == 2));
+    assert_eq!(forking(Attempt::spawn), 1);
 }
