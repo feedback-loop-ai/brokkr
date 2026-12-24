@@ -756,8 +756,8 @@ fn run_serve(
     // termination signal ends the server (#415). Its place is
     // proved first, so a refused one leaves nothing (#1091 ar3).
     let termination = Termination::observed(Exit::of_signal)?;
-    let session = session("serve", &anchored(&workdir, &sealed)?)?;
-    session.remove_on_termination(&termination)?;
+    let placement = anchored(&workdir, &sealed)?;
+    let session = termination.session(|| session("serve", &placement))?;
     let stdin = std::io::stdin();
     let (input, output) = (stdin.lock(), std::io::stdout());
     let path = session.path().to_path_buf();

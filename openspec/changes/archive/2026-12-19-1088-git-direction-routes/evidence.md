@@ -3694,6 +3694,78 @@ below.
   drivers, runtime and CLI crates finished, with a stub in place of the C
   compiler. Nothing was linked or run for macOS.
 
+### After the first verify
+
+Verify ran at `da9ff47d4e` and its suite was red. Two more implement visits and
+the operator's assistant changed the product and the tests for it (`e22de7d77b`,
+`015125a1c0`, `4a4b4ddde2`), and a last visit reviewed that work, closed one gap
+and wrote this section. The sections above describe `da9ff47d4e`. Where they say
+that a bundle of this checkout cannot be compiled in the box, that has changed.
+
+**The cause.** The box gives a linked worktree a private common directory, so
+its `commondir` names the store. The pins read that as a primary repository with
+a `commondir` file and refused it, and with it every bundle compiled from the
+checkout. The engine at `ccea953aef` did the same, so this is a fault of the
+landed work and not of the deadline. Those visits also found that a question
+could end or reap its asker's own children and take its stop signals. The design's
+round 12 list describes all of this.
+
+**A gap closed by the last visit.** A signal between the making of the session's
+tree and its registration left the tree to the next start's reaper. So could one
+just before the making, because its end let go before the exit.
+`Termination::session` replaces `Session::remove_on_termination` and closes both.
+
+Mutations, each compiled, applied alone and restored. All were run in the last
+visit:
+
+| Mutation | Caught by |
+|---|---|
+| a question takes every stop signal not ignored; a driver takes only the unanswered ones | `a_question_leaves_a_stop_signal_to_the_process_that_answers_it`, for each |
+| a zombie is reaped whatever its mark | `a_question_leaves_the_status_of_a_driver_that_ran_before_it`, `a_question_leaves_a_driver_that_started_beside_it` |
+| an orphan is attributed whatever its mark | the second of those |
+| the leader lowers no limit | `a_descendant_a_question_leaves_is_ended_with_it` |
+| a child's session is not read | `an_attempt_leaves_a_child_in_the_asking_processs_own_session` |
+| a question holds `FORKING` alone; a driver does not take it | `questions_fork_beside_each_other_and_a_driver_beside_none`, for each |
+| the two directories' identities are not compared; a mount is never recognized | `an_admin_directory_a_mount_shows_in_the_named_store_is_a_linked_worktrees`, for each |
+| the canonical path is not compared | `a_symlink_to_the_admin_directory_does_not_make_the_named_store_common` |
+| a session is made without holding the end off; the end lets go before the exit | `a_signal_as_a_session_is_made_leaves_no_tree`, for each |
+| the server exits without the question's end | `a_server_whose_placement_git_stalls_ends_at_the_signal` ("Git still reads it") |
+| the server observes its signals only after its placement's questions | `a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept` |
+
+Observed in the last visit, in the seat box, whose `commondir` names a private
+store as verify's does:
+
+- `brokkr-runtime`, the modules verify named (`engine::verdict` word and stop
+  tests, `bundle` tier, model policy, entry and confine tests, the resume test
+  and `launch`'s): 202 passed, none failed.
+- `brokkr-protocol` `process::tests::asking` and `attempts::tests::questions`:
+  15 passed. `brokkr-hands` `mounted_admin` and the session signal test: 3
+  passed. `brokkr-cli` `it`: the two server tests above, the three `a_run_state`
+  tests and the run state opener's table passed.
+- `brokkr-hands` `git::tests::stalled`: 6 passed, and
+  `an_arm_and_its_close_read_the_process_table_no_more_for_more_questions`
+  passed. `brokkr-runtime` `direction_tests::stalled`: 5 passed.
+- `brokkr-cli` `it`, `decisions_index`, `doc_truth` and `doc_samples`: 91
+  passed, in the checkout itself.
+- `library compile` of `recipes/self` and `recipes/verify`: exit 0, in the
+  checkout itself.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings` and `bash quality/ratchet.sh
+  files`: clean. `cargo check --tests` for `aarch64-apple-darwin` of the
+  protocol, hands, drivers, runtime and CLI crates finished, with a stub for the
+  C compiler. Nothing was linked or run for macOS.
+
+Observed by the operator's assistant on the host, as the three commits record,
+and not repeated: the 172 tests verify saw failing passed inside a real hands
+box; the parallel mix around `store_ports_cli` passed 3 of 3; the
+`brokkr-protocol` and `brokkr-drivers` library suites passed; `brokkr-hands` had
+1063 passed and 4 failed, three of which need `git-lfs` and one of which meets a
+snapd mount.
+
+Not observed: a box's mount itself in a unit test, which plants the identities
+instead; the mark for an engine that holds `CAP_SYS_RESOURCE`; how much time the
+parallel fork saves, which only its own test shows to happen.
+
 ### Pending
 
 - The full workspace suite, which the verify seat runs next, exact coverage,
