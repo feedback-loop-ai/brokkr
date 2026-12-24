@@ -18,7 +18,7 @@ const WRITE_TASK: &str = "01a26cb1-90ed-7403-92bc-682e35be4619";
 /// The end of the recorded `write_file` hook's run ID.
 const WRITE_HOOK: &str = ":def-2cc0ef7bfce5d019:6";
 
-struct LiveCall {
+pub(super) struct LiveCall {
     id: &'static str,
     task: &'static str,
     tool: &'static str,
@@ -39,7 +39,7 @@ fn read_call(id: &'static str, task: &'static str, path: &str, line: &str) -> Li
     }
 }
 
-fn two_reads() -> [LiveCall; 2] {
+pub(super) fn two_reads() -> [LiveCall; 2] {
     [
         read_call("call_read_a", "task-read-a", "a.rs", "first"),
         read_call("call_read_b", "task-read-b", "b.rs", "second"),
@@ -146,7 +146,7 @@ fn replace_write(rows: Vec<Value>, calls: &[LiveCall]) -> Vec<Value> {
     before
 }
 
-fn live_turn(calls: &[LiveCall]) -> RecordedTurn {
+pub(super) fn live_turn(calls: &[LiveCall]) -> RecordedTurn {
     let mut turn = RecordedTurn::read();
     for raw in [&mut turn.stdout, &mut turn.session] {
         *raw = lines(&replace_write(raw.lines().map(parsed).collect(), calls));
@@ -328,7 +328,10 @@ fn a_todo_receipt_must_be_the_answer_to_its_own_call() {
         r#"{"items":2,"ok":true,"revision":1,"dropped":1}"#,
         r#"[2,true,1]"#,
     ] {
-        assert!(matches!(answering(text).audit(), Err(Error::Row)), "{text}");
+        assert!(
+            matches!(answering(text).audit(), Err(Error::Row(_))),
+            "{text}"
+        );
     }
 
     let mut revised = todo_turn(todo_call());
@@ -419,7 +422,7 @@ fn a_todo_snapshot_is_read_only_in_its_reported_shape() {
         }),
     ];
     for error in refused {
-        assert!(matches!(error, Error::Row), "{error:?}");
+        assert!(matches!(error, Error::Row(_)), "{error:?}");
     }
     let unknown_member = |error, member: &str| {
         matches!(error, Error::CallEvidence { source_name: "stdout", subject, problem: Problem::UnknownMember }

@@ -127,3 +127,28 @@ reported](../evidence/adapters/muse-code-1-4.md#todo-calls-and-interleaved-tasks
     result that differs, or whose task or output is missing from that source,
     refuses the turn. The order in which tasks end and results arrive decides
     nothing. In every recording that has both texts they are equal.
+
+## Addendum — 2026-12-24, proposed: stored outputs without a patch, and refusals that name their place
+
+Live 1.4.28 reviews were reported to store a large `bash` output as a file, in
+a `task.lifecycle.tool_output_ref` row whose `output_ref` has no
+`patch_summary`. The driver refused every such turn, and its error did not say
+which row it met. The rulings continue the main list ([what was
+reported](../evidence/adapters/muse-code-1-4.md#stored-outputs)).
+
+14. `patch_summary` is required of a `tool_patch` artifact, as every recording
+    has it, and optional for any other kind. Where it is present its shape is
+    held. An artifact's ID is read as `<kind>-<task>-<call>` for any kind, and
+    must open with the artifact's own `kind`. The rest stands: the ID, the URI
+    and the row's task must name one call, the path must end in the file the
+    URI names, and an unknown member or a wrong type refuses the turn. The
+    session log and the export are taken to carry the same `output_ref`, as
+    they do for a recorded patch, and a `read_file` artifact to be named as a
+    `bash` one is. The first capture must replace both.
+15. The refusal of an unreadable stdout row names the row's type, the path of
+    the member at fault and the check it failed, as in
+    `task.lifecycle.tool_output_ref: payload.event.output_ref.byte_len: wrong
+    JSON type`. Row types and members are printed from the driver's own schema
+    and never from the row, so no value can reach the error. A row type the
+    schema does not list is called `unlisted payload_type`. The refusals of
+    the session log, the export and the decision log are unchanged.

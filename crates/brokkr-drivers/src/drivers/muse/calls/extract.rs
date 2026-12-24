@@ -5,6 +5,7 @@ use std::path::Path;
 
 use serde_json::{Map, Value};
 
+use super::super::fault::Check;
 use super::super::gate;
 use super::super::wire::JsonSource;
 use super::super::Error;
@@ -97,21 +98,30 @@ fn line_number(line: &str) -> Option<i64> {
         .filter(|&n| n > 0 && n.to_string() == num)
 }
 
-pub(super) fn check_artifact_path(
-    output: &Map<String, Value>,
-    source: JsonSource,
-) -> Result<(), Error> {
-    let relative = output
-        .get("uri")
-        .and_then(Value::as_str)
-        .and_then(artifact_relative)
-        .ok_or(source.error())?;
-    let path = output
-        .get("path")
-        .and_then(Value::as_str)
-        .ok_or(source.error())?;
+/// The one artifact kind recorded with a `patch_summary`, in every recording.
+const PATCH_KIND: &str = "tool_patch";
+
+/// Hold a stored output to itself: `path` ends in the file `uri` names, `id`
+/// opens with `kind`, and a patch counts its lines.
+pub(super) fn check_artifact(output: &Map<String, Value>, source: JsonSource) -> Result<(), Error> {
+    let text = |key: &'static str| {
+        output
+            .get(key)
+            .and_then(Value::as_str)
+            .ok_or_else(|| source.fault(Check::Type).within(key))
+    };
+    let relative = artifact_relative(text("uri")?).ok_or(source.error())?;
+    let path = text("path")?;
     if !Path::new(path).ends_with(Path::new("tool-outputs").join(relative)) {
         return Err(source.call_error(path, Problem::ArtifactPath));
+    }
+    let kind = text("kind")?;
+    let named = text("id")?.strip_prefix(kind);
+    if !named.is_some_and(|rest| rest.starts_with('-')) {
+        return Err(source.error().within("id"));
+    }
+    if kind == PATCH_KIND && !output.contains_key("patch_summary") {
+        return Err(source.fault(Check::Missing).within("patch_summary"));
     }
     Ok(())
 }
@@ -207,6 +217,15 @@ pub(super) fn event_body<'a>(tag: &str, payload: &'a Value) -> &'a Value {
     }
 }
 
+/// Place a fault found in a row's event body on the path from its envelope.
+pub(super) fn in_body(error: Error, tag: &str, payload: &Value) -> Error {
+    let error = match wrapper(tag, payload) {
+        Some((_, key)) => error.within(key),
+        None => error,
+    };
+    error.within("payload")
+}
+
 pub(super) fn row_keys<'a>(tag: &str, payload: &'a Value, event: &'a Value) -> (&'a str, &'a str) {
     let payload_kind = payload.get("kind").and_then(Value::as_str).unwrap_or("");
     let event_kind = if wrapper(tag, payload).is_some() {
@@ -239,7 +258,7 @@ pub(super) fn check_required(
 ) -> Result<(), Error> {
     for member in shape.members {
         if member.required && !object.contains_key(member.key) {
-            return Err(source.error());
+            return Err(source.fault(Check::Missing).within(member.key));
         }
     }
     Ok(())
@@ -260,7 +279,7 @@ pub(super) fn check_wrapper<'a>(
             // round9_c1_wrapper_body_and_call_id_invariants_hold).
             let spec = shape.member(member).ok_or(source.error())?;
             if !spec.types.matches(val) {
-                return Err(source.error());
+                return Err(source.fault(Check::Type).within(spec.key));
             }
             continue;
         }
@@ -283,7 +302,7 @@ pub(super) fn check_member(
         check_ignored(member, val, source)?;
     }
     if !spec.types.matches(val) {
-        return Err(source.error());
+        return Err(source.fault(Check::Type).within(spec.key));
     }
     Ok(spec)
 }
@@ -296,25 +315,27 @@ fn check_wrapper_member<'a>(
     source: JsonSource,
 ) -> Result<(), Error> {
     let spec = check_member(shape, member, val, source)?;
-    let seen = match spec.role {
-        Field::TaskId => Some(nonempty_str(val, source)?),
-        Field::Object(child) => check_wrapper(val, child, "", source)?,
-        Field::List(child) => {
-            for item in val.as_array().ok_or(source.error())? {
-                check_wrapper(item, child, "", source)?;
-            }
-            None
-        }
-        Field::EmptyList => {
-            check_empty_list(val, source)?;
-            None
-        }
-        _ => None,
-    };
+    let seen = wrapped_task(val, spec.role, source).map_err(|error| error.within(spec.key))?;
     if let Some(seen) = seen {
         agree_id(task_id, seen, source)?;
     }
     Ok(())
+}
+
+/// The task a wrapper member names, once its own members are checked.
+fn wrapped_task(val: &Value, role: Field, source: JsonSource) -> Result<Option<&str>, Error> {
+    match role {
+        Field::TaskId => nonempty_str(val, source).map(Some),
+        Field::Object(child) => check_wrapper(val, child, "", source),
+        Field::List(child) => {
+            for item in val.as_array().ok_or(source.error())? {
+                check_wrapper(item, child, "", source)?;
+            }
+            Ok(None)
+        }
+        Field::EmptyList => check_empty_list(val, source).map(|()| None),
+        _ => Ok(None),
+    }
 }
 
 fn agree_id<'a>(
@@ -336,7 +357,8 @@ pub(super) fn check_envelopes<'a>(
 ) -> Result<Option<&'a str>, Error> {
     check_wrapper(row, &schema::ENVELOPE, "payload", source)?;
     if let Some((wrapper_shape, body)) = wrapper(tag, payload) {
-        return check_wrapper(payload, wrapper_shape, body, source);
+        return check_wrapper(payload, wrapper_shape, body, source)
+            .map_err(|error| error.within("payload"));
     }
     Ok(None)
 }
@@ -353,7 +375,8 @@ pub(super) fn collect_scope<'a>(
         let Some(value) = object.get(member.key) else {
             continue;
         };
-        collect_scope_member(value, member.role, call_id, task_id, idempotency, source)?;
+        collect_scope_member(value, member.role, call_id, task_id, idempotency, source)
+            .map_err(|error| error.within(member.key))?;
     }
     Ok(())
 }
@@ -450,9 +473,11 @@ pub(super) fn mentions_call(key: &str, value: &Value) -> bool {
     }
 }
 
+/// The call an artifact ID names: `<kind>-<task>-<call>`, whatever its kind.
 fn artifact_id(id: &str) -> Option<&str> {
-    let (_, call) = id.strip_prefix("tool_patch-")?.rsplit_once('-')?;
-    call.starts_with("call_").then_some(call)
+    let (owner, call) = id.rsplit_once('-')?;
+    let (kind, _) = owner.split_once('-')?;
+    (!kind.is_empty() && call.starts_with("call_")).then_some(call)
 }
 
 fn artifact_call(uri: &str) -> Option<&str> {

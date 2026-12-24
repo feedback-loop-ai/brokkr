@@ -9,6 +9,7 @@ mod corpus;
 mod host_temp;
 mod live_tools;
 mod live_wire;
+mod output_refs;
 mod round10;
 mod round11;
 mod round12;
@@ -1093,7 +1094,7 @@ fn fold_refuses_bad_sessions_environment_denials_step_mismatches_and_missing_ini
     // non-headless branch of the denial check without setting ToolDenied).
     assert!(matches!(
         non_headless.read(denied_other.as_bytes(), PIN),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
     let done = envelope(
         id,
@@ -1192,7 +1193,7 @@ fn turn_and_driver_refuse_launch_version_spawn_stream_conclude_and_late_400() {
         unread: true,
         captured: capture_reader(empty()).take(false),
     };
-    assert!(matches!(complete_stream(&turn), Err(Error::Row)));
+    assert!(matches!(complete_stream(&turn), Err(Error::Row(_))));
     turn.unread = false;
     turn.captured = capture_reader_ready(empty(), || {
         WaitReady::Error(std::io::Error::other("stderr failed"))
@@ -1294,7 +1295,7 @@ fn turn_refuses_missing_binary_bad_row_late_400_conclude_and_export_spawn() {
         let bad_row_plan = make_plan(&bad_row_bin);
         assert!(matches!(
             super::turn(&bad_row_plan, run, &[], login.as_fd()),
-            Err(Error::Row)
+            Err(Error::Row(_))
         ));
 
         // HTTP 400 after stream_succeeded (worked == true) returns Err(Error::Provider), not Ok(refusal).

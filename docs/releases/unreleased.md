@@ -155,6 +155,14 @@ Changes merged since v0.20.0 that the next release's notes carry.
   ([provider
   adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness);
   decision 0173's addendum, proposed).
+- **A large tool output no longer ends a Muse Code turn.** Muse stores a large
+  `bash` or `read_file` output, such as a long `git diff`, as a file and
+  reports it in a row the driver refused, because the row has no
+  `patch_summary`. Only a stored patch must have one now. A stdout row the
+  driver still cannot read is named in the error by its type, the member at
+  fault and the failed check, and never by a value it held ([what was
+  reported](../evidence/adapters/muse-code-1-4.md#stored-outputs); decision
+  0173's addendum, proposed).
 - **Muse Code seats launch under `boundary: namespace`.** The driver refused
   every start without a `scratch_dir`, which the runtime supplies only under
   `boundary: container` with `workspace_scratch` enabled. With none supplied,

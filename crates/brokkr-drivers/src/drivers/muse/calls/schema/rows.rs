@@ -84,9 +84,14 @@ static OUTPUT_REF: Shape = Shape {
         ign_req!("byte_len", Types::INT, "stored artifact byte size"),
         ign_req!("digest", Types::NULL, "optional artifact digest slot"),
         req!("id", ArtifactId, Types::STR),
-        ign_req!("kind", Types::STR, "artifact payload category"),
+        ign_req!(
+            "kind",
+            Types::STR,
+            "artifact category checked by extract::check_artifact"
+        ),
         ign_req!("media_type", Types::STR, "artifact MIME type"),
-        req!("patch_summary", Object(&PATCH), Types::OBJECT),
+        // Required of a patch by extract::check_artifact.
+        opt!("patch_summary", Object(&PATCH), Types::OBJECT),
         req!("path", Artifact, Types::STR),
         req!("uri", ArtifactUri, Types::STR),
     ],

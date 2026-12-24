@@ -10,15 +10,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use super::fault::Check;
 use super::gate;
 use super::wire::{self, JsonSource, TodoReceipt, ToolFailure};
 use super::Error;
 use extract::{
-    check_artifact_path, check_empty_list, check_envelopes, check_member, check_required,
+    check_artifact, check_empty_list, check_envelopes, check_member, check_required,
     check_string_list, check_todos, check_word, check_wrapper, collect_scope, event_body, field,
-    has_call, has_task, is_non_tool_idempotency, is_non_tool_operation, is_non_tool_task_kind,
-    mentions_call, nonempty_str, parse_fact, reject_wrapped_calls, reported_file, requires_call,
-    row_keys,
+    has_call, has_task, in_body, is_non_tool_idempotency, is_non_tool_operation,
+    is_non_tool_task_kind, mentions_call, nonempty_str, parse_fact, reject_wrapped_calls,
+    reported_file, requires_call, row_keys,
 };
 use schema::{Field, OutcomeSite, Shape};
 pub(super) use story::Story;
@@ -117,7 +118,9 @@ impl Evidence {
             return check_non_envelope(row, source);
         }
         self.observe_workspace(row);
-        let tag = row["payload_type"].as_str().ok_or(source.error())?;
+        let tag = row["payload_type"]
+            .as_str()
+            .ok_or_else(|| source.fault(Check::Type).within("payload_type"))?;
         let payload = &row["payload"];
         let event = event_body(tag, payload);
         let (payload_kind, event_kind) = row_keys(tag, payload, event);
@@ -125,10 +128,12 @@ impl Evidence {
             return check_unknown_row(row, tag, source);
         };
         let wrapper_task = check_envelopes(row, tag, payload, source)?;
-        if spec.ignored_reason.is_some() {
-            return self.record_ignored(row, tag, event, spec.shape, source);
-        }
-        self.record_audited(tag, event_kind, event, spec.shape, wrapper_task, source)
+        let read = if spec.ignored_reason.is_some() {
+            self.record_ignored(row, tag, event, spec.shape, source)
+        } else {
+            self.record_audited(tag, event_kind, event, spec.shape, wrapper_task, source)
+        };
+        read.map_err(|error| in_body(error, tag, payload))
     }
 
     fn record_ignored(
@@ -270,7 +275,7 @@ impl Evidence {
             None => (None, None),
         };
         if matches!(field(shape, "id"), Some(Field::ArtifactId)) {
-            check_artifact_path(object, source)?;
+            check_artifact(object, source)?;
         }
         if matches!(
             field(shape, "kind"),
@@ -278,7 +283,7 @@ impl Evidence {
         ) && object.get("kind").and_then(Value::as_str) == Some("terminal")
             && !object.get("terminal").is_some_and(Value::is_object)
         {
-            return Err(source.error());
+            return Err(source.fault(Check::Missing).within("terminal"));
         }
         let scope = Scope {
             target: scoped,
@@ -288,7 +293,8 @@ impl Evidence {
         };
         for (member, val) in object {
             let spec = check_member(shape, member, val, source)?;
-            self.member(val, spec.role, scope, source)?;
+            self.member(val, spec.role, scope, source)
+                .map_err(|error| error.within(spec.key))?;
         }
         Ok(scoped)
     }
@@ -478,7 +484,7 @@ impl Evidence {
         // round9_c1_wrapper_body_and_call_id_invariants_hold).
         let id = call_id.ok_or(source.error())?;
         if self.results.contains_key(id) {
-            return Err(source.error());
+            return Err(source.fault(Check::Repeated));
         }
         let text = decoded_text(value, source)?;
         self.results.insert(id.into(), None);
@@ -514,7 +520,7 @@ impl Evidence {
         let text = decoded_text(value, source)?;
         self.parse_tool_output(&text, Target::Task(tid), source)?;
         if self.outputs.insert(tid.into(), text).is_some() {
-            return Err(source.error());
+            return Err(source.fault(Check::Repeated));
         }
         Ok(())
     }
@@ -763,7 +769,7 @@ fn check_non_envelope(row: &Value, source: JsonSource) -> Result<(), Error> {
     } else if row.get("retained_marker").is_some() {
         check_wrapper(row, &schema::SESSION_GAP, "", source)?;
     } else {
-        return Err(source.error());
+        return Err(source.fault(Check::Missing).within("payload_type"));
     }
     Ok(())
 }
