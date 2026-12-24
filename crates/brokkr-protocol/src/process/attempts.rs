@@ -193,9 +193,7 @@ impl Attempt {
     /// owns that still runs is signalled again.
     pub(super) fn survivors(&self, host: Host) -> Result<(), Unsettled> {
         let since = Instant::now();
-        let mut live = live();
-        let entries = live.read_since(host.table, since)?;
-        live.attempts[&self.key].running(&entries, host.kill)
+        live().survivors(self.key, since, host)
     }
 
     /// Once nothing of the attempt runs: what still casts doubt on it.
@@ -361,6 +359,21 @@ impl Registry {
             Some(latest) => Ok(latest.entries.clone()),
             None => self.read(table),
         }
+    }
+
+    /// [`Attempt::survivors`]. Two questions ending together each doubt an
+    /// orphan born since, whoever left it, and neither may refuse a healthy
+    /// answer for it. So a question's doubts end with the read that proves
+    /// all of them gone: nothing it could have left runs. One that comes
+    /// after that read still stands, and so does every doubt of a driver.
+    fn survivors(&mut self, key: u64, since: Instant, host: Host) -> Result<(), Unsettled> {
+        let entries = self.read_since(host.table, since)?;
+        let this = self.attempts.get_mut(&key).expect("a registered attempt");
+        this.running(&entries, host.kill)?;
+        if this.asks() {
+            this.doubted.clear();
+        }
+        Ok(())
     }
 
     /// One tick. On Linux the engine's own tree is walked only to ask

@@ -1034,6 +1034,7 @@ fn assert_source(facts: &CarryFacts, source: &str) {
 /// for. Mutation: `read_end` reading the head of a tree that did not run.
 #[test]
 fn a_stalled_repository_is_read_once_for_a_carry() {
+    crate::engine::tests::own_engine!();
     use crate::engine::worktree::TreeReading;
     use brokkr_hands::hands::corpus::{stall_included_config, stalled};
     use brokkr_hands::hands::HandsBoundary;

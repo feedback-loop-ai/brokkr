@@ -133,6 +133,39 @@ fn a_question_that_may_have_left_something_is_not_over() {
     assert!(!unread.over(0, HOST), "children that were not read");
 }
 
+/// An orphan two questions and a driver could each have left holds all of
+/// them while it runs. The read that proves it gone ends a question's doubt
+/// and no driver's, and a doubt that comes after that read stands.
+#[test]
+fn a_question_outlives_a_doubt_it_proved_gone_and_a_driver_does_not() {
+    let orphan = row(STRANGER, me(), STRANGER);
+    let strays = || {
+        Err(Unsettled::Strays {
+            pids: vec![STRANGER],
+        })
+    };
+    let ending = |group: i32| Live {
+        group: Pid::from_raw(group).unwrap(),
+        open: false,
+        ..question(&[])
+    };
+    let driver = closed(GROUP + 100, &[], &[]);
+    let mut registry = registry([ending(GROUP), ending(GROUP + 1), driver]);
+    plant([orphan.clone()]);
+    for key in 0..3 {
+        assert_eq!(registry.survivors(key, Instant::now(), HOST), strays());
+    }
+    plant([zombie(orphan.clone())]);
+    for key in 0..3 {
+        assert_eq!(registry.survivors(key, Instant::now(), HOST), Ok(()));
+    }
+    let doubts = |key| registry.attempts[&key].doubts(None);
+    assert_eq!([0, 1, 2].map(doubts), [Ok(()), Ok(()), strays()]);
+    let late = registry.attempts.get_mut(&0).unwrap();
+    late.doubted.insert(orphan.id);
+    assert_eq!(late.doubts(None), strays());
+}
+
 /// A question is admitted on the engine's children, and as any other
 /// attempt, on the full table, where they were not read whole or the host
 /// refused the engine a means. Its leader's birth is its own row's.

@@ -631,6 +631,7 @@ fn unborn_orphan_branch_in_non_empty_repo_refuses_default_branch_missing() {
 /// `Ok(None)` for every error.
 #[test]
 fn a_stalled_repository_gives_no_base_commit_and_is_waited_on_once() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{stall_branch, stall_included_config, stalled};
     let stalls: [fn(&Path); 2] = [|repo| drop(stall_included_config(repo)), stall_branch];
     for stall in stalls {

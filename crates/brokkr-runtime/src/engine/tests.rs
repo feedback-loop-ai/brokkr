@@ -33,7 +33,7 @@ use panel::Stamped;
 pub(in crate::engine) use supersede::published_args;
 // A test whose sites get real hands plays in an engine of its own (#403),
 // so no other test's orphan reads as a stray of its attempt.
-pub(super) use brokkr_protocol::process::in_its_own_engine;
+pub(crate) use brokkr_protocol::process::in_its_own_engine;
 use brokkr_protocol::{Body, Message, ResultStatus};
 use brokkr_store::StoreError;
 use std::collections::BTreeMap;
@@ -57,7 +57,7 @@ macro_rules! own_engine {
     }};
 }
 
-pub(super) use own_engine;
+pub(crate) use own_engine;
 
 /// A Git question deadline for tests that must let the arm's questions
 /// finish but still reach a deadline against a FIFO: short beside

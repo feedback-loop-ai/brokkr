@@ -26,6 +26,7 @@ fn no_answer<T>(repo: &Path) -> Result<T, GitPinError> {
 /// Mutation: `resolve_pinned_checkout` calling an unanswered pin refused.
 #[test]
 fn an_included_fifo_leaves_every_unpinned_read_unanswered() {
+    crate::engine::tests::own_engine!();
     let (_dir, repo) = repository();
     stall_included_config(&repo);
     let trust = GitTrust::Ownership;
@@ -55,6 +56,7 @@ fn an_included_fifo_leaves_every_unpinned_read_unanswered() {
 /// Mutation: `refuse_irregular_alternates` answering `Ok(())`.
 #[test]
 fn a_fifo_for_alternates_refuses_every_unpinned_read_unasked() {
+    crate::engine::tests::own_engine!();
     let (_dir, repo) = repository();
     stall_alternates(&repo);
     let trust = GitTrust::Ownership;
@@ -76,6 +78,7 @@ fn a_fifo_for_alternates_refuses_every_unpinned_read_unasked() {
 /// missing candidate after an unanswered read, which waits again.
 #[test]
 fn a_stalled_branch_leaves_the_head_and_candidate_unread_after_one_wait() {
+    crate::engine::tests::own_engine!();
     let (_dir, repo) = repository();
     let trust = GitTrust::Ownership;
     let pinned = resolve_pinned_checkout(&repo, trust).unwrap();
@@ -107,6 +110,7 @@ fn a_stalled_branch_leaves_the_head_and_candidate_unread_after_one_wait() {
 /// `Refused`, which says Git ran.
 #[test]
 fn a_stall_past_the_pin_leaves_the_tree_unrun() {
+    crate::engine::tests::own_engine!();
     let (_dir, repo) = repository();
     let trust = GitTrust::Ownership;
     let pinned = resolve_pinned_checkout(&repo, trust).unwrap();

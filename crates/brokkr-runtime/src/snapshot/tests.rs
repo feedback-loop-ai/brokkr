@@ -2006,6 +2006,7 @@ fn preflight_refuses_sentinel_filter_driver_names_unset_and_unspecified() {
 /// Mutation: `head_in_snapshot` reading an unanswered question as unborn.
 #[test]
 fn a_stalled_repository_refuses_the_snapshot_at_the_step_that_waited() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{
         fifo, stall_alternate_chain, stall_alternates, stall_branch, stall_included_config, stalled,
     };

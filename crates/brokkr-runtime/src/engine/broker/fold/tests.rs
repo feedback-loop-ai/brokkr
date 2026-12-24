@@ -1171,6 +1171,7 @@ fn retaining_docs_site_facts(spec: &brokkr_hands::hands::HandsSpec) -> crate::bu
 /// entire worktree directory on disk.
 #[test]
 fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_removal() {
+    crate::engine::tests::own_engine!();
     use crate::engine::broker::admission::tests::{opened, unhurried, Host};
     use crate::engine::capability_tests::provision_tests::selected;
 

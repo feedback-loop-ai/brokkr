@@ -1244,6 +1244,7 @@ fn a_box_held_with_no_sealed_reach_is_redirected_by_its_worktree() {
 /// first box alone. Mutation: `redirected` skipping past an unanswered box.
 #[test]
 fn a_held_reach_git_gives_no_answer_of_refuses_the_door_after_one_wait() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{stall_included_config, stalled};
     let host = Host::new();
     let work = host.worktree("work").canonicalize().unwrap();
