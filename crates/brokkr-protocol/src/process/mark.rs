@@ -6,7 +6,9 @@
 //! raise a hard one without `CAP_SYS_RESOURCE`. So a child still above the
 //! mark was never in a question's tree, whatever its parent, group, session
 //! or environment say. The limit bounds real-time scheduling, which no Git
-//! asks for, and the mark is far above any time a process could run.
+//! asks for, and the mark is far above any time a process could run. It tells
+//! children apart, and contains nothing: a program with that privilege in a
+//! question's tree runs with the engine's own, outside every box.
 
 use rustix::process::Pid;
 

@@ -8,11 +8,13 @@
 //! SIGKILL cannot be caught or relayed.
 //!
 //! The registry lock serializes table reads, so "the read before" names one read.
+//! Git questions may fork beside each other, and beside nothing else (`FORKING`).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::{Deref, DerefMut};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError};
+use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -99,6 +101,12 @@ static LIVE: Mutex<Registry> = Mutex::new(Registry {
     #[cfg(target_os = "linux")]
     owed: false,
 });
+/// Shared by Git questions, each from the read before its fork to its
+/// registration, so none waits for another's fork and exec; held alone by
+/// whatever else takes the registry (`live`). Every read of the table,
+/// admission of a driver, end and stop so finds each leader that runs
+/// registered, as when one lock held them all.
+static FORKING: RwLock<()> = RwLock::new(());
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static START: Once = Once::new();
 /// The stop signals a question and a driver take (`stop_on_signals`).
@@ -106,7 +114,37 @@ static ASKING: Once = Once::new();
 static DRIVING: Once = Once::new();
 static MISSING: OnceLock<Option<Unsettled>> = OnceLock::new();
 
-fn live() -> MutexGuard<'static, Registry> {
+/// The registry, with no question between its fork and its registration.
+struct Alone {
+    registry: MutexGuard<'static, Registry>,
+    _forking: RwLockWriteGuard<'static, ()>,
+}
+
+impl Deref for Alone {
+    type Target = Registry;
+
+    fn deref(&self) -> &Registry {
+        &self.registry
+    }
+}
+
+impl DerefMut for Alone {
+    fn deref_mut(&mut self) -> &mut Registry {
+        &mut self.registry
+    }
+}
+
+fn live() -> Alone {
+    let _forking = FORKING.write().unwrap_or_else(PoisonError::into_inner);
+    Alone {
+        registry: registry(),
+        _forking,
+    }
+}
+
+/// The registry while questions may be forking: only to add or remove one
+/// attempt, which reads nothing of the others.
+fn registry() -> MutexGuard<'static, Registry> {
     LIVE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -161,9 +199,11 @@ impl Attempt {
 
     /// [`Attempt::spawn`] for one Git question, whose spawn and proven end
     /// read the engine's own children in place of the full table
-    /// (`Registry::ask`, [`Attempt::over`]). It takes only the stop signals
-    /// nothing answers yet: a dispatcher that finishes its pass on one, or a
-    /// server that closes what it holds, asks questions too, and still does.
+    /// (`question`, [`Attempt::over`]). On a host that refused the engine a
+    /// means, or where the children could not be read whole, it is admitted
+    /// as any other attempt. It takes only the stop signals nothing answers
+    /// yet: a dispatcher that finishes its pass on one, or a server that
+    /// closes what it holds, asks questions too, and still does.
     pub(super) fn ask(builder: &mut Command, host: Host) -> Result<(Spawned, Attempt), Unspawned> {
         ASKING.call_once(|| stop_on_signals(host, |held| held == libc::SIG_DFL));
         ready(builder, host);
@@ -173,7 +213,13 @@ impl Attempt {
         unsafe {
             std::os::unix::process::CommandExt::pre_exec(builder, super::mark::mark)
         };
-        let (child, key) = live().ask(host, builder)?;
+        let forking = FORKING.read().unwrap_or_else(PoisonError::into_inner);
+        if let Some((child, live)) = question(host, builder)? {
+            let key = registry().register(live);
+            return Ok((child, Attempt { key }));
+        }
+        drop(forking);
+        let (child, key) = live().admit(host, builder)?;
         Ok((child, Attempt { key }))
     }
 
@@ -226,7 +272,7 @@ impl Attempt {
 
 impl Drop for Attempt {
     fn drop(&mut self) {
-        live().attempts.remove(&self.key);
+        registry().attempts.remove(&self.key);
     }
 }
 
@@ -243,6 +289,45 @@ fn read_and_kill(key: u64, host: Host, then: fn(&mut Live)) -> Result<(), Unsett
     let killed = this.kill(host);
     then(this);
     killed.and(read.map(drop))
+}
+
+/// Spawn a Git question. Its `before` is the engine's own children, read
+/// afresh just before, and its leader's birth. `None`, and nothing spawned,
+/// on a host that refused the engine a means, or where the children could
+/// not be read whole.
+fn question(host: Host, builder: &mut Command) -> Result<Option<(Spawned, Live)>, Unspawned> {
+    let whole = (host.missing)().is_none();
+    whole
+        .then(host.children)
+        .flatten()
+        .map(|children| {
+            fork(builder, |leader| {
+                Before::children(&children, table::birth(leader))
+            })
+        })
+        .transpose()
+}
+
+/// Spawn `builder` through the one door (`spawned`), so a driver's reaper
+/// leaves its status here, with what ran `before` its leader. The caller
+/// registers it before anything reads the registry (`FORKING`).
+fn fork(
+    builder: &mut Command,
+    before: impl FnOnce(Pid) -> Before,
+) -> Result<(Spawned, Live), Unspawned> {
+    let child = spawned::spawn(builder).map_err(Unspawned::Spawn)?;
+    let group = Pid::from_child(&child);
+    let live = Live {
+        group,
+        open: true,
+        recorded: BTreeSet::new(),
+        before: before(group),
+        doubted: BTreeSet::new(),
+        ended: None,
+        meter: Meter::new(),
+        spawned: Instant::now(),
+    };
+    Ok((child, live))
 }
 
 impl Registry {
@@ -276,47 +361,14 @@ impl Registry {
         }
         let before = self.read(host.table).map_err(Unspawned::Table)?;
         let forked = at_fork()?;
-        let (child, key) = self.fork(builder, |_| Before::table(&before))?;
-        Ok((child, key, forked))
+        let (child, live) = fork(builder, |_| Before::table(&before))?;
+        Ok((child, self.register(live), forked))
     }
 
-    /// Admit a Git question. Its `before` is the engine's own children,
-    /// read afresh under the same lock, and its leader's birth. On a host
-    /// that refused the engine a means, or where the children could not be
-    /// read whole, it is admitted as any other attempt.
-    fn ask(&mut self, host: Host, builder: &mut Command) -> Result<(Spawned, u64), Unspawned> {
-        let whole = (host.missing)().is_none();
-        match whole.then(host.children).flatten() {
-            Some(children) => self.fork(builder, |leader| {
-                Before::children(&children, table::birth(leader))
-            }),
-            None => self.admit(host, builder),
-        }
-    }
-
-    /// Spawn `builder` through the one door (`spawned`), so a driver's reaper
-    /// leaves its status here, and register its group, with what ran `before` its
-    /// leader.
-    fn fork(
-        &mut self,
-        builder: &mut Command,
-        before: impl FnOnce(Pid) -> Before,
-    ) -> Result<(Spawned, u64), Unspawned> {
-        let child = spawned::spawn(builder).map_err(Unspawned::Spawn)?;
-        let group = Pid::from_child(&child);
+    fn register(&mut self, live: Live) -> u64 {
         let key = NEXT.fetch_add(1, Ordering::Relaxed);
-        let attempt = Live {
-            group,
-            open: true,
-            recorded: BTreeSet::new(),
-            before: before(group),
-            doubted: BTreeSet::new(),
-            ended: None,
-            meter: Meter::new(),
-            spawned: Instant::now(),
-        };
-        self.attempts.insert(key, attempt);
-        Ok((child, key))
+        self.attempts.insert(key, live);
+        key
     }
 
     /// Is nothing left of the Git question `key`, whose leader has exited?
