@@ -146,6 +146,14 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
    engine's own that is born in the question leader's clock tick, was still
    under its parent when the children were read, and is adopted before the
    question ends is ended with it. Drivers, probes and macOS are unchanged.
+10. **Every engine read is bounded.** A seat can leave a FIFO where Git opens
+    a file, so an engine Git read without a deadline can hang the engine for
+    good. Every Git read the engine, its box server and its drivers make of a
+    repository a seat may have written has the deadline, answer bound and
+    settlement of a direction question. A read that gets no answer refuses
+    with its cause. It is never read as "no repository", "no head" or "clean",
+    and the observation asks no further question. An `objects/info/alternates`
+    that is not a regular file refuses before Git is asked.
 
 ## Consequences
 
