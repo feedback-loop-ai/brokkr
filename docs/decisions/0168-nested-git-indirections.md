@@ -154,6 +154,14 @@ required `<box worktree>/.git`, and ordinary layouts — large LFS objects and
     with its cause. It is never read as "no repository", "no head" or "clean",
     and the observation asks no further question. An `objects/info/alternates`
     that is not a regular file refuses before Git is asked.
+11. **What a question leaves alone.** A process that asks Git questions may
+    have children and stop signals of its own. On Linux a question's leader
+    lowers a hard limit that nothing in its tree can raise without
+    `CAP_SYS_RESOURCE`. A child above it is not the question's, and is neither
+    ended nor reaped with it. This leaves ruling 9's one instant only to an
+    engine that already runs under that limit. A question takes only the stop
+    signals its process does not answer, and a box server answers its own: it
+    ends its running question, removes its session's tree and exits.
 
 ## Consequences
 

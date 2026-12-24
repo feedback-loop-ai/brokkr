@@ -610,6 +610,39 @@ through `git/bounded.rs`:
   table read that proves them all gone. A doubt that comes later stands, and a
   driver's doubts are kept.
 
+- **The mark.** More processes ask questions now, and some hold children of
+  their own: a dispatcher's drivers, a doctor's probes. On Linux the question's
+  leader lowers its hard `RLIMIT_RTTIME` between fork and exec (`mark.rs`).
+  Every descendant inherits it, and none can raise it without
+  `CAP_SYS_RESOURCE`. A child above the mark is therefore no question's, and a
+  question neither ends nor reaps it. A limit that does not read proves
+  nothing, so the child is judged as before. A child in the asking process's
+  own session is no attempt's either. The mark tells children apart and
+  contains nothing. It narrows round 11's last instant to an engine that
+  already runs under the limit.
+- **Questions fork beside each other.** One registry lock held each fork and
+  exec, so many threads' questions waited for one another. A question now
+  holds `FORKING` shared, from its read of the children to its registration.
+  Every table read, driver admission, end and stop holds it alone, and so still
+  finds every running leader registered. A process that serves no driver no
+  longer takes the reaper's lock to spawn.
+- **Stop signals.** A process's first question takes only the stop signals
+  nothing answers yet. Its first driver takes every one not ignored, as before.
+  `hands serve` observes its signals before its first question, and
+  `process::stop_and_exit` is the one end of both: live attempts are ended with
+  their trees and none other starts, the session's tree is removed, and the
+  process exits. `Termination::session` holds the end off while a session is
+  made, and the end is held to the exit, so no signal leaves a session tree to
+  the next start's reaper.
+- **A mounted administrative directory.** A box with a private common store
+  shows the store's own `worktrees/<name>` over the worktree's administrative
+  directory, whose `commondir` names the store. The pins refused that layout,
+  and so every bundle compiled in such a box. It is now a linked worktree's,
+  but only while the store's canonical `worktrees/<name>` and the
+  administrative directory are one directory, by device and inode. Only a mount
+  does that. A symlink, or a second directory of the same layout, is refused as
+  before.
+
 The operator's own foreground verbs in `brokkr-cli` (`ledger`, `backup`, the
 folder migration and `recipe add`) keep their plain reads. They hold no run.
 

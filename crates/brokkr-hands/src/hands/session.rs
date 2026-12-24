@@ -332,14 +332,6 @@ impl Session {
     fn removed(&self) -> Result<Option<u64>, tree::Unheld> {
         self.held.remove(&self.dir)
     }
-
-    /// Remove the tree when `termination` ends the process. For a server
-    /// blocked on its stdin: its `Drop` never runs then.
-    pub fn remove_on_termination(&self, termination: &Termination) -> Result<(), SessionError> {
-        let tree = (self.dir.clone(), self.held.removal()?);
-        *termination.tree() = Some(tree);
-        Ok(())
-    }
 }
 
 /// The end SIGTERM, SIGINT or SIGHUP gives a server from here on: a Git
@@ -360,14 +352,30 @@ impl Termination {
             // `forever` ends only when the handle is closed, and nothing
             // closes it: the first item is the first signal.
             let signal = signals.forever().next().unwrap_or(SIGTERM);
+            // Held to the exit: a session being made is waited for, and
+            // none is made after.
+            let mut tree = ending.tree();
             brokkr_protocol::process::stop_and_exit(|| {
-                if let Some((dir, removal)) = ending.tree().take() {
+                if let Some((dir, removal)) = tree.take() {
                     removal.remove(&dir);
                 }
                 code(signal)
             })
         });
         Ok(observed)
+    }
+
+    /// The session `make` makes, its tree removed when the signal ends the
+    /// process, even one that comes while it is made. For a server blocked
+    /// on its stdin: the session's `Drop` never runs then.
+    pub fn session(
+        &self,
+        make: impl FnOnce() -> Result<Session, SessionError>,
+    ) -> Result<Session, SessionError> {
+        let mut tree = self.tree();
+        let session = make()?;
+        *tree = Some((session.dir.clone(), session.held.removal()?));
+        Ok(session)
     }
 
     fn tree(&self) -> MutexGuard<'_, Option<(PathBuf, Removal)>> {
