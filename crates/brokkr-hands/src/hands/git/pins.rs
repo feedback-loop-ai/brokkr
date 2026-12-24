@@ -673,12 +673,36 @@ fn read_regular_single_line(path: &Path) -> Option<Vec<u8>> {
 /// The common directory of a directory laid out as Git's linked-worktree
 /// administrative git dir (`<common>/worktrees/<name>`), or `None`.
 fn linked_common_dir(git_dir: &Path) -> Option<PathBuf> {
+    linked_common_dir_with(git_dir, directory_identity)
+}
+
+/// [`linked_common_dir`] over how a directory's identity is read, so a test
+/// can stand for the mount that shows one directory at two paths.
+pub(super) fn linked_common_dir_with(
+    git_dir: &Path,
+    identity: impl Fn(&Path) -> Option<(u64, u64)>,
+) -> Option<PathBuf> {
     let path = git_dir.join("commondir");
     let commondir_bytes = read_regular_single_line(&path)?;
     let resolved = NextStepFile::Commondir.target(&path, &commondir_bytes);
     let common = std::fs::canonicalize(&resolved).ok()?;
     let name = git_dir.file_name()?;
-    (git_dir == common.join("worktrees").join(name)).then_some(common)
+    let admin = common.join("worktrees").join(name);
+    // A box with a private common store (decision 0138) shows the store's own
+    // `worktrees/<name>` over the worktree's administrative directory, so the
+    // two canonical paths name one directory. Only a mount does that: a
+    // symlink on the way is no canonical path, and Git's files cannot say it.
+    let mounted = || {
+        std::fs::canonicalize(&admin).is_ok_and(|canonical| canonical == admin)
+            && identity(git_dir).is_some_and(|this| identity(&admin) == Some(this))
+    };
+    (git_dir == admin || mounted()).then_some(common)
+}
+
+/// A directory's device and inode, read without following a symlink.
+fn directory_identity(dir: &Path) -> Option<(u64, u64)> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    meta.is_dir().then(|| (meta.dev(), meta.ino()))
 }
 
 /// The canonical git directory a `.git` gitfile's bytes name, or `None` when

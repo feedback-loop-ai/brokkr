@@ -20,6 +20,7 @@ mod arm_report;
 #[cfg(target_os = "linux")]
 mod census;
 mod git_behaviour;
+mod mounted_admin;
 mod ordinary;
 mod outside;
 mod refusals;
