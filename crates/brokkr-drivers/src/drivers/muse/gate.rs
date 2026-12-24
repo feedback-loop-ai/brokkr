@@ -16,6 +16,8 @@ pub(super) const GRANTS_FLAG: &str = "--brokkr-shell-grants";
 pub(super) enum ToolClass {
     Shell,
     File,
+    /// The session's own todo plan: the call opens no file and runs no program.
+    Plan,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +25,7 @@ pub(super) enum ArgType {
     String,
     Integer,
     Boolean,
+    Todos,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -41,8 +44,36 @@ impl ArgSpec {
             ArgType::String => value.is_string(),
             ArgType::Integer => value.as_i64().is_some(),
             ArgType::Boolean => value.is_boolean(),
+            ArgType::Todos => todo_count(value).is_some(),
         }
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Todo {
+    #[serde(rename = "text")]
+    _text: String,
+    #[serde(rename = "status")]
+    _status: TodoStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TodoStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Cancelled,
+}
+
+/// The length of a todo list whose every item has the recorded shape.
+pub(super) fn todo_count(value: &serde_json::Value) -> Option<usize> {
+    let items = value.as_array()?;
+    items
+        .iter()
+        .all(|item| item.is_object() && Todo::deserialize(item).is_ok())
+        .then_some(items.len())
 }
 
 macro_rules! arg {
@@ -79,6 +110,7 @@ pub(super) const WRITE_FILE_ARGUMENTS: &[ArgSpec] = &[
     arg!("content", ArgType::String, false),
     arg!("path", ArgType::String, false),
 ];
+pub(super) const WRITE_TODOS_ARGUMENTS: &[ArgSpec] = &[arg!("todos", ArgType::Todos, false)];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ToolSpec {
@@ -97,13 +129,13 @@ impl ToolSpec {
 }
 
 /// The one shared table of native Muse tools measured running in a level-one
-/// untrusted seat (`bash`, `muse.bash`, `read_file`, and `write_file`) and
-/// their recorded arguments. Any other tool name (`muse.read_file`,
-/// `muse.write_file`, `search`, `edit_file`, `monitor`, `workflow`,
-/// `bash_input`, `cron_*`, etc.) is denied by the gate and refused by the
-/// post-turn audit if it ran; any other tool or spelling is admitted only
-/// after it is measured.
-pub(super) const ADMITTED_TOOLS: [ToolSpec; 4] = [
+/// untrusted seat (`bash`, `muse.bash`, `read_file`, `write_file`, and the
+/// live-reported `write_todos`) and their recorded arguments. Any other tool
+/// name (`muse.read_file`, `muse.write_file`, `muse.write_todos`, `search`,
+/// `edit_file`, `monitor`, `workflow`, `bash_input`, `cron_*`, etc.) is denied
+/// by the gate and refused by the post-turn audit if it ran; any other tool or
+/// spelling is admitted only after it is measured.
+pub(super) const ADMITTED_TOOLS: [ToolSpec; 5] = [
     ToolSpec {
         name: "bash",
         class: ToolClass::Shell,
@@ -123,6 +155,11 @@ pub(super) const ADMITTED_TOOLS: [ToolSpec; 4] = [
         name: "write_file",
         class: ToolClass::File,
         arguments: WRITE_FILE_ARGUMENTS,
+    },
+    ToolSpec {
+        name: "write_todos",
+        class: ToolClass::Plan,
+        arguments: WRITE_TODOS_ARGUMENTS,
     },
 ];
 
@@ -214,6 +251,10 @@ fn optional_int<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<i64
     })
 }
 
+fn optional_todos<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<usize>, D::Error> {
+    serde_json::Value::deserialize(input).map(|value| todo_count(&value))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub(super) struct ShellInput {
     #[serde(default, deserialize_with = "present_command")]
@@ -228,6 +269,9 @@ pub(super) struct ShellInput {
     pub(super) offset: Option<i64>,
     #[serde(default, deserialize_with = "optional_int")]
     pub(super) limit: Option<i64>,
+    /// How many todos the call lists.
+    #[serde(default, deserialize_with = "optional_todos")]
+    pub(super) todos: Option<usize>,
     #[serde(default)]
     login: Option<bool>,
     #[serde(default)]
@@ -509,6 +553,7 @@ fn decide(
     }
     match spec.class {
         ToolClass::File => (Decision::Allow, "brokkr gate: admitted file tool".into()),
+        ToolClass::Plan => (Decision::Allow, "brokkr gate: admitted plan tool".into()),
         ToolClass::Shell => (Decision::Allow, "brokkr gate: granted command".into()),
     }
 }

@@ -12,7 +12,9 @@ use super::super::proof;
 use super::super::wire::{self, JsonSource, PreWorkRow};
 use super::super::Error;
 use super::corpus::{CorpusKind, Disposition, EQUALITY_CORPUS};
+use super::live_tools::{reported_todo_rows, TODO_ROW};
 use super::round6::{assert_evidence_error, line_with, RecordedTurn};
+use super::synth::synth_ran_task;
 use super::{envelope, folded, recording, PIN, UPDATED_SESSION};
 
 const LS1_CALL: &str = "call_01a26cb139a3746bb6a143b167ebcf85";
@@ -134,6 +136,11 @@ impl ObservedObject {
                         Some(Types::STR),
                         "{context}.{key}[]: expected string array"
                     );
+                }
+                Field::Todos => {
+                    // `gate::todo_count` reads the items; the tool schema holds it.
+                    let items = &self.list_items[key].types;
+                    assert!(items.keys().eq(["status", "text"]), "{context}.{key}[]");
                 }
                 Field::EmptyList => {
                     assert!(
@@ -597,10 +604,36 @@ pub(super) fn observed_running_wire_aliases_in_corpus() -> BTreeSet<String> {
     aliases
 }
 
+/// The one array argument the gate reads, as `gate::todo_count` types it.
+fn recorded_todos_schema() -> Value {
+    json!({
+        "items": {
+            "additionalProperties": false,
+            "properties": {
+                "status": {
+                    "enum": ["pending", "in_progress", "completed", "cancelled"],
+                    "type": "string",
+                },
+                "text": {"description": "Todo item text.", "type": "string"},
+            },
+            "required": ["text", "status"],
+            "type": "object",
+        },
+        "type": "array",
+    })
+}
+
 pub(super) fn check_tools_table_equals_recorded_schema(
     admitted: &[ToolSpec],
 ) -> Result<(), String> {
-    let observed_running = observed_running_tools_in_corpus();
+    let mut observed_running = observed_running_tools_in_corpus();
+    let mut reported = BTreeSet::new();
+    collect_running_tools_from_rows(&reported_todo_rows(), &mut reported);
+    assert!(
+        reported.contains("write_todos") && !observed_running.contains("write_todos"),
+        "a recording now shows write_todos running: drop the reported call"
+    );
+    observed_running.insert("write_todos".into());
     let observed_aliases = observed_running_wire_aliases_in_corpus();
     assert!(
         !observed_aliases.is_empty(),
@@ -654,6 +687,7 @@ pub(super) fn check_tools_table_equals_recorded_schema(
                 "string" => ArgType::String,
                 "integer" => ArgType::Integer,
                 "boolean" => ArgType::Boolean,
+                "array" if props[arg.name] == recorded_todos_schema() => ArgType::Todos,
                 other => {
                     return Err(format!(
                         "unexpected JSON schema type {other} for {}.{}",
@@ -877,6 +911,20 @@ fn observe_ruled_task_failure(corpus: &mut ObservedCorpus) {
     corpus.observe_rows(&[durable], JsonSource::SessionLog);
 }
 
+/// The one stdout row that is reported and not recorded (decision 0173 ruling
+/// 11). The first capture of it must replace this row.
+fn observe_reported_todo_snapshot(corpus: &mut ObservedCorpus) {
+    assert!(
+        !corpus.rows.keys().any(|(tag, ..)| tag == TODO_ROW),
+        "a recording now shows the todo snapshot: drop the reported row"
+    );
+    let rows: Vec<Value> = reported_todo_rows()
+        .into_iter()
+        .filter(|row| row["payload_type"] == TODO_ROW)
+        .collect();
+    corpus.observe_rows(&rows, JsonSource::Stream);
+}
+
 fn assert_gate_and_decisions_equal_record() {
     let mut obs_hook = ObservedObject::default();
     let mut obs_decisions = ObservedObject::default();
@@ -939,6 +987,7 @@ fn muse_tables_equal_the_record() {
     let mut corpus = ObservedCorpus::default();
     observe_recorded_sources(&mut corpus);
     observe_ruled_task_failure(&mut corpus);
+    observe_reported_todo_snapshot(&mut corpus);
 
     corpus
         .env
@@ -994,7 +1043,7 @@ fn muse_tables_equal_the_record() {
         .result_text
         .assert_matches_shape(&schema::RESULT_TEXT, "RESULT_TEXT", None);
 
-    let table_kinds: BTreeSet<(String, String, String)> = schema::all_rows()
+    let table_kinds: BTreeSet<(String, String, String)> = schema::rows(JsonSource::Stream)
         .map(|spec| {
             (
                 spec.tag.into(),
@@ -1006,9 +1055,9 @@ fn muse_tables_equal_the_record() {
     let observed_kinds: BTreeSet<(String, String, String)> = corpus.rows.keys().cloned().collect();
     assert_eq!(
         table_kinds, observed_kinds,
-        "schema::all_rows kinds must equal every recorded or ruled row kind in both directions"
+        "stdout row kinds must equal every recorded or ruled row kind in both directions"
     );
-    for spec in schema::all_rows() {
+    for spec in schema::rows(JsonSource::Stream) {
         if let Some(reason) = spec.ignored_reason {
             assert!(!reason.is_empty(), "ignored row {} needs reason", spec.tag);
         }
@@ -1040,7 +1089,7 @@ fn muse_tables_equal_the_record() {
     RecordedTurn::read().audit().unwrap();
 }
 
-fn first_recorded_hook() -> Value {
+pub(super) fn first_recorded_hook() -> Value {
     serde_json::from_str(
         recording("seat-hook-gate-updated.gate.txt")
             .lines()
@@ -1050,7 +1099,7 @@ fn first_recorded_hook() -> Value {
     .unwrap()
 }
 
-fn run_single_hook(hook: &Value) -> (Value, String) {
+pub(super) fn run_single_hook(hook: &Value) -> (Value, String) {
     let temp = tempfile::NamedTempFile::new().unwrap();
     let mut out = Vec::new();
     gate::run(
@@ -1375,7 +1424,19 @@ fn round8_a6_consistent_nonzero_exit_answers_and_mismatch_refuses() {
     let session: Uuid = UPDATED_SESSION.parse().unwrap();
     for (code, should_pass) in [(1_i64, true), (0_i64, false)] {
         let mut ev = Evidence::default();
-        let row = serde_json::from_str::<Value>(&envelope(
+        let text = json!({
+            "chunk_id": "ch1",
+            "command": "ls -1",
+            "description": "list",
+            "exit_code": code,
+            "original_output_bytes": 0,
+            "original_output_tokens": 0,
+            "output": "",
+            "terminal_status": "completed",
+            "truncated": false
+        })
+        .to_string();
+        let result = envelope(
             session,
             "tool.result",
             json!({
@@ -1384,21 +1445,16 @@ fn round8_a6_consistent_nonzero_exit_answers_and_mismatch_refuses() {
                 "kind": "tool_result",
                 "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
                 "correlation_facts": {"tool_name": "bash", "outcome": "failure"},
-                "text": json!({
-                    "chunk_id": "ch1",
-                    "command": "ls -1",
-                    "description": "list",
-                    "exit_code": code,
-                    "original_output_bytes": 0,
-                    "original_output_tokens": 0,
-                    "output": "",
-                    "terminal_status": "completed",
-                    "truncated": false
-                }).to_string()
+                "text": text
             }),
-        ))
-        .unwrap();
-        ev.record(&row, JsonSource::Stream).unwrap();
+        );
+        for raw in synth_ran_task(LS1_CALL, LS1_TASK, &text)
+            .iter()
+            .chain([&result])
+        {
+            let row: Value = serde_json::from_str(raw).unwrap();
+            ev.record(&row, JsonSource::Stream).unwrap();
+        }
         let mut story = Story::default();
         let res = verify_all(
             &[(JsonSource::Stream, &ev)],

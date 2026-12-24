@@ -410,6 +410,32 @@ Capture turns with markers planted in a lab HOME and in a git workspace (`cap-ct
 - `search` was reported as called and denied in live read-only reviews. Its definition is in
   `requests-shared/tools.json`; no turn here ran it.
 
+### Todo calls and interleaved tasks
+
+The controller reported these rows from live 1.4.28 (1.4.28-R10562.1) reviews on 2026-12-24, and
+kept no capture. The tests rebuild them from `seat-hook-gate-updated`.
+
+- **`write_todos` ran.** Its task's `output` row and its `tool.result` carry the same text,
+  `{"items":2,"ok":true,"revision":1}`, and `correlation_facts` is `{"outcome": "success",
+  "tool_name": "write_todos"}`. The report leaves out the call's arguments; the tool definition in
+  `requests-shared/tools.json` declares one, the list `todos`.
+- **A stdout row `todo.snapshot.updated`** has the payload `{command_id, facts: {items: [{status,
+  text}], revision, source_tool: "write_todos"}, kind: "todo_snapshot_updated", run_stream}`. It
+  names no call and no task. The driver already passed over such a row; what refused the turn was
+  the text of the task's output and of its result, which no recorded tool writes.
+- **Two `read_file` tasks ended before either result.** Rows 149 to 154 were output and completed of
+  one task, output and completed of the other, then the two `tool.result` rows in the same order.
+  `cap-perm-nosandbox-never.ndjson` already has this order: four tasks end in lines 28 to 49, and
+  their results are lines 50 to 53. A rebuilt turn with the two reads passed the audit as it stood
+  before the change of 2026-12-24, so the order alone does not explain the reported refusal.
+- **The output and the result of a call are the same text** in all 63 pairs the streams, session
+  logs and exports here hold. A call that was denied or named an unknown tool has a result and no
+  output.
+- **Not recorded**: whether Muse asks the `PreToolUse` hook about `write_todos`; the call's rows in
+  a session log or an export, `tool_batch.effect.started` and its `parallel_profile` included; the
+  durable form of the snapshot; and the `parallel_profile` of a `read_file` call. The report gives
+  neither the argv nor the error of its turns.
+
 ## MCP isolation (SI2)
 
 `muse-code-1-4/tools/sentinel_mcp.py <scope>` is a stdio MCP server. It appends `start <scope> pid ppid cwd` to

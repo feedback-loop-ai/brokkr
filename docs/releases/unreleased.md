@@ -139,6 +139,14 @@ Changes merged since v0.20.0 that the next release's notes carry.
   then reports that it completed. Muse's `search` tool is still denied
   ([provider
   adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness)).
+- **A Muse Code seat can keep a todo list.** A call of Muse's `write_todos`
+  tool used to refuse the whole turn as an unreadable row. The hook and the
+  audit now admit it. Muse may run several tools at once: each result is now
+  matched to the output of its own task, whatever order they arrive in, and a
+  result that differs from that output, or has none, refuses the turn
+  ([provider
+  adapters](../guides/provider-adapters.md#muse-code-a-provisional-harness);
+  decision 0173's addendum, proposed).
 - **Muse Code seats launch under `boundary: namespace`.** The driver refused
   every start without a `scratch_dir`, which the runtime supplies only under
   `boundary: container` with `workspace_scratch` enabled. With none supplied,

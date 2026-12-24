@@ -11,13 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Map, Value};
 
 use super::gate;
-use super::wire::{self, JsonSource, ToolFailure};
+use super::wire::{self, JsonSource, TodoReceipt, ToolFailure};
 use super::Error;
 use extract::{
     check_artifact_path, check_empty_list, check_envelopes, check_member, check_required,
-    check_string_list, check_wrapper, collect_scope, event_body, field, has_call, has_task,
-    is_non_tool_idempotency, is_non_tool_operation, is_non_tool_task_kind, mentions_call,
-    nonempty_str, parse_fact, reject_wrapped_calls, reported_file, requires_call, row_keys,
+    check_string_list, check_todos, check_word, check_wrapper, collect_scope, event_body, field,
+    has_call, has_task, is_non_tool_idempotency, is_non_tool_operation, is_non_tool_task_kind,
+    mentions_call, nonempty_str, parse_fact, reject_wrapped_calls, reported_file, requires_call,
+    row_keys,
 };
 use schema::{Field, OutcomeSite, Shape};
 pub(super) use story::Story;
@@ -39,6 +40,8 @@ pub(super) enum Problem {
     Uncommitted,
     #[error("task row is not bound to any call")]
     UnboundTask,
+    #[error("tool result has no matching task output")]
+    UnmatchedResult,
     #[error("call outside an export envelope")]
     OutsideEnvelope,
     #[error("tool output path disagrees with local URI")]
@@ -69,8 +72,9 @@ pub(super) struct Evidence {
     non_tool_tasks: BTreeSet<String>,
     failed_tasks: BTreeMap<String, String>,
     unadmitted_args: BTreeMap<String, BTreeSet<String>>,
-    results: BTreeSet<String>,
-    outputs: BTreeSet<String>,
+    /// Each call's result text, or `None` where the call was denied.
+    results: BTreeMap<String, Option<String>>,
+    outputs: BTreeMap<String, String>,
     pub(super) hidden_call: bool,
     pub(super) workspace: Option<String>,
 }
@@ -102,6 +106,7 @@ pub(super) fn verify_all<'a>(
     }
     for &(source, evidence) in sources {
         evidence.resolve_tasks(source, story)?;
+        evidence.match_results(source, story)?;
     }
     Ok(())
 }
@@ -116,7 +121,7 @@ impl Evidence {
         let payload = &row["payload"];
         let event = event_body(tag, payload);
         let (payload_kind, event_kind) = row_keys(tag, payload, event);
-        let Some(spec) = schema::row(tag, payload_kind, event_kind) else {
+        let Some(spec) = schema::row(source, tag, payload_kind, event_kind) else {
             return check_unknown_row(row, tag, source);
         };
         let wrapper_task = check_envelopes(row, tag, payload, source)?;
@@ -400,6 +405,8 @@ impl Evidence {
             Field::Operation => self.operation(value, scope, source),
             Field::PolicyDecision => self.policy_decision(value, source),
             Field::Phase => self.mark_phase(value, scope.task_id, source),
+            Field::Todos => check_todos(value, source),
+            Field::Word(word) => check_word(value, word, source),
             Field::FailureReason => self.task_failed(value, scope.task_id, source),
             _ => self.fact(value, rule, scope.target, source),
         }
@@ -470,10 +477,11 @@ impl Evidence {
         // Every shape carrying Field::ResultText requires Field::Id (pinned by
         // round9_c1_wrapper_body_and_call_id_invariants_hold).
         let id = call_id.ok_or(source.error())?;
-        if !self.results.insert(id.into()) {
+        if self.results.contains_key(id) {
             return Err(source.error());
         }
         let text = decoded_text(value, source)?;
+        self.results.insert(id.into(), None);
         if text.starts_with("tool blocked by hook:") {
             // Recorded on tool.result and tool_result_batch_committed only
             // (seat-hook-gate-updated.stdout:35, .session.jsonl:78).
@@ -488,7 +496,9 @@ impl Evidence {
             self.note_fact(Target::Call(id), Fact::Outcome(Outcome::Failure));
             return Ok(());
         }
-        self.parse_tool_output(&text, Target::Call(id), source)
+        self.parse_tool_output(&text, Target::Call(id), source)?;
+        self.results.insert(id.into(), Some(text));
+        Ok(())
     }
 
     fn output_chunk(
@@ -501,11 +511,12 @@ impl Evidence {
         // TaskId and has no Field::Id (pinned by round9_c1_wrapper_body_and_call_id_invariants_hold).
         let tid = task_id.ok_or(source.error())?;
         self.task_requires_call.insert(tid.into());
-        if !self.outputs.insert(tid.into()) {
+        let text = decoded_text(value, source)?;
+        self.parse_tool_output(&text, Target::Task(tid), source)?;
+        if self.outputs.insert(tid.into(), text).is_some() {
             return Err(source.error());
         }
-        let text = decoded_text(value, source)?;
-        self.parse_tool_output(&text, Target::Task(tid), source)
+        Ok(())
     }
 
     fn parse_tool_output(
@@ -540,7 +551,14 @@ impl Evidence {
             // Recorded bash tool outputs and results carry the RESULT_TEXT JSON
             // object (seat-hook-gate-updated.stdout:21, :23, .session.jsonl:52, :55).
             let parsed = wire::checked_json(text.as_bytes(), source)?;
-            self.read(&parsed, &schema::RESULT_TEXT, Some(target), source)?;
+            let Some(receipt) = TodoReceipt::read(&parsed) else {
+                return self
+                    .read(&parsed, &schema::RESULT_TEXT, Some(target), source)
+                    .map(|_| ());
+            };
+            // Reported for write_todos on both rows (decision 0173 ruling 11).
+            self.note_fact(target, Fact::Todos(receipt));
+            self.note_fact(target, Fact::Outcome(Outcome::Success));
         }
         Ok(())
     }
@@ -721,6 +739,22 @@ impl Evidence {
         }
         Ok(())
     }
+
+    /// Hold every result of a call that ran to the output of that call's own
+    /// task, whatever order the tasks ended in.
+    fn match_results(&self, source: JsonSource, story: &Story<'_>) -> Result<(), Error> {
+        for (call, result) in &self.results {
+            let Some(text) = result else { continue };
+            let output = story
+                .task_for_call(call)
+                .and_then(|task| self.outputs.get(task))
+                .ok_or_else(|| source.call_error(call, Problem::UnmatchedResult))?;
+            if output != text {
+                return Err(source.call_error(call, Problem::ConflictingFacts));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn check_non_envelope(row: &Value, source: JsonSource) -> Result<(), Error> {
@@ -736,7 +770,7 @@ fn check_non_envelope(row: &Value, source: JsonSource) -> Result<(), Error> {
 
 fn check_unknown_row(row: &Value, tag: &str, source: JsonSource) -> Result<(), Error> {
     check_wrapper(row, &schema::ENVELOPE, "payload", source)?;
-    if schema::has_tag(tag) || has_call(row) || has_task(row) {
+    if schema::has_tag(source, tag) || has_call(row) || has_task(row) {
         return Err(source.call_error(tag, Problem::UnknownRow));
     }
     Ok(())

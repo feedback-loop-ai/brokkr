@@ -644,6 +644,21 @@ impl ToolFailure {
     }
 }
 
+/// What `write_todos` answers for the list it recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TodoReceipt {
+    pub(super) items: usize,
+    ok: bool,
+    revision: u64,
+}
+
+impl TodoReceipt {
+    pub(super) fn read(result: &Value) -> Option<Self> {
+        Self::deserialize(result).ok().filter(|receipt| receipt.ok)
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub(super) struct Correlation {
     pub(super) tool_name: Option<String>,

@@ -550,14 +550,25 @@ fn round6_shell_command_must_match_arguments_and_gate_allow() {
 }
 
 fn recorded_tool(rows: &str, name: &str) -> (String, Evidence) {
-    let row = rows
+    let rows: Vec<Value> = rows
         .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = rows
+        .iter()
         .find(|row| row["payload"]["correlation_facts"]["tool_name"] == name)
         .unwrap();
-    let id = row["payload"]["call_id"].as_str().unwrap();
+    let id = result["payload"]["call_id"].as_str().unwrap();
+    let scheduled = rows
+        .iter()
+        .find(|row| row["payload"]["event"]["idempotency_key"] == format!("tool:{id}"))
+        .unwrap();
     let mut evidence = Evidence::default();
-    evidence.record(&row, JsonSource::Stream).unwrap();
+    for row in rows.iter().filter(|row| {
+        std::ptr::eq(*row, result) || row["payload"]["task_id"] == scheduled["payload"]["task_id"]
+    }) {
+        evidence.record(row, JsonSource::Stream).unwrap();
+    }
     (id.into(), evidence)
 }
 

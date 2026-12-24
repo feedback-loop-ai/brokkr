@@ -923,7 +923,7 @@ Muse also withholds the run's own MCP server in that posture.
 
 The engine HOME's settings register a Brokkr `PreToolUse` hook. It admits only
 the native tools measured running in an untrusted seat (`bash`, `muse.bash`,
-`read_file`, and `write_file`) and denies every other tool (`muse.read_file`,
+`read_file`, `write_file`, and `write_todos`) and denies every other tool (`muse.read_file`,
 `muse.write_file`, `search`, `edit_file`, `monitor`, `workflow`, and unknown
 tools included) by name; any other tool or spelling is admitted only after it
 is measured. Any tool input
@@ -941,7 +941,11 @@ call that ran must name an admitted tool, carry only that tool's recorded
 arguments and value types, and have an unambiguous `completed` (`rewrite_selected`,
 `exit_code: 0`) hook outcome and a matching allow; a call the gate denied (even
 for an unadmitted tool) is permitted only when every source records the denial
-with no output, success outcome, or ran-shaped task row. A granted command that
+with no output, success outcome, or ran-shaped task row. `write_todos`, which
+touches no file and runs no program, is also accepted when Muse ran it without
+asking the hook at all. Muse can run several tools at once, so each result is
+matched to its own task: in stdout, the session log and the export it must be
+the same text as that task's output. A granted command that
 exits nonzero answers when every source agrees on its exit code and terminal
 status. So does a turn in which a tool failed (`tool failed: <reason>`), when
 every source agrees that it did: the model reads the reason and goes on. A
