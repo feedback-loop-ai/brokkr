@@ -199,6 +199,36 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternate_chain",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternate_chain",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternates",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_loose_objects",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_loose_objects",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
         "write",
         "create_dir_all(",
         "test-support corpus fixture code, never a run state's folder",

@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::process::Child;
 
+mod asking;
 mod attempt_correlation;
 mod direction;
 mod refusal_tests;
@@ -1326,6 +1327,8 @@ fn role() {
         "stampless-engine" => stampless_engine(&dir),
         "spared-engine" => spared_engine(&dir),
         "detach" => detach_and_record(&dir),
+        "answering" => asking::asking(&dir, true),
+        "asking" => asking::asking(&dir, false),
         _ => {}
     }
 }

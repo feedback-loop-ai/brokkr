@@ -420,8 +420,20 @@ fn review_bundle(panel: &[(&str, &str)], chief: &str) -> Bundle {
     )
 }
 
-/// Start `bundle` at its initial phase, drive it, and return the journal,
-/// the run id, and the end it reached.
+/// A repository with one commit for a run to operate, holding the capability
+/// definitions the shipped recipes pin. Never the checkout this suite runs
+/// from: an arm refuses some of those by ruling, a hands box's private view
+/// of a linked worktree among them (decision 0168 ruling 1).
+fn operated() -> tempfile::TempDir {
+    let repo = tempfile::tempdir().unwrap();
+    crate::committed::committed_repository(repo.path());
+    let shipped = workspace().join("capabilities");
+    std::os::unix::fs::symlink(shipped, repo.path().join("capabilities")).unwrap();
+    repo
+}
+
+/// Start `bundle` at its initial phase in a repository of its own, drive it,
+/// and return the journal, the run id, and the end it reached.
 fn drive(
     bundle: Bundle,
 ) -> (
@@ -429,7 +441,8 @@ fn drive(
     String,
     brokkr_runtime::DriveEnd,
 ) {
-    drive_in(workspace(), bundle)
+    let repo = operated();
+    drive_in(repo.path().to_path_buf(), bundle)
 }
 
 /// [`drive`] over an explicit operated repository, for a fixture whose
@@ -619,7 +632,9 @@ fn a_refused_early_ending_is_the_attempts_failure_and_parks() {
 
     let dir = tempfile::tempdir().unwrap();
     let store = brokkr_store::Store::open(&dir.path().join("forge.db")).unwrap();
-    let mut engine = brokkr_runtime::Engine::start(store, bundle, "feature", Some(workspace()))
+    let repo = operated();
+    let operated = Some(repo.path().to_path_buf());
+    let mut engine = brokkr_runtime::Engine::start(store, bundle, "feature", operated)
         .expect("the run starts at review");
     let run_id = engine.run_id.clone();
     let end = engine
@@ -682,6 +697,8 @@ fn a_stored_manifest_without_endings_resumes_with_the_derived_endings() {
     let chief = r#"{"result":"clean","inputs":{"fixes_applied":false}}"#;
     let dir = tempfile::tempdir().unwrap();
     let database = dir.path().join("forge.db");
+    let repo = operated();
+    let operated = Some(repo.path().to_path_buf());
 
     // Pin the run, then let the process go: the manifest is on disk before
     // any step runs, exactly as a pre-change resume would find it.
@@ -689,7 +706,7 @@ fn a_stored_manifest_without_endings_resumes_with_the_derived_endings() {
         brokkr_store::Store::open(&database).unwrap(),
         review_bundle(&security, chief),
         "feature",
-        Some(workspace()),
+        operated.clone(),
     )
     .expect("the run starts at review");
     let run_id = started.run_id.clone();
@@ -729,7 +746,7 @@ fn a_stored_manifest_without_endings_resumes_with_the_derived_endings() {
         brokkr_store::Store::open(&database).unwrap(),
         recompiled,
         &run_id,
-        Some(workspace()),
+        operated,
     )
     .expect("a manifest without endings admits the recompiled bundle");
     let end = resumed.drive().expect("the resumed sequence runs");

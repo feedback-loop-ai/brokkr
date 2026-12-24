@@ -24,9 +24,9 @@
 //! orphan of the tree goes to its driver while the driver runs, where the
 //! tracker records it as a descendant, and to the engine once the driver
 //! is gone, whatever its session or group. Every running child of the
-//! engine outside the engine's own group that no live attempt leads,
-//! records or began after is a stray. A child the engine spawns stays in
-//! that group, and nothing of an attempt can join it: the driver's
+//! engine outside the engine's own group and session that no live attempt
+//! leads, records or began after is a stray. A child the engine spawns stays
+//! in that session, and nothing of an attempt can join either: the driver's
 //! session is its own, and `setpgid` refuses a group in another session.
 //! A stray is attributed to the attempts that could have left it: those
 //! it does not predate, whose leader no longer runs, and that had not yet
@@ -53,10 +53,12 @@
 //! child that is not accounted for, a listing that was not whole, a leader
 //! that has to be killed and a host that refused a means all take the full
 //! reads and kills above. What ran before a question is what was born before
-//! its leader, and the engine's children read before the spawn. That leaves
-//! one instant like the read-to-fork one below: an orphan of the engine's
-//! own, born within the leader's own clock tick, still under its parent at
-//! that read, and adopted before the question ends, is ended with it.
+//! its leader, and the engine's children read before the spawn. What began
+//! beside it is told by a hard limit the question's leader lowers and nothing
+//! in its tree can raise (`mark`): a child above it is another's, so a driver
+//! a dispatcher's other thread starts, or adopts, is neither ended nor reaped
+//! with the question. Where an engine runs under that limit already, an
+//! orphan of its own born after the question's leader is ended with it.
 //!
 //! Two Linux residuals remain, both accepted by the operator's rulings of
 //! 2026-09-28 and closed by construction only by per-attempt cgroup

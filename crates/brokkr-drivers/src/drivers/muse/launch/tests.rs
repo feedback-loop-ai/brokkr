@@ -279,6 +279,10 @@ fn round10_d3_symlinked_scratch_leaf_and_escape_refuse_and_ordinary_stages() {
 
 #[test]
 fn two_homes_linking_one_login_share_one_lock_and_no_deadline_refuses_at_once() {
+    // Another test's fork holds a copy of the lock until its exec.
+    if !crate::process::in_its_own_engine("drivers::muse::launch::tests::two_homes_linking_one_login_share_one_lock_and_no_deadline_refuses_at_once") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let shared = dir.path().join("shared/auth.json");
     fs::create_dir_all(shared.parent().unwrap()).unwrap();
@@ -542,6 +546,12 @@ fn credential_lock_composition_and_binary_error_paths_refuse() {
 
 #[test]
 fn login_lock_unlocks_only_when_tree_is_confirmed_settled() {
+    // Another test's fork holds a copy of the lock until its exec.
+    if !crate::process::in_its_own_engine(
+        "drivers::muse::launch::tests::login_lock_unlocks_only_when_tree_is_confirmed_settled",
+    ) {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(".brokkr-seat.lock");
 

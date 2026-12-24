@@ -101,6 +101,9 @@ static LIVE: Mutex<Registry> = Mutex::new(Registry {
 });
 static NEXT: AtomicU64 = AtomicU64::new(0);
 static START: Once = Once::new();
+/// The stop signals a question and a driver take (`stop_on_signals`).
+static ASKING: Once = Once::new();
+static DRIVING: Once = Once::new();
 static MISSING: OnceLock<Option<Unsettled>> = OnceLock::new();
 
 fn live() -> MutexGuard<'static, Registry> {
@@ -150,6 +153,7 @@ impl Attempt {
         host: Host,
         at_fork: impl FnOnce() -> Result<T, Unspawned>,
     ) -> Result<(Spawned, Attempt, T), Unspawned> {
+        DRIVING.call_once(|| stop_on_signals(host, |held| held != libc::SIG_IGN));
         ready(builder, host);
         let (child, key, forked) = live().admit_at(host, builder, at_fork)?;
         Ok((child, Attempt { key }, forked))
@@ -157,9 +161,18 @@ impl Attempt {
 
     /// [`Attempt::spawn`] for one Git question, whose spawn and proven end
     /// read the engine's own children in place of the full table
-    /// (`Registry::ask`, [`Attempt::over`]).
+    /// (`Registry::ask`, [`Attempt::over`]). It takes only the stop signals
+    /// nothing answers yet: a dispatcher that finishes its pass on one, or a
+    /// server that closes what it holds, asks questions too, and still does.
     pub(super) fn ask(builder: &mut Command, host: Host) -> Result<(Spawned, Attempt), Unspawned> {
+        ASKING.call_once(|| stop_on_signals(host, |held| held == libc::SIG_DFL));
         ready(builder, host);
+        // SAFETY: `mark` runs between fork and exec, and makes system calls
+        // and allocates nothing.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            std::os::unix::process::CommandExt::pre_exec(builder, super::mark::mark)
+        };
         let (child, key) = live().ask(host, builder)?;
         Ok((child, Attempt { key }))
     }
@@ -538,7 +551,12 @@ impl Registry {
     /// for the tracker reads only while an attempt is live and each spawn
     /// but a Git question's reads first (`admit`); only when no attempt
     /// follows does it hold its pid until the engine exits (#470).
+    ///
+    /// Nor does a read for Git questions alone reap what no question left
+    /// (`unasked`). The asking process may be no engine: a dispatcher's
+    /// drivers lead sessions of their own, and it waits for their statuses.
     fn reap(&self, entries: &[Entry]) {
+        let asking = !self.attempts.is_empty() && self.attempts.values().all(Live::asks);
         let leads = |entry: &Entry| {
             let pid = entry.id.pid;
             self.attempts
@@ -547,6 +565,7 @@ impl Registry {
         };
         adopted(entries)
             .filter(|entry| entry.zombie && !leads(entry))
+            .filter(|entry| !asking || !unasked(entry.id.pid))
             .for_each(|entry| table::reap(entry.id.pid));
     }
 
@@ -646,13 +665,15 @@ impl Live {
     /// to the leader. And not when `id` was born after the attempt ended:
     /// an orphan of its tree was born while the tree ran, so it was alive,
     /// and among the births, at the read that first found the attempt
-    /// ended. A birth that does not order (macOS) rules nothing out.
+    /// ended. A birth that does not order (macOS) rules nothing out. Nor can
+    /// a question have left what is not of its tree (`unasked`).
     fn left(&self, id: &Identity, entries: &[Entry]) -> bool {
         let born_before_the_end = self
             .ended
             .zip(id.born())
             .is_none_or(|(ended, born)| born <= ended);
-        !self.before.holds(id) && !self.leading(entries) && born_before_the_end
+        let foreign = self.asks() && unasked(id.pid);
+        !foreign && !self.before.holds(id) && !self.leading(entries) && born_before_the_end
     }
 
     /// Note, after attribution, whether `entries` shows anything of the
@@ -779,11 +800,12 @@ fn signal<'a>(
     .fold(Ok(()), Result::and)
 }
 
-/// The engine's children outside its own process group, whatever their
-/// session: the orphans it adopted as a subreaper, and its attempts'
-/// leaders. A child the engine spawns stays in the engine's group, and
-/// nothing of an attempt can join it: its driver leads a session of its
-/// own (`detach`), and `setpgid` refuses a group in another session.
+/// The engine's children outside its own process group and session: the
+/// orphans it adopted as a subreaper, and its attempts' leaders. A child
+/// the engine spawns stays in the engine's session, whatever group it
+/// leads, and nothing of an attempt can join either: its driver leads a
+/// session of its own (`detach`), no process enters a session that stands,
+/// and `setpgid` refuses a group in another one.
 fn adopted(entries: &[Entry]) -> impl Iterator<Item = &Entry> {
     let me = getpid().as_raw_pid();
     let mine = entries
@@ -793,6 +815,28 @@ fn adopted(entries: &[Entry]) -> impl Iterator<Item = &Entry> {
     entries
         .iter()
         .filter(move |entry| entry.ppid == me && Some(entry.pgid) != mine)
+        .filter(|entry| !shares_session(entry.id.pid))
+}
+
+/// Is the child `pid` in this process's own session? Both read 0 where that
+/// session's leader is outside the pid namespace, and one an attempt leads
+/// never does. A child whose session does not read is not known to be.
+fn shares_session(pid: i32) -> bool {
+    // SAFETY: `getsid` reads one process's session and changes nothing.
+    let (mine, its) = unsafe { (libc::getsid(0), libc::getsid(pid)) };
+    its >= 0 && its == mine
+}
+
+/// Is the child `pid` proved to have been left by no Git question? Off Linux
+/// nothing is: no question is told from another attempt there.
+fn unasked(pid: i32) -> bool {
+    #[cfg(target_os = "linux")]
+    return Pid::from_raw(pid).is_some_and(super::mark::unmarked);
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = pid;
+        false
+    }
 }
 
 /// The running orphans the engine adopted that no live attempt explains
@@ -823,7 +867,6 @@ fn ready(builder: &mut Command, host: Host) {
 /// Once per engine, before its first attempt.
 fn start(host: Host) {
     MISSING.get_or_init(probe);
-    stop_on_signals(host);
     std::thread::spawn(move || loop {
         std::thread::sleep(TRACK);
         live().track(host);
@@ -876,13 +919,15 @@ fn probe() -> Option<Unsettled> {
 /// SIGINT, SIGTERM, SIGHUP and SIGQUIT end every live attempt, and the
 /// engine then exits 128 plus the signal, as the signal's own default
 /// would have ended it, once the table reads every one of them gone;
-/// otherwise it says why and exits `UNPROVEN_STOP`. A signal the engine
-/// inherited as ignored (`nohup`, a shell's background job) stays
-/// ignored.
-fn stop_on_signals(host: Host) {
+/// otherwise it says why and exits `UNPROVEN_STOP`. Only a signal whose
+/// disposition `takes` admits is taken, and none twice. One the engine
+/// inherited as ignored (`nohup`, a shell's background job) stays ignored.
+fn stop_on_signals(host: Host, takes: fn(libc::sighandler_t) -> bool) {
+    static TAKEN: Mutex<BTreeSet<i32>> = Mutex::new(BTreeSet::new());
+    let mut taken = TAKEN.lock().unwrap_or_else(PoisonError::into_inner);
     let signals: Vec<i32> = [SIGINT, SIGTERM, SIGHUP, SIGQUIT]
         .into_iter()
-        .filter(|signal| !ignored(*signal))
+        .filter(|signal| takes(disposition(*signal)) && taken.insert(*signal))
         .collect();
     let mut signals = Signals::new(signals).expect("the engine's stop signals register");
     std::thread::spawn(move || {
@@ -923,13 +968,13 @@ fn unproven(reason: Unsettled) -> i32 {
     UNPROVEN_STOP
 }
 
-fn ignored(signal: i32) -> bool {
+fn disposition(signal: i32) -> libc::sighandler_t {
     let mut current = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     // SAFETY: a null new action only reads the current one, into memory
     // sized for it and zeroed, so it is initialised whatever the call does.
     unsafe {
         libc::sigaction(signal, std::ptr::null(), current.as_mut_ptr());
-        current.assume_init().sa_sigaction == libc::SIG_IGN
+        current.assume_init().sa_sigaction
     }
 }
 
