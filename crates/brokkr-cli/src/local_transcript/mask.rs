@@ -282,7 +282,17 @@ const QODER_AUTH_FILES: [&str; 6] = [
     "account.json",
 ];
 
-type AuthIdentities = [Option<super::safe_fs::Identity>; QODER_AUTH_FILES.len()];
+/// The nested login directory and its exact files, matching `AUTH_DIR` and
+/// `NESTED_AUTH_FILES` there (verified by the same test).
+const QODER_AUTH_DIR: &str = ".auth";
+const QODER_NESTED_AUTH_FILES: [&str; 2] = ["user", "machine_id"];
+
+/// Each staged auth file's identity, or `None` where none stands.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct AuthIdentities {
+    flat: [Option<super::safe_fs::Identity>; QODER_AUTH_FILES.len()],
+    nested: [Option<super::safe_fs::Identity>; QODER_NESTED_AUTH_FILES.len()],
+}
 
 /// Qoder auth bindings captured together with the root and per-file auth
 /// identities so transcript reads can load auth before reading bytes and
@@ -398,9 +408,27 @@ fn load_qoder_auth_for_path(
 }
 
 fn auth_identities(root: &super::safe_fs::Dir) -> Result<AuthIdentities, QoderAuthError> {
-    let mut ids = [None; QODER_AUTH_FILES.len()];
-    for (slot, name) in ids.iter_mut().zip(QODER_AUTH_FILES) {
-        match root.child(std::ffi::OsStr::new(name))? {
+    let mut ids = AuthIdentities::default();
+    file_identities(root, &QODER_AUTH_FILES, &mut ids.flat)?;
+    match root.child(std::ffi::OsStr::new(QODER_AUTH_DIR))? {
+        super::safe_fs::Child::Dir(nested) => {
+            file_identities(&nested, &QODER_NESTED_AUTH_FILES, &mut ids.nested)?;
+        }
+        super::safe_fs::Child::Absent => {}
+        super::safe_fs::Child::File(_) | super::safe_fs::Child::Unsafe => {
+            return Err(QoderAuthError::AuthChanged);
+        }
+    }
+    Ok(ids)
+}
+
+fn file_identities(
+    dir: &super::safe_fs::Dir,
+    names: &[&str],
+    ids: &mut [Option<super::safe_fs::Identity>],
+) -> Result<(), QoderAuthError> {
+    for (slot, name) in ids.iter_mut().zip(names) {
+        match dir.child(std::ffi::OsStr::new(name))? {
             super::safe_fs::Child::File(file) => *slot = Some(file.identity()?),
             super::safe_fs::Child::Absent => {}
             super::safe_fs::Child::Dir(_) | super::safe_fs::Child::Unsafe => {
@@ -408,7 +436,7 @@ fn auth_identities(root: &super::safe_fs::Dir) -> Result<AuthIdentities, QoderAu
             }
         }
     }
-    Ok(ids)
+    Ok(())
 }
 
 fn verify_root_and_auth(

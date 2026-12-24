@@ -122,6 +122,14 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Fixed
 
+- **A kept Qoder CLI seat, boxed or not, starts signed in.** Qoder CLI 1.1.92
+  keeps its browser login in `~/.qoder/.auth/user` and
+  `~/.qoder/.auth/machine_id`, which the driver did not stage, so the seat
+  ended before its first turn with `not_logged_in: Qoder CLI is signed out`.
+  The driver now stages those two files into the seat's private config root,
+  owner-only, and masks their values in output and transcripts. Nothing else
+  under `.auth/` is copied, and a link or special file there refuses the seat
+  ([the login](../evidence/adapters/qoder-cli-1-1.md#the-login-under-auth)).
 - **Grok Build 1.0.106 seats finish live turns.** The driver finds a bare
   `grok` on the host's `PATH` (an install in `~/.local/bin` needs no
   `BROKKR_GROK_BIN`) and keeps the child's own `PATH` at `/usr/bin:/bin`.

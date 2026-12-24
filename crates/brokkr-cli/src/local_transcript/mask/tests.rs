@@ -977,4 +977,53 @@ fn qoder_auth_files_match_driver_config() {
         })
         .collect();
     assert_eq!(parsed, QODER_AUTH_FILES);
+    for declared in [
+        format!("const AUTH_DIR: &str = {QODER_AUTH_DIR:?};"),
+        format!("const NESTED_AUTH_FILES: [&str; 2] = {QODER_NESTED_AUTH_FILES:?};"),
+    ] {
+        assert!(config_src.contains(&declared), "{declared}");
+    }
+}
+
+/// Qoder CLI's nested login is masked as `auth.json` is, a login replaced
+/// across the read is refused, and so is a login path that is not the
+/// expected directory of regular files.
+#[test]
+fn qoder_nested_login_is_masked_and_held_across_the_read() {
+    let (_dir, root, home, _transcript, subject) = qoder_fixture("qoder-nested", "nested-tok-111");
+    let journal = root.join("journal.db");
+    std::fs::remove_file(home.join("auth.json")).unwrap();
+    let login = home.join(".auth");
+    std::fs::create_dir(&login).unwrap();
+    std::fs::write(login.join("user"), "{\"token\":\"nested-tok-111\"}").unwrap();
+    std::fs::write(login.join("machine_id"), "machine-111").unwrap();
+
+    let masked = crate::local_transcript::read_local_masked(&subject, None, Ok(None), &journal);
+    assert_eq!(masked.unavailable, None);
+    assert_eq!(
+        masked.turns[0].blocks[0].text,
+        "tok=[secret:QODER_AUTH_CREDENTIAL]"
+    );
+
+    for name in ["user", "machine_id"] {
+        let refreshed = root.join("refreshed");
+        std::fs::write(&refreshed, "refreshed-222").unwrap();
+        assert_qoder_masked_race_refused(&subject, &journal, || {
+            std::fs::rename(&refreshed, login.join(name)).unwrap();
+        });
+    }
+
+    let opened = crate::local_transcript::read_local(&subject, None);
+    let refused = || load_qoder_auth_bindings_with(&opened, || {}).err().unwrap();
+    std::fs::remove_file(login.join("user")).unwrap();
+    std::fs::create_dir(login.join("user")).unwrap();
+    assert!(matches!(refused(), QoderAuthError::AuthChanged));
+    let moved = root.join("moved-login");
+    std::fs::rename(&login, &moved).unwrap();
+    std::fs::write(&login, "not a directory").unwrap();
+    assert!(matches!(refused(), QoderAuthError::AuthChanged));
+    std::fs::remove_file(&login).unwrap();
+    std::fs::remove_dir(moved.join("user")).unwrap();
+    std::os::unix::fs::symlink(&moved, &login).unwrap();
+    assert!(matches!(refused(), QoderAuthError::AuthChanged));
 }

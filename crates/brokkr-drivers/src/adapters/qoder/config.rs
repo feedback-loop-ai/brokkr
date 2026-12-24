@@ -4,8 +4,8 @@
 
 use std::fs;
 use std::io::{self, Read, Write};
-use std::os::fd::OwnedFd;
-use std::os::unix::fs::PermissionsExt;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{fstat, openat, FileType, Mode, OFlags, CWD};
@@ -28,6 +28,14 @@ const AUTH_FILES: [&str; 6] = [
     "account.json",
 ];
 
+/// The directory under the config root where Qoder CLI keeps its browser
+/// login.
+const AUTH_DIR: &str = ".auth";
+
+/// Exact files Qoder needs from [`AUTH_DIR`]. Everything else there, such as
+/// `dynamic-error-codes.json`, is never staged.
+const NESTED_AUTH_FILES: [&str; 2] = ["user", "machine_id"];
+
 pub(crate) fn operator_dir_from(home: Option<PathBuf>) -> Option<PathBuf> {
     home.map(|home| home.join(".qoder"))
 }
@@ -44,7 +52,7 @@ pub(crate) fn operator_dir() -> Option<PathBuf> {
 /// `config_dir`, returning empty when none exist and failing closed on a
 /// non-regular or unreadable entry.
 pub fn auth_bindings(config_dir: &Path) -> Result<Vec<BoundSecret>, io::Error> {
-    let dir = open_auth_dir(config_dir, true)?
+    let dir = open_auth_dir(CWD, config_dir, true)?
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "qoder config dir not found"))?;
     let entries = read_dir_secrets(&dir)?;
     Ok(entries
@@ -53,12 +61,13 @@ pub fn auth_bindings(config_dir: &Path) -> Result<Vec<BoundSecret>, io::Error> {
         .collect())
 }
 
-fn open_auth_dir(path: &Path, nofollow: bool) -> io::Result<Option<OwnedFd>> {
+/// Open the directory `path` names from `base`, or `None` when it is absent.
+fn open_auth_dir(base: BorrowedFd<'_>, path: &Path, nofollow: bool) -> io::Result<Option<OwnedFd>> {
     let mut flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
     if nofollow {
         flags |= OFlags::NOFOLLOW;
     }
-    match openat(CWD, path, flags, Mode::empty()) {
+    match openat(base, path, flags, Mode::empty()) {
         Ok(fd) => Ok(Some(fd)),
         Err(Errno::NOENT) => Ok(None),
         Err(Errno::LOOP) | Err(Errno::NOTDIR) => {
@@ -87,15 +96,47 @@ fn read_auth_file_at(dir: &OwnedFd, name: &str) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// Read secret entries from any exact [`AUTH_FILES`] regular file in `dir`.
+/// Read secret entries from any exact [`AUTH_FILES`] regular file in `dir`
+/// and any exact [`NESTED_AUTH_FILES`] regular file in its [`AUTH_DIR`].
 fn read_dir_secrets(dir: &OwnedFd) -> Result<Vec<(&'static str, Vec<u8>)>, io::Error> {
     let mut secrets = Vec::new();
-    for name in AUTH_FILES {
-        if let Some(bytes) = read_auth_file_at(dir, name)? {
-            collect_secrets(&bytes, &mut secrets);
-        }
+    let mut collect = |_: &str, bytes: &[u8]| {
+        collect_secrets(bytes, &mut secrets);
+        Ok(())
+    };
+    each_auth_file(dir, &AUTH_FILES, &mut collect)?;
+    if let Some(nested) = open_auth_dir(dir.as_fd(), Path::new(AUTH_DIR), true)? {
+        each_auth_file(&nested, &NESTED_AUTH_FILES, &mut collect)?;
     }
     Ok(secrets)
+}
+
+/// Hand `take` the name and bytes of each of `names` that stands in `dir`.
+fn each_auth_file(
+    dir: &OwnedFd,
+    names: &[&str],
+    take: &mut dyn FnMut(&str, &[u8]) -> io::Result<()>,
+) -> io::Result<()> {
+    for name in names {
+        if let Some(bytes) = read_auth_file_at(dir, name)? {
+            take(name, &bytes)?;
+        }
+    }
+    Ok(())
+}
+
+/// The staged [`AUTH_DIR`] under the config root held as `staged`: made when
+/// absent, never entered through a link, and owner-only either way.
+fn private_auth_dir(config_dir: &Path, staged: &OwnedFd) -> io::Result<PathBuf> {
+    let path = config_dir.join(AUTH_DIR);
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&path)?;
+    let dir = open_auth_dir(staged.as_fd(), Path::new(AUTH_DIR), true)?
+        .ok_or(io::Error::from(io::ErrorKind::NotFound))?;
+    fs::File::from(dir).set_permissions(fs::Permissions::from_mode(0o700))?;
+    Ok(path)
 }
 
 /// Stage minimal auth files from `operator` into `config_dir` and return the
@@ -108,19 +149,27 @@ pub(crate) fn stage_auth(
 ) -> Result<Vec<(&'static str, Vec<u8>)>, io::Error> {
     fs::set_permissions(config_dir, fs::Permissions::from_mode(0o700))?;
     let staged_dir =
-        open_auth_dir(config_dir, true)?.ok_or(io::Error::from(io::ErrorKind::NotFound))?;
+        open_auth_dir(CWD, config_dir, true)?.ok_or(io::Error::from(io::ErrorKind::NotFound))?;
     let mut secrets = read_dir_secrets(&staged_dir)?;
     let Some(operator) = operator else {
         return Ok(secrets);
     };
-    let Some(operator_dir) = open_auth_dir(operator, false)? else {
+    let Some(operator_dir) = open_auth_dir(CWD, operator, false)? else {
         return Ok(secrets);
     };
-    for name in AUTH_FILES {
-        if let Some(bytes) = read_auth_file_at(&operator_dir, name)? {
-            write_private(&config_dir.join(name), &bytes)?;
-            collect_secrets(&bytes, &mut secrets);
-        }
+    let mut stage = |target: PathBuf, bytes: &[u8]| {
+        write_private(&target, bytes)?;
+        collect_secrets(bytes, &mut secrets);
+        Ok(())
+    };
+    each_auth_file(&operator_dir, &AUTH_FILES, &mut |name, bytes| {
+        stage(config_dir.join(name), bytes)
+    })?;
+    if let Some(nested) = open_auth_dir(operator_dir.as_fd(), Path::new(AUTH_DIR), true)? {
+        let staged = private_auth_dir(config_dir, &staged_dir)?;
+        each_auth_file(&nested, &NESTED_AUTH_FILES, &mut |name, bytes| {
+            stage(staged.join(name), bytes)
+        })?;
     }
     Ok(secrets)
 }

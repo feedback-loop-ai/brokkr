@@ -11,6 +11,7 @@ use crate::adapters::refusal::{advertises_probe, provider_name};
 use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::RefusalClass;
 
+mod auth;
 mod billing;
 mod boxed;
 pub(crate) mod kept;
