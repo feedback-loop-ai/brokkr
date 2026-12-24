@@ -342,8 +342,9 @@ impl Session {
     }
 }
 
-/// The end SIGTERM, SIGINT or SIGHUP gives a server from here on: its
-/// session's tree is removed, once it has one, and the process exits.
+/// The end SIGTERM, SIGINT or SIGHUP gives a server from here on: a Git
+/// question still running is ended with its tree, the session's tree is
+/// removed, once it has one, and the process exits.
 /// Observed before the server's first Git question, which would otherwise
 /// take the signals and exit beside the removal (#1088).
 pub struct Termination(Arc<Mutex<Option<(PathBuf, Removal)>>>);
@@ -359,10 +360,12 @@ impl Termination {
             // `forever` ends only when the handle is closed, and nothing
             // closes it: the first item is the first signal.
             let signal = signals.forever().next().unwrap_or(SIGTERM);
-            if let Some((dir, removal)) = ending.tree().take() {
-                removal.remove(&dir);
-            }
-            std::process::exit(code(signal));
+            brokkr_protocol::process::stop_and_exit(|| {
+                if let Some((dir, removal)) = ending.tree().take() {
+                    removal.remove(&dir);
+                }
+                code(signal)
+            })
         });
         Ok(observed)
     }

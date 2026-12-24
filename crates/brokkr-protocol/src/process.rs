@@ -91,6 +91,15 @@ pub fn tree_settled() -> bool {
     }
 }
 
+/// The end of a process that answers its own stop signals and asks Git
+/// questions: every question still running is ended with its tree, as the
+/// engine's stop ends its attempts, no other starts, and then `last` runs
+/// and gives the exit status. One not proven over is said on stderr, and
+/// exits with the engine's status for that, once `last` ran.
+pub fn stop_and_exit(last: impl FnOnce() -> i32) -> ! {
+    attempts::stop_and_exit(Host::REAL, last)
+}
+
 #[derive(Debug, Error)]
 pub enum SpawnError {
     #[error("driver command is empty")]

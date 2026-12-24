@@ -533,8 +533,9 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
 
 /// #1088: a server still waiting on Git for its place, here over a FIFO its
 /// repository's configuration includes, is ended by the signal and not by the
-/// question's deadline. Mutation: the signal answered only once a session
-/// stands.
+/// question's deadline, and leaves no Git behind. Mutation: the signal
+/// answered only once a session stands, or the exit without the question's
+/// end.
 #[test]
 fn a_server_whose_placement_git_stalls_ends_at_the_signal() {
     use std::os::unix::fs::OpenOptionsExt;
@@ -572,6 +573,8 @@ fn a_server_whose_placement_git_stalls_ends_at_the_signal() {
     };
     assert_eq!(ended.code(), Some(143));
     assert!(!sessions(tmp.path()).exists(), "no session was made");
+    let read = writer.open(&included).map_err(|error| error.raw_os_error());
+    assert_eq!(read.err(), Some(Some(libc::ENXIO)), "Git still reads it");
 }
 
 /// #1091 ar4, A4: a server started under umask 0777 makes its lock 0600,
