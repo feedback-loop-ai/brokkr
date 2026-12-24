@@ -102,6 +102,10 @@ credential string values from both already-staged and operator auth files
 join the attempt's secret mask across stdout, stderr, refusals, result
 artifacts and local transcript reads.
 
+The login the CLI keeps under `.auth/` is staged too: `.auth/user` and
+`.auth/machine_id` alone ([reported on
+1.1.92](qoder-cli-1-1.md#the-login-under-auth)).
+
 ## The transcript reader
 
 The kept `<UUID>.jsonl` file is read by `brokkr-view` as `qoder-session`:

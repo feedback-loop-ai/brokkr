@@ -115,3 +115,22 @@ to confirm a rejoin.
   a silent unconfirmed rejoin.
 - `brokkr doctor` reports 1.2.1 alongside the 1.1.95 MCP shapes, and any
   removed or substituted shape refuses as before.
+
+## Addendum — 2026-12-24, proposed: the login under `.auth`
+
+Qoder CLI 1.1.92 keeps its browser login in `~/.qoder/.auth/user` and
+`~/.qoder/.auth/machine_id`, neither of which ruling 2 names, so a kept seat
+started signed out
+([the record](../evidence/adapters/qoder-cli-1-1.md#the-login-under-auth)).
+The ruling below continues the main list.
+
+8. `.auth/user` and `.auth/machine_id` join ruling 2's exact files. They are
+   staged into `<config-dir>/.auth/`, the directory at `0700` and the files at
+   `0600`, and both join the mask. Nothing else under `.auth/` is staged. A
+   `.auth` that is a link or no directory, or a member that is a link or no
+   regular file, refuses the seat, in the operator's root and in the kept one.
+   A transcript read holds both files' identities across the read, as it holds
+   the top-level files'.
+   **Enforcement binding:** `adapters::qoder::tests::auth`,
+   `drivers::qoder::tests::kept::qoder_driver_stages_and_masks_the_nested_login`
+   and `local_transcript::mask::tests::qoder_nested_login_is_masked_and_held_across_the_read`.

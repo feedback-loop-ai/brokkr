@@ -558,7 +558,8 @@ adapter maps are plain ids.
 **Kept sessions (level 2).** A qoder seat whose adapter declares
 `record_kinds` (`qoder-session`) keeps its session under the engine's
 keyed run-local scratch home. The driver stages only the operator's
-minimal `~/.qoder` auth files (`~/.qoder/auth.json`, `~/.qoder/credentials.json`, `~/.qoder/token.json`, `~/.qoder/login.json`, `~/.qoder/oauth.json`, `~/.qoder/account.json`) into that
+minimal `~/.qoder` auth files (`~/.qoder/auth.json`, `~/.qoder/credentials.json`, `~/.qoder/token.json`, `~/.qoder/login.json`, `~/.qoder/oauth.json`, `~/.qoder/account.json`, and the browser login
+`~/.qoder/.auth/user` with `~/.qoder/.auth/machine_id`) into that
 `--config-dir`, owner-only at `0700`/`0600`, never mutating `~/.qoder`,
 and adds their credential strings to the attempt's mask. A cold kept
 turn passes `--session-id <UUID>`; `system/init` must name that exact
