@@ -61,6 +61,7 @@ fn carried(argv: &[String]) -> String {
 /// would differ; hands then refuses the box by that source.
 #[test]
 fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
+    crate::engine::tests::own_engine!();
     let host = Host::new();
     for leased in [true, false] {
         let (_dir, mut engine, spec, pad) = boxed_seat();
@@ -221,6 +222,7 @@ fn reach_from(writers: &[(HandsSpec, Reach)]) -> &hands::Sealed {
 /// never a box that hides nothing.
 #[test]
 fn a_reservation_sealed_without_the_store_no_longer_reads() {
+    crate::engine::tests::own_engine!();
     for older in [None, Some("/sealed/before/ruling-17/secrets.env")] {
         let host = Host::new();
         let (_dir, mut engine, _, _) = boxed_seat();

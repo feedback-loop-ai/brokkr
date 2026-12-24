@@ -136,6 +136,7 @@ fn an_included_config_a_seat_made_a_fifo_is_waited_on_once() {
 /// Mutation: `docs_class` asking for the class past an unanswered pin.
 #[test]
 fn a_stalled_repository_declares_no_docs_class_after_one_wait() {
+    own_engine!();
     use brokkr_hands::hands::corpus::stall_alternate_chain;
     let stalls: [fn(&Path); 2] = [
         |repo| drop(stall_included_config(repo)),

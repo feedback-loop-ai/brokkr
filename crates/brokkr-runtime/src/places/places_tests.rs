@@ -1665,6 +1665,7 @@ fn git_ignored_refuses_unclassifiable_git_entry_and_poisoned_commondir() {
 /// a stall with a failed status.
 #[test]
 fn a_stalled_bundle_repository_refuses_the_ignore_question_after_one_wait() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{fifo, stall_included_config, stalled};
     let stalls: [fn(&Path); 2] = [
         |repo| drop(stall_included_config(repo)),

@@ -5,7 +5,7 @@ use super::*;
 use crate::hands::private_common::slice2_tests::{commit_in_private_wt, git_ok, LinkedPair};
 
 fn not_found() -> String {
-    std::io::Error::from(rustix::io::Errno::NOENT).to_string()
+    "git could not start: entity not found".to_string()
 }
 
 fn owned(args: &[&str]) -> Vec<String> {

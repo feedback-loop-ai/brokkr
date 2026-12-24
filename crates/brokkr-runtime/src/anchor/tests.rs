@@ -896,6 +896,7 @@ fn unanswered<T: std::fmt::Debug>((answer, waited): (Result<T, AnchorError>, usi
 /// reading an unanswered question as no answer.
 #[test]
 fn a_stalled_repository_refuses_the_anchor_after_one_wait() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{
         stall_alternate_chain, stall_branch, stall_included_config, stalled,
     };

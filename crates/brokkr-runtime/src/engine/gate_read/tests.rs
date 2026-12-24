@@ -1789,6 +1789,7 @@ fn waited_on_once(stall: fn(&Path), delta_reads_it: bool) {
 
 #[test]
 fn a_stalled_included_config_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::stall_included_config;
     waited_on_once(|repo| drop(stall_included_config(repo)), true);
 }
@@ -1796,10 +1797,12 @@ fn a_stalled_included_config_is_waited_on_once_by_each_observation() {
 /// A delta names both its commits, so no question of it reads the branch.
 #[test]
 fn a_stalled_branch_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
     waited_on_once(brokkr_hands::hands::corpus::stall_branch, false);
 }
 
 #[test]
 fn a_stalled_object_store_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
     waited_on_once(brokkr_hands::hands::corpus::stall_alternate_chain, true);
 }

@@ -513,6 +513,7 @@ fn keep_refs_never_lazy_fetches_through_repository_transport() {
 /// unanswered question with an empty output.
 #[test]
 fn a_stalled_repository_refuses_every_keep_ref_question_after_one_wait() {
+    crate::engine::tests::own_engine!();
     use brokkr_hands::hands::corpus::{stall_alternate_chain, stall_included_config, stalled};
     // A Git that lists the names of refs alone opens no object store.
     type Stall = fn(&Path);
