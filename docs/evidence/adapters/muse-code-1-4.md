@@ -436,6 +436,24 @@ kept no capture. The tests rebuild them from `seat-hook-gate-updated`.
   durable form of the snapshot; and the `parallel_profile` of a `read_file` call. The report gives
   neither the argv nor the error of its turns.
 
+### Stored outputs
+
+- **Every recorded artifact is a patch.** The `tool_output_ref` rows here, in streams, a session log
+  and an export, all come from `write_file`: `kind` is `tool_patch`, `media_type` is
+  `application/json` and `patch_summary` is `{added, files, removed}`.
+- **A large `bash` output is stored too.** The controller reported it from live 1.4.28 reviews on
+  2026-12-24, for a `git diff`, and kept no capture. The stdout row is
+  `task.lifecycle.tool_output_ref`, and its `output_ref` has `byte_len` 254618, `digest` null, `id`
+  `bash-<task_id>-<call_id>`, `kind` `bash`, `media_type` `application/octet-stream`, and a `path`
+  and `uri` that end in `<call_id>-bash.txt`. It has no `patch_summary`.
+- **Two checks refused it**: the schema required `patch_summary`, and an artifact ID was read only
+  with the prefix `tool_patch-`. In both kinds the ID is `<kind>-<task_id>-<call_id>` and the file
+  is `<call_id>-<kind>` with an extension.
+- `read_file` was reported to store a large output the same way, without its row.
+- **Not recorded**: the size at which Muse stores an output, the `output_ref` of a `read_file` call,
+  the session log and export rows of either, and the text such a call's `output` and `tool.result`
+  rows carry. The tests add the reported `output_ref` to calls of `seat-hook-gate-updated`.
+
 ## MCP isolation (SI2)
 
 `muse-code-1-4/tools/sentinel_mcp.py <scope>` is a stdio MCP server. It appends `start <scope> pid ppid cwd` to

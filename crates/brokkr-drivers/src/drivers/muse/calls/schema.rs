@@ -705,6 +705,14 @@ pub(super) fn row(
     })
 }
 
+/// The row type `row` names, in the schema's own words, or `None` where stdout
+/// has no such row.
+pub(in super::super) fn known_tag(row: &Value) -> Option<&'static str> {
+    rows(JsonSource::Stream)
+        .map(|spec| spec.tag)
+        .find(|tag| row["payload_type"] == *tag)
+}
+
 pub(super) fn has_tag(source: JsonSource, tag: &str) -> bool {
     rows(source).any(|spec| spec.tag == tag)
 }

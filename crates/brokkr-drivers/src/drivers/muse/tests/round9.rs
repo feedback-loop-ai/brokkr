@@ -51,7 +51,7 @@ fn round9_c1_deleting_exit_code_from_every_source_refuses() {
         parsed.as_object_mut().unwrap().remove("exit_code");
     });
     assert!(
-        matches!(turn.audit(), Err(Error::Row)),
+        matches!(turn.audit(), Err(Error::Row(_))),
         "deleting required exit_code from every source must refuse in production"
     );
 
@@ -75,7 +75,7 @@ fn round9_c1_profile_id_boolean_refuses_in_every_source() {
         |row| row["payload_type"] == "run.model.configured",
         |row| row["payload"]["profile_id"] = json!(true),
     );
-    assert!(matches!(stdout_bad.audit(), Err(Error::Row)));
+    assert!(matches!(stdout_bad.audit(), Err(Error::Row(_))));
 
     // 2. session log run.model.configured
     let mut session_bad = RecordedTurn::read();
@@ -375,7 +375,7 @@ fn round9_c1_wrapper_body_and_step_edge_cases_refuse() {
     let mut ev = Evidence::default();
     assert!(matches!(
         ev.record(&bad_body, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 
     let mut task_on_ignored = RecordedTurn::read();

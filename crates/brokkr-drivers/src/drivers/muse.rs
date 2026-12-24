@@ -1,6 +1,7 @@
 //! Muse Code's provisional, unboxed level-one driver.
 
 mod calls;
+mod fault;
 mod fold;
 pub(crate) mod gate;
 mod launch;
@@ -24,6 +25,7 @@ use crate::adapters::{Invocation, LaunchTerminal};
 use crate::overrides::Override;
 use crate::{secret, PreSessionRefusal, RefusalClass};
 
+use fault::{Check, RowFault};
 use fold::Fold;
 pub(crate) use launch::binary;
 use launch::Plan;
@@ -33,8 +35,8 @@ pub(super) const EFFORT_FLAG: &str = "--reasoning-effort";
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
-    #[error("muse wrote an unreadable stream row")]
-    Row,
+    #[error("muse wrote an unreadable stream row: {0}")]
+    Row(RowFault),
     #[error("muse stream does not name one session in the measured schema")]
     Session,
     #[error("muse stream ended without a model configuration")]
@@ -268,7 +270,7 @@ fn turn_on(
 
 fn complete_stream(turn: &Turn) -> Result<(), Error> {
     if turn.unread {
-        return Err(Error::Row);
+        return Err(Error::row(Check::Unread));
     }
     if !matches!(turn.captured.end(), StderrEnd::Eof) {
         return Err(Error::Stderr);

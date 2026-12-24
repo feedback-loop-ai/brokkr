@@ -348,7 +348,7 @@ fn round11_f2_honest_failure_chunk_refuses_tool_failed_or_non_json_plain_text() 
         "tool denied: this action needs approval in this headless run",
     ] {
         assert!(
-            matches!(with_stdout_chunk(chunk), Err(Error::Row)),
+            matches!(with_stdout_chunk(chunk), Err(Error::Row(_))),
             "chunk={chunk}"
         );
     }
@@ -433,7 +433,7 @@ fn round11_f2_write_file_byte_count_must_match_recorded_form_and_committed_conte
             row["payload"]["event"]["chunk"] = json!(bad_text);
         });
         assert!(
-            matches!(stdout_bad.audit(), Err(Error::Row)),
+            matches!(stdout_bad.audit(), Err(Error::Row(_))),
             "stdout chunk={bad_text}"
         );
     }

@@ -13,6 +13,7 @@ use super::super::wire::{self, JsonSource, PreWorkRow};
 use super::super::Error;
 use super::corpus::{CorpusKind, Disposition, EQUALITY_CORPUS};
 use super::live_tools::{reported_todo_rows, TODO_ROW};
+use super::output_refs::reported_output_rows;
 use super::round6::{assert_evidence_error, line_with, RecordedTurn};
 use super::synth::synth_ran_task;
 use super::{envelope, folded, recording, PIN, UPDATED_SESSION};
@@ -925,6 +926,27 @@ fn observe_reported_todo_snapshot(corpus: &mut ObservedCorpus) {
     corpus.observe_rows(&rows, JsonSource::Stream);
 }
 
+/// The reported `output_ref` of a large `bash` output, on stdout and in its
+/// ruled durable twin (decision 0173 ruling 14). It alone has no
+/// `patch_summary`: the first capture of one must replace these rows.
+fn observe_reported_output_refs(corpus: &mut ObservedCorpus) {
+    let [stream, session] = reported_output_rows();
+    for (raw, source) in [
+        (stream, JsonSource::Stream),
+        (session, JsonSource::SessionLog),
+    ] {
+        let rows = iter_ndjson_rows(&raw);
+        let spec = envelope_row_parts(&rows[0]);
+        let recorded = &corpus.rows[&(spec.0.into(), spec.1.into(), spec.2.into())];
+        let refs = &recorded.nested["output_ref"];
+        assert_eq!(
+            refs.counts["patch_summary"], refs.instances,
+            "a recording now shows an output without a patch summary: drop the reported rows"
+        );
+        corpus.observe_rows(&rows, source);
+    }
+}
+
 fn assert_gate_and_decisions_equal_record() {
     let mut obs_hook = ObservedObject::default();
     let mut obs_decisions = ObservedObject::default();
@@ -988,6 +1010,7 @@ fn muse_tables_equal_the_record() {
     observe_recorded_sources(&mut corpus);
     observe_ruled_task_failure(&mut corpus);
     observe_reported_todo_snapshot(&mut corpus);
+    observe_reported_output_refs(&mut corpus);
 
     corpus
         .env
@@ -1196,7 +1219,7 @@ fn round8_a1_task_failed_named_only_through_task_stream_id_refuses() {
         .join("\n");
     assert!(rewritten);
     assert!(
-        matches!(turn.audit(), Err(Error::Row)),
+        matches!(turn.audit(), Err(Error::Row(_))),
         "missing required task_id refuses at production schema edge"
     );
     // An unknown row naming a task only through task_stream.id still hits has_task.
@@ -1511,7 +1534,7 @@ fn round8_a8_malformed_json_and_decoder_error_branches_bind() {
     .unwrap();
     assert!(matches!(
         ev.record(&bad_text, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 }
 
@@ -1593,7 +1616,7 @@ fn round8_a8_string_list_invalid_fields_and_float_refuse() {
         let row = parse_env(session, tag, payload);
         let mut bad = Evidence::default();
         assert!(
-            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row)),
+            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row(_))),
             "{row}"
         );
     }
@@ -1641,7 +1664,7 @@ fn round8_a8_binding_graph_and_wrapper_type_branches_bind() {
     bad_wrapper["sequence"] = json!("not-an-int");
     assert!(matches!(
         ev.record(&bad_wrapper, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 
     // 4. Artifact URI hidden inside an ignored metadata field hits mentions_call("uri").
@@ -1703,7 +1726,7 @@ fn round8_a8_binding_graph_and_wrapper_type_branches_bind() {
         );
         let mut bad = Evidence::default();
         assert!(
-            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row)),
+            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row(_))),
             "{row}"
         );
     }

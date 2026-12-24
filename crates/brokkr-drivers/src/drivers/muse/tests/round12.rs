@@ -410,13 +410,13 @@ fn round12_g2_read_file_output_must_match_recorded_header_newline_and_numbered_l
             target["payload"]["event"]["chunk"] = json!(bad);
         });
         assert!(
-            matches!(chunk_err, Some(Error::Row)),
+            matches!(chunk_err, Some(Error::Row(_))),
             "expected Err(Error::Row) for malformed read_file chunk {bad:?}, got {chunk_err:?}"
         );
 
         let result_err = fold_bad_read_file_result(&raw, bad);
         assert!(
-            matches!(result_err, Some(Error::Row)),
+            matches!(result_err, Some(Error::Row(_))),
             "expected Err(Error::Row) for malformed read_file tool.result {bad:?}, got {result_err:?}"
         );
     }
@@ -1169,7 +1169,7 @@ fn round13_read_file_window_enforces_consecutive_start_default_limit_and_overflo
     for bad in bad_windows {
         let err = fold_bad_read_file_result(&raw, bad);
         assert!(
-            matches!(err, Some(Error::Row)),
+            matches!(err, Some(Error::Row(_))),
             "expected Err(Error::Row) for invalid/overflowing read_file window {bad:?}, got {err:?}"
         );
     }

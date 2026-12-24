@@ -679,10 +679,10 @@ fn muse_pre_spawn_refuses_seat_secret_bindings_that_replace_engine_configuration
 fn b1_non_object_json_and_bad_record_types_refuse() {
     let (_, id, _) = synth_audit_fixture();
     let mut f = Fold::default();
-    assert!(matches!(f.read(b"[]", PIN), Err(Error::Row)));
+    assert!(matches!(f.read(b"[]", PIN), Err(Error::Row(_))));
     assert!(matches!(
         f.read(br#"{"schema_version":"bad"}"#, PIN),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
     assert!(matches!(
         proof::read_session_log(&mut (&b"[]"[..]), id, PIN),

@@ -456,7 +456,7 @@ fn round6_null_optional_result_facts_refuse_and_empty_workspace_row_refuses() {
         |row| row["payload_type"] == "tool.result" && row["payload"]["correlation_facts"].is_null(),
         |row| row["payload"]["correlation_facts"] = Value::Null,
     );
-    assert!(matches!(null_facts.audit(), Err(Error::Row)));
+    assert!(matches!(null_facts.audit(), Err(Error::Row(_))));
 }
 
 #[test]
@@ -645,7 +645,7 @@ fn round6_unknown_result_outcome_refuses() {
             row["payload"]["correlation_facts"]["outcome"] = json!("unknown");
         },
     );
-    assert!(matches!(turn.audit(), Err(Error::Row)));
+    assert!(matches!(turn.audit(), Err(Error::Row(_))));
 }
 
 fn response_indices(turn: &mut RecordedTurn) -> Vec<usize> {

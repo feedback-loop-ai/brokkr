@@ -223,7 +223,7 @@ fn round7_v1_task_binding_conflicts_and_bad_task_kinds_refuse() {
             row["payload"]["event"]["task_kind"] = json!("mystery.kind");
         },
     );
-    assert!(matches!(bad_kind.audit(), Err(Error::Row)));
+    assert!(matches!(bad_kind.audit(), Err(Error::Row(_))));
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn round7_v1_duplicate_output_unknown_task_row_and_missing_terminal_refuse() {
         .to_owned();
     dup_out.stdout.push_str(&out_line);
     dup_out.stdout.push('\n');
-    assert!(matches!(dup_out.audit(), Err(Error::Row)));
+    assert!(matches!(dup_out.audit(), Err(Error::Row(_))));
 
     let mut unknown_row = RecordedTurn::read();
     unknown_row.stdout.push_str(&envelope(
@@ -311,7 +311,7 @@ fn round7_v2_stdout_producer_response_ids_identify_steps() {
     let ids = stream_response_ids(&dup.stdout);
     assert_eq!(ids.len(), 7);
     rewrite_status_response_id(&mut dup.stdout, &ids[1], &ids[0]);
-    assert!(matches!(dup.audit(), Err(Error::Row)));
+    assert!(matches!(dup.audit(), Err(Error::Row(_))));
 
     let mut bogus = RecordedTurn::read();
     rewrite_status_response_id(&mut bogus.stdout, &ids[1], "resp_bogus_stdout_step");
@@ -321,7 +321,7 @@ fn round7_v2_stdout_producer_response_ids_identify_steps() {
     line_with(&mut missing.stdout, is_succeeded, |row| {
         row["payload"]["event"]["details"]["facets"] = json!([]);
     });
-    assert!(matches!(missing.audit(), Err(Error::Row)));
+    assert!(matches!(missing.audit(), Err(Error::Row(_))));
 
     let mut conflict = RecordedTurn::read();
     line_with(&mut conflict.stdout, is_succeeded, |row| {
@@ -330,7 +330,7 @@ fn round7_v2_stdout_producer_response_ids_identify_steps() {
             .unwrap()
             .push(json!({"kind": "producer", "detail": {"response_id": "resp_conflict"}}));
     });
-    assert!(matches!(conflict.audit(), Err(Error::Row)));
+    assert!(matches!(conflict.audit(), Err(Error::Row(_))));
 }
 
 #[test]
@@ -343,7 +343,7 @@ fn round7_v3_outcome_word_terminal_is_valid_only_at_task_completion() {
             row["payload"]["correlation_facts"]["outcome"] = json!("terminal");
         },
     );
-    assert!(matches!(corr.audit(), Err(Error::Row)));
+    assert!(matches!(corr.audit(), Err(Error::Row(_))));
 
     let mut result_status = RecordedTurn::read();
     line_with(
@@ -356,7 +356,7 @@ fn round7_v3_outcome_word_terminal_is_valid_only_at_task_completion() {
             row["payload"]["text"] = json!(body.to_string());
         },
     );
-    assert!(matches!(result_status.audit(), Err(Error::Row)));
+    assert!(matches!(result_status.audit(), Err(Error::Row(_))));
 
     let mut effect_kind = RecordedTurn::read();
     line_with(
@@ -740,7 +740,7 @@ fn assert_missing_scope_id_rows_refuse(session: Uuid) {
                 "{row}: {err:?}"
             );
         } else {
-            assert!(matches!(err, Error::Row), "{row}: {err:?}");
+            assert!(matches!(err, Error::Row(_)), "{row}: {err:?}");
         }
     }
 }
