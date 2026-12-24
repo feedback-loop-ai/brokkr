@@ -984,11 +984,18 @@ fn stop_on_signals(host: Host, takes: fn(libc::sighandler_t) -> bool) {
     let mut signals = Signals::new(signals).expect("the engine's stop signals register");
     std::thread::spawn(move || {
         let signal = signals.forever().next().unwrap_or(SIGTERM);
-        // Held to the exit, so no attempt registers after the sweep.
-        let mut live = live();
-        let status = stop(&mut live, host).map_or_else(unproven, |()| 128 + signal);
-        std::process::exit(status)
+        stop_and_exit(host, || 128 + signal)
     });
+}
+
+/// End every live attempt, then run `last` and exit with the status it
+/// gives, or, once it ran, with `UNPROVEN_STOP`.
+pub(super) fn stop_and_exit(host: Host, last: impl FnOnce() -> i32) -> ! {
+    // Held to the exit, so no attempt registers after the sweep.
+    let mut live = live();
+    let stopped = stop(&mut live, host);
+    let status = last();
+    std::process::exit(stopped.map_or_else(unproven, |()| status))
 }
 
 /// Kill every live attempt, then wait up to the settle bound for the
