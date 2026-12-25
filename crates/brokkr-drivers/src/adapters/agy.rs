@@ -592,7 +592,11 @@ fn concluded(
         unread,
     } = ended;
     fold.unreadable(unread);
-    let signed_out = fold.signed_out() || Observed::of(captured.bytes()).said(fold::SIGNED_OUT);
+    let observed = Observed::of(captured.bytes());
+    let signed_out = fold.signed_out() || observed.said(fold::SIGNED_OUT);
+    let quota_on_stderr = (exit_code != 0)
+        .then(|| fold::quota::from_stderr(&observed, bindings))
+        .flatten();
     let result_file = super::lost::ResultFile::observe(input);
     let result_exists = result_file.exists();
     let began_work = fold.worked();
@@ -618,7 +622,7 @@ fn concluded(
             result_exists,
         };
     }
-    let verdict = fold.verdict(exit_code, signed_out);
+    let verdict = fold.verdict_with(exit_code, signed_out, quota_on_stderr);
     let delivered = clean && result_file.delivered();
     let (refusal, answer) = match judged(verdict, began_work || delivered, bindings) {
         Ok(judged) => judged,

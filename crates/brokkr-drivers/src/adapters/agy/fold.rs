@@ -42,8 +42,10 @@ use super::super::{
 };
 use crate::PreSessionRefusal;
 
+pub(super) mod quota;
 mod wire;
 
+use quota::{QuotaRefusal, ResultQuota};
 pub(super) use wire::{read_conversation_id, Conversation, Event};
 use wire::{Ending, Init, Row, Status, Step, StepState, StepType, Tags, Usage};
 
@@ -170,6 +172,8 @@ pub(super) struct AgyFold<'a> {
     rows: bool,
     /// Whether the first typed result's error said agy is signed out.
     signed_out: bool,
+    /// Quota and reset facts from the first typed result's error.
+    quota: ResultQuota,
     /// The first typed result's status, [`named`], fault or none (L5).
     status: Option<String>,
     ending: Option<Ending>,
@@ -193,6 +197,7 @@ impl<'a> AgyFold<'a> {
             step_usage: Usage::default(),
             rows: false,
             signed_out: false,
+            quota: ResultQuota::None,
             status: None,
             ending: None,
             fault: None,
@@ -274,6 +279,7 @@ impl<'a> AgyFold<'a> {
         };
         if let (Row::Result(result), None) = (&row, &self.status) {
             self.signed_out = result.signed_out();
+            self.quota = quota::from_result(result, self.bindings);
             self.status = Some(self.named(result.status.word()));
         }
         match (&self.fault, &self.ending) {
@@ -471,15 +477,22 @@ impl<'a> AgyFold<'a> {
     }
 
     /// The turn's verdict once agy exited `exit_code`, `signed_out_on_stderr`
-    /// where its stderr held the signed-out words: the first that applies
-    /// (K2). A fault; agy signed out; its print timeout; any other non-zero
-    /// exit; a status that is not `SUCCESS`; no result; a pin no init
-    /// confirmed; an empty response; and only then the answer. A refusal
-    /// the driver stopped agy at reads no exit of agy's (L4).
-    pub(super) fn verdict(&self, exit_code: i32, signed_out_on_stderr: bool) -> Verdict {
+    /// where its stderr held the signed-out words, and `quota_on_stderr` where
+    /// a non-zero exit carried an `AGY_ERROR:` quota line: the first that
+    /// applies (K2). A fault; agy signed out; a quota refusal; its print
+    /// timeout; any other non-zero exit; a status that is not `SUCCESS`; no
+    /// result; a pin no init confirmed; an empty response; and only then the
+    /// answer. A refusal the driver stopped agy at reads no exit of agy's (L4).
+    pub(super) fn verdict_with(
+        &self,
+        exit_code: i32,
+        signed_out_on_stderr: bool,
+        quota_on_stderr: Option<QuotaRefusal>,
+    ) -> Verdict {
         let status = self.status.clone();
+        let quota = quota::resolve(&self.quota, quota_on_stderr);
         if let Some(fault) = &self.fault {
-            let timed_out = exit_code == 3;
+            let timed_out = exit_code == 3 && quota.is_none();
             return match fault {
                 Fault::Failed(failure) => failed(failure.clone(), Seen { status, timed_out }),
                 Fault::Refused(refused) => Verdict::Refused(refused.clone()),
@@ -491,6 +504,9 @@ impl<'a> AgyFold<'a> {
         };
         if self.signed_out || signed_out_on_stderr {
             return Verdict::Refused(signed_out(&seen));
+        }
+        if let Some(quota) = quota {
+            return Verdict::Refused(quota.into_refusal(&seen));
         }
         match exit_code {
             0 => {}
@@ -508,6 +524,11 @@ impl<'a> AgyFold<'a> {
             Status::Success if ending.response.trim().is_empty() => failed(Failure::Empty, seen),
             Status::Success => Verdict::Answer(ending.response.clone()),
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn verdict(&self, exit_code: i32, signed_out_on_stderr: bool) -> Verdict {
+        self.verdict_with(exit_code, signed_out_on_stderr, None)
     }
 
     /// The verdict of a turn agy exited `code` from, neither 0 nor 3: before
@@ -570,8 +591,8 @@ fn masked(text: &str, bindings: &[secret::BoundSecret], limit: usize) -> String 
 
 /// `text`, a word of agy's, as the driver's words name it (K3): [`masked`],
 /// and only then cut to its first [`NAMED`] characters. The one home of
-/// such a word: every status, denied action and served model the driver
-/// names is built here.
+/// such a word: every status, denied action, served model and quota reset
+/// time the driver names is built here.
 pub(super) fn named(text: &str, bindings: &[secret::BoundSecret]) -> String {
     masked(text, bindings, NAMED)
 }
