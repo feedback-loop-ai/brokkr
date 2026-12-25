@@ -445,8 +445,17 @@ fn assert_qoder_argv(dir: &Path, workdir: &str, log: &Path) {
 /// `Driver::of(kind).invoke(...)`.
 #[test]
 fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
-    let (dir, _op_home, work, _env) = crate::drivers::agy::tests::agy_work_env();
+    let dir = tempfile::tempdir().unwrap();
+    let op_home = crate::adapters::agy::tests::operator_home(dir.path());
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.set("HOME", &op_home);
     let workdir = work.to_str().unwrap();
+    let agy_dir = crate::adapters::agy::tests::workspace_tempdir();
+    let agy_work = agy_dir.path().join("work");
+    std::fs::create_dir(&agy_work).unwrap();
+    let agy_workdir = agy_work.to_str().unwrap();
 
     for &kind in AdapterKind::ALL {
         let log = dir.path().join(format!("{}.argv", kind.command_name()));
@@ -508,7 +517,7 @@ fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
                 assert_codex_resume_argv(dir.path(), workdir);
             }
             AdapterKind::Dsh => assert_dsh_argv(dir.path(), workdir, &log),
-            AdapterKind::Agy => assert_agy_argv(dir.path(), &work, workdir, &log),
+            AdapterKind::Agy => assert_agy_argv(dir.path(), &agy_work, agy_workdir, &log),
             AdapterKind::Qoder => assert_qoder_argv(dir.path(), workdir, &log),
             AdapterKind::Opencode => {} // The example is not shipped in any recipe.
             // The example has its own goldens and is not hired by a shipped recipe.

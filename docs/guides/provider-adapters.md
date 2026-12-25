@@ -1499,10 +1499,17 @@ filesystem root, refuses the launch, naming the path. Agy reads only
 within that range: its own walk up ends at the root or sooner, where the
 record measures (`git-root-*`), so the driver asks git nothing. The cost
 is a refusal for a path agy would not have read; it names the path, and removing it admits
-the seat. The check runs once, after the engine's HOME is made and
-directly before the CLI starts, and a seat it refuses leaves no HOME
-behind. A writer that plants a path after the check and before agy reads
-it is not refused; that window is narrowed, not closed (#1217).
+the seat. Walking top-down from the filesystem root to the resolved working
+directory, every directory in the chain must be a real directory (not a
+symbolic link) owned by the operator or root and writable by nobody else
+(sticky shared directories such as `/tmp` are refused, because another
+user can still create `.agents/` inside them), and any existing `.agents`
+entry must not be a symbolic link or a directory owned or writable by
+another user (#1217). That closes the cross-user race between the launch
+check and agy's start (a process running as the operator's own uid is
+outside what a driver check can exclude). The check runs after the
+engine's HOME is made and directly before any agy child (including
+`--version`) starts, and a seat it refuses leaves no HOME behind.
 
 The child runs in the resolved working directory, and its `PWD` is that
 path, set after the seat's secret bindings as HOME is. Agy walks up from
