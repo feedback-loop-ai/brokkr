@@ -3850,6 +3850,40 @@ evidence, and no boxed result is claimed.**
   C compiler. Nothing was linked or run for macOS, so the change to what a
   question reaps there is reasoned and not observed.
 
+### Round 13: the answer read against the review
+
+Commission `1088-landing-r13` read `git diff ca1e533f60..f32e85c4e0` against the
+nine findings. Eight were answered. `unanswered-cause-lost-refusal-cluster` was
+answered in part: a delta `gate_read` looks at its worktree again once its span
+is armed, and that look still called a Git that gave no answer a dirty worktree.
+It was refused either way. `ActiveGateRead` now keeps the cause, and the check of
+the armed span refuses with it. `covered.dirty` stays fail-closed.
+
+An arm asks about the same files first, so a file a seat left before it refuses
+the arm: a FIFO `.gitignore`, in the worktree or in a submodule, was tried and
+did. What the look can meet is a Git that stops answering after the arm.
+
+`a_delta_over_a_stalled_worktree_is_refused_as_unread` now covers that look. It
+failed on `f32e85c4e0`'s code with "worktree is now dirty or unreadable", and
+fails if an unanswered look is not recorded as dirty.
+
+Observed in the seat box, on Git 2.53.0:
+
+- At `f32e85c4e0`, the tests that hold the nine findings and the two modules of
+  stalled reads and questions beside them: `brokkr-runtime` 13, `brokkr-protocol`
+  16, `brokkr-hands` 4, `brokkr-cli` `ledger` 17, and the opener census, all
+  passed. `a_symlinked_commondir_refuses_the_box_at_build` is one of the four and
+  only skips here, so it is no evidence.
+- With the change: `brokkr-runtime` `gate_read`, `engine::heads`,
+  `engine::sequence`, `engine::verdict` and `engine::dispatch`, 263 passed.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings` and `bash quality/ratchet.sh
+  files`: clean.
+
+An approval gate still names an unanswered candidate `dirty-worktree`, and
+refuses it. Its codes are a closed, journaled set (`ApprovalGateProblemCode`) and
+the review did not name it, so another code is left as a follow-up.
+
 ### Pending
 
 - The full workspace suite, which the verify seat runs next, exact coverage,

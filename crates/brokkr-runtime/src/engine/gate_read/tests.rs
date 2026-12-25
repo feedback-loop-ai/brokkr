@@ -37,6 +37,10 @@ fn observe_git_diff(repo: &Path, prior_head: Option<&str>, trust: GitTrust) -> G
     super::observe_git_diff(repo, prior_head, trust, &mut objects)
 }
 
+fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
+    worktree_clean(repo, trust) == Ok(true)
+}
+
 fn write_patch_summary(
     repo: &Path,
     trust: GitTrust,
@@ -1302,7 +1306,8 @@ fn plan_for_existing_effect_reads_last_effect_requested_on_retry() {
 
 /// A delta whose worktree Git gives no answer of is refused with that cause,
 /// from the head's read and from the status after it, never as a moved head
-/// or a dirty worktree. Mutation: either read's cause dropped.
+/// or a dirty worktree; and so is one that stalls once its span was armed.
+/// Mutation: any of those reads' cause dropped.
 #[test]
 fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
     crate::engine::tests::own_engine!();
@@ -1314,9 +1319,13 @@ fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
     }];
     for stall in stalls {
         let (dir, repo, head) = init_repo_on_main();
-        let engine = gate_engine(dir.path(), &repo, "unread.db", "unread worktree");
+        let mut engine = gate_engine(dir.path(), &repo, "unread.db", "unread worktree");
         let plan = delta_plan(&head, &head, &[]);
         engine.verify_delta_dispatch_head(&plan).unwrap();
+        engine.active_gate_read = Some(ActiveGateRead::from_plan(&plan));
+        assert!(engine.begin_step_span(true, false).is_ok());
+        engine.observe_active_gate_read_cleanliness();
+        engine.verify_armed_delta_head(Span::Step).unwrap();
         stall(&repo);
         let (refused, waited) = stalled(|| engine.verify_delta_dispatch_head(&plan));
         let told = format!(
@@ -1325,7 +1334,17 @@ fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
              refusing stale delta dispatch (decision 0109)",
             repo.canonicalize().unwrap().display()
         );
+        assert_eq!(
+            (refused.unwrap_err().to_string(), waited),
+            (told.clone(), 1)
+        );
+        let (refused, waited) = stalled(|| {
+            engine.observe_active_gate_read_cleanliness();
+            engine.verify_armed_delta_head(Span::Step)
+        });
         assert_eq!((refused.unwrap_err().to_string(), waited), (told, 1));
+        // What the visit covered is not recorded clean either.
+        assert!(engine.active_gate_read.unwrap().worktree_dirty);
     }
 }
 
