@@ -54,7 +54,7 @@ mod support;
 use late::{late, refusing_exchange, Late, LATE};
 pub(in crate::engine) use support::{
     acknowledge, boxed_claim, broken, child_lock, dead_group, isolated, planted_drivers,
-    quarantined, quarantined_drivers, unacknowledged, Fixture, LiveGroup,
+    quarantined, quarantined_drivers, unacknowledged, unboxed_lease, Fixture, LiveGroup,
 };
 // U8a2b's proofs read the mount table, which only Linux has (decision 0063).
 #[cfg(target_os = "linux")]
@@ -363,10 +363,9 @@ pub(in crate::engine) fn protecting(home: &Path, worktree: &Path) -> Held {
     admit(&root, &claim, unhurried()).unwrap()
 }
 
-/// [`protecting`]'s claim returned rather than unwrapped: a cool-down test
-/// holds a probe's lease on `worktree` while this run's claim is tried, and
-/// reads the refusal it must earn. Linux only, as a protected root is.
-#[cfg(target_os = "linux")]
+/// [`protecting`]'s claim returned rather than unwrapped: a caller holds a
+/// lease while this evidence-protecting claim is tried, and reads the refusal
+/// it must earn.
 pub(in crate::engine) fn protecting_refused(
     home: &Path,
     worktree: &Path,

@@ -9,18 +9,21 @@
 //! The command is journaled with its reason before anything is released:
 //! one `operator/commanded` naming `release`, the reason in its `args`, and
 //! on a live run the `operator/accepted` that disposes of it; a run already
-//! completed or stopped takes no acceptance (`fold` refuses one there), so
+//! completed or stopped takes no acceptance (`fold` refuses one there), and a
+//! quarantined run whose journal does not fold takes none either (#897), so
 //! the command alone is the record, as `supersede`'s is. Both are fenced on
-//! the head the release was judged on, under the admission lock. A refusal
-//! journals nothing and releases nothing.
+//! the head the release was judged on, under the admission lock, and a
+//! quarantined run's read-back verifies the hash chain without folding. A
+//! refusal journals nothing and releases nothing.
 
 use brokkr_core::envelope::EventType;
-use brokkr_core::fold::{concluded, OperatorCommand, Refusal};
+use brokkr_core::fold::{concluded, FoldError, OperatorCommand, Refusal, RunState};
+use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
 use brokkr_store::{Store, StoreError};
 use uuid::Uuid;
 
-use super::{accepted, decided, fenced_append, read_back, refuse, FencedCommandOutcome, Head};
+use super::{accepted, fenced_append, read_back, refuse, FencedCommandOutcome, Head};
 use super::{EngineError, Rejection};
 use crate::engine::broker::settlement::{attested, Refused, Unreleased};
 
@@ -37,6 +40,28 @@ pub(super) fn released(
     released_racing(store, run_id, [operator, reason], |_| {})
 }
 
+/// How a run's journal reads before `release` journals its attestation:
+/// live (folds and still open, so `operator/accepted` disposes of the
+/// command), concluded (folds and already terminal, so the command alone is
+/// the record), or quarantined (does not fold, so the command alone is the
+/// record and the read-back verifies the chain without folding; #897).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    Live,
+    Concluded,
+    Quarantined,
+}
+
+/// Classify `folded` into [`Reading`] once for both SQLite [`Store`] and
+/// decoupled [`brokkr_store::ports::DynJournal`] (decision 0071 ruling 5).
+pub(super) fn reading(folded: Result<&RunState, &FoldError>) -> Reading {
+    match folded {
+        Ok(state) if concluded(state).is_some() => Reading::Concluded,
+        Ok(_) => Reading::Live,
+        Err(_) => Reading::Quarantined,
+    }
+}
+
 /// [`released`], `between` run before each of its fenced appends: after
 /// the release was judged, and after the command landed. Production passes
 /// a no-op; tests pass a peer, for a fence is either always there or it is
@@ -48,10 +73,19 @@ pub(in crate::engine) fn released_racing(
     mut between: impl FnMut(&mut Store),
 ) -> Result<FencedCommandOutcome, EngineError> {
     let root = crate::engine::broker::settlement::open_root()?;
+    let mut read = Reading::Quarantined;
     attested(&root, run_id, store, |store, events| {
-        journaled(store, run_id, events, [operator, reason], &mut between)
+        read = journaled(store, run_id, events, [operator, reason], &mut between)?;
+        Ok(())
     })?;
-    read_back(store, run_id)?;
+    match read {
+        Reading::Live | Reading::Concluded => {
+            read_back(store, run_id)?;
+        }
+        Reading::Quarantined => {
+            store.load(run_id)?;
+        }
+    }
     accepted(store, run_id)
 }
 
@@ -65,8 +99,11 @@ fn journaled(
     events: &[EventEnvelope],
     [operator, reason]: [&str; 2],
     between: &mut impl FnMut(&mut Store),
-) -> Result<(), EngineError> {
-    let (state, head) = decided(store, run_id, events)?;
+) -> Result<Reading, EngineError> {
+    let account = Account::whole(run_id, events);
+    let read = reading(account.state());
+    store.carry(account);
+    let head = Head::tip(events);
     let command_id = Uuid::new_v4().to_string();
     let commanded =
         crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
@@ -83,8 +120,8 @@ fn journaled(
         Err(StoreError::HeadMoved { .. }) => return Err(moved()),
         written => written?,
     };
-    if concluded(&state).is_some() {
-        return Ok(());
+    if read != Reading::Live {
+        return Ok(read);
     }
     let (head, cause) = (Head::of(&commanded), commanded.event_id.as_str());
     let payload =
@@ -107,6 +144,9 @@ fn journaled(
             refuse(store, run_id, rejection)?;
             Err(moved())
         }
-        written => written.map(drop).map_err(EngineError::from),
+        written => {
+            written?;
+            Ok(read)
+        }
     }
 }

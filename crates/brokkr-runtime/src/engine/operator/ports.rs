@@ -401,6 +401,7 @@ fn released_in_journal(
         return Err(Unreleased::refused(Refused::Unreserved(run_id.to_string())).into());
     };
     let mut final_head: Option<(u64, String)> = None;
+    let mut read = super::release::Reading::Quarantined;
     let mut unit = ();
     let attested = attested_with(
         &root,
@@ -409,7 +410,7 @@ fn released_in_journal(
         &mut unit,
         |_| Ok(journal.load_verified(run_id)?),
         |_, events| {
-            let state = fold(events)?;
+            read = super::release::reading(fold(events).as_ref());
             let head = Head::tip(events);
             let command_id = Uuid::new_v4().to_string();
             let ts = now_rfc3339();
@@ -420,16 +421,19 @@ fn released_in_journal(
                 (&command_id, OperatorCommand::Release, operator, &ts),
                 args,
             );
-            let batch = if concluded(&state).is_some() {
-                vec![commanded]
-            } else {
-                let accepted = seal_disposition(
-                    run_id,
-                    &commanded,
-                    EventType::OperatorAccepted,
-                    (&command_id, operator, reason, &ts),
-                );
-                vec![commanded, accepted]
+            let batch = match read {
+                super::release::Reading::Live => {
+                    let accepted = seal_disposition(
+                        run_id,
+                        &commanded,
+                        EventType::OperatorAccepted,
+                        (&command_id, operator, reason, &ts),
+                    );
+                    vec![commanded, accepted]
+                }
+                super::release::Reading::Concluded | super::release::Reading::Quarantined => {
+                    vec![commanded]
+                }
             };
             match journal.append_envelopes_if_head(run_id, (head.seq, &head.hash), &batch) {
                 Ok(()) => {
@@ -445,7 +449,10 @@ fn released_in_journal(
         },
     );
     attested?;
-    let _ = fold(&journal.load_verified(run_id)?)?;
+    let back = journal.load_verified(run_id)?;
+    if read != super::release::Reading::Quarantined {
+        let _ = fold(&back)?;
+    }
     let (head_seq, head_hash) = final_head.expect("attested_with ran attest");
     Ok(FencedCommandOutcome::Accepted {
         head_seq,

@@ -13,7 +13,8 @@ use brokkr_protocol::Cleanup;
 
 use super::*;
 use crate::engine::broker::admission::tests::{
-    conflicting, in_flight, isolated, unstaked_lease, Coordinated, LiveGroup,
+    broken, conflicting, in_flight, isolated, protecting_refused, unboxed_lease, unstaked_lease,
+    Coordinated, LiveGroup,
 };
 use crate::engine::broker::admission::{Conflict, Unadmitted, Unknown};
 use crate::engine::broker::settlement::{ended, spawning, Refused, Unreleased};
@@ -147,6 +148,65 @@ impl Killed {
     /// The refusal of a conflicting run while this one holds the worktree.
     fn held(&self) -> Result<(), Unadmitted> {
         Err(Unadmitted::Evidence(Conflict::Held(self.run())))
+    }
+
+    /// A run whose standing attempt `a1` holds an unboxed (`Reach::Unbounded`)
+    /// writer, with `group` recorded on its driver if given, then the engine
+    /// gone before settling.
+    fn unboxed(group: Option<u32>) -> Killed {
+        let (dir, mut engine) = engine(single_body(Vec::new()));
+        let (home, at) = unboxed_lease(&mut engine, ATTEMPT);
+        in_flight(&mut engine, ATTEMPT);
+        let held = engine.held.as_ref().unwrap();
+        assert_eq!(spawning(held, "work", None), Ok(()));
+        if let Some(group) = group {
+            crate::engine::broker::settlement::release::spawned(held, "work", group);
+        }
+        engine.held = None;
+        Killed {
+            dirs: [dir, home],
+            engine,
+            at,
+        }
+    }
+
+    /// Close `a1` indeterminate, park the run at `Idle`, and append a late
+    /// `effect/checkpointed` event — the exact lanetally shape (#897) whose
+    /// fold refuses with `EffectCheckpointed is impossible at cursor Idle`.
+    fn quarantine_late_checkpoint(&mut self) {
+        let started = self.events().pop().unwrap();
+        let effect_id = started.payload["effect_id"].clone();
+        let run = self.run();
+        self.engine
+            .store
+            .append_next(
+                &run,
+                EventType::EffectIndeterminate,
+                json!({"effect_id": effect_id, "attempt_id": ATTEMPT}),
+                None,
+                Some(ATTEMPT.into()),
+            )
+            .unwrap();
+        self.engine
+            .store
+            .append_next(
+                &run,
+                EventType::RunParked,
+                json!({"reason": "attempt indeterminate"}),
+                None,
+                None,
+            )
+            .unwrap();
+        self.engine
+            .store
+            .append_next(
+                &run,
+                EventType::EffectCheckpointed,
+                json!({"effect_id": effect_id, "attempt_id": ATTEMPT, "message": "late driver"}),
+                None,
+                Some(ATTEMPT.into()),
+            )
+            .unwrap();
     }
 }
 
@@ -718,5 +778,228 @@ fn port_release_in_journal_matches_a_symlinked_journal_path() {
     assert_eq!(
         after.last().unwrap().event_type,
         EventType::OperatorAccepted
+    );
+}
+
+/// #897: a quarantined run whose journal stopped folding (engine marked the
+/// attempt `effect/indeterminate` and parked, then a late driver appended
+/// `effect/checkpointed` at cursor `Idle`) keeps its unboxed attempt standing,
+/// blocking every evidence-protecting admission on the host (#877). `operator
+/// release` settles it without folding: journals one `operator/commanded`
+/// (no `operator/accepted`), verifies the hash chain, reseals the reservation,
+/// leaves the run unfolded, and unblocks both same-worktree and host-wide
+/// evidence-protecting admissions. A peer that moves the head during release
+/// still refuses with `Refused::Moved` and seals nothing.
+#[test]
+fn a_quarantined_run_with_late_checkpoints_is_released_and_unblocks_evidence_admission() {
+    let mut killed = Killed::unboxed(None);
+    killed.quarantine_late_checkpoint();
+    let run = killed.run();
+    let before = killed.events();
+    let expected_fold_err = fold(&before).unwrap_err();
+    assert!(
+        matches!(
+            expected_fold_err,
+            brokkr_core::FoldError::OutOfPlace {
+                ref event,
+                ref cursor,
+                ..
+            } if event == "EffectCheckpointed" && cursor == "Idle"
+        ),
+        "must reproduce the #897 fold refusal at Idle: {expected_fold_err}"
+    );
+    // An acknowledged quarantine still stands until released.
+    let (head_seq, head_hash) = killed.engine.store.head_hash(&run).unwrap();
+    killed
+        .engine
+        .store
+        .acknowledge_quarantine(
+            &run,
+            (head_seq, &head_hash),
+            brokkr_store::Attribution {
+                operator: "operator",
+                reason: "looked at late checkpoint",
+            },
+        )
+        .unwrap();
+    let other_work = killed.dirs[1].path().join("other-worktree");
+    std::fs::create_dir_all(&other_work).unwrap();
+    assert_eq!(killed.conflicting(), killed.held());
+    assert_eq!(
+        protecting_refused(&killed.home(), &other_work),
+        Err(Unadmitted::Evidence(Conflict::Unboxed {
+            site: "work".into(),
+            run: run.clone(),
+        })),
+        "the standing unboxed attempt refuses every evidence-protecting admission on the host"
+    );
+    // A peer moving the head before the fenced append still refuses the release.
+    let peer_run = run.clone();
+    let refused = unreleased(killed.released_with(|store| {
+        journal(
+            store,
+            &peer_run,
+            EventType::OperatorRejected,
+            json!({"command_id": "peer", "reason": "peer"}),
+        );
+    }));
+    assert_eq!(refused, Unreleased::refused(Refused::Moved));
+    assert!(killed.standing(), "a moved head seals nothing");
+    let before = killed.events();
+    let released = killed.released().expect("quarantined run releases");
+    let after = killed.events();
+    let head = after.last().unwrap();
+    assert_eq!(
+        released,
+        FencedCommandOutcome::Accepted {
+            head_seq: head.seq,
+            head_hash: head.event_hash.clone(),
+        }
+    );
+    let tail = &after[before.len()..];
+    assert_eq!(tail.len(), 1, "quarantined release appends commanded only");
+    assert_eq!(tail[0].event_type, EventType::OperatorCommanded);
+    let command_id = tail[0].payload["command_id"].clone();
+    assert_eq!(
+        tail[0].payload,
+        json!({
+            "command_id": command_id,
+            "command": "release",
+            "args": {"reason": REASON},
+            "operator": "operator",
+        })
+    );
+    assert_eq!(
+        fold(&after).unwrap_err(),
+        expected_fold_err,
+        "release is no repair: the run remains unfolded at the same fault"
+    );
+    assert_eq!(
+        killed.reservation(),
+        (Vec::<String>::new(), json!([ATTEMPT]))
+    );
+    assert_eq!(protecting_refused(&killed.home(), &other_work), Ok(()));
+    let same_work = std::fs::canonicalize(killed.engine.workdir()).unwrap();
+    assert_eq!(protecting_refused(&killed.home(), &same_work), Ok(()));
+    assert_eq!(
+        unreleased(killed.released()),
+        Unreleased::refused(Refused::Unreserved(run))
+    );
+}
+
+/// #897: a quarantined run whose driver still has a live recorded process
+/// group is still refused with `Refused::Alive` (nothing written, nothing
+/// sealed), and releases once that group ends.
+#[test]
+fn a_quarantined_run_with_a_live_group_still_refuses_release() {
+    if !isolated(
+        "engine::operator_tests::release_tests::a_quarantined_run_with_a_live_group_still_refuses_release",
+    ) {
+        return;
+    }
+    let live = LiveGroup::new();
+    let mut killed = Killed::unboxed(Some(live.group()));
+    killed.quarantine_late_checkpoint();
+    let before = killed.events().len();
+    let refused = unreleased(killed.released());
+    assert_eq!(
+        refused,
+        Unreleased::refused(Refused::Alive {
+            attempt: ATTEMPT.into(),
+            group: live.group(),
+        })
+    );
+    assert_eq!(
+        killed.events().len(),
+        before,
+        "refused release writes nothing"
+    );
+    assert!(killed.standing(), "refused release seals nothing");
+    drop(live);
+    killed
+        .released()
+        .expect("once the recorded group ends, quarantined release succeeds");
+    assert_eq!(killed.events().len(), before + 1);
+    assert_eq!(
+        killed.events().last().unwrap().event_type,
+        EventType::OperatorCommanded
+    );
+    assert_eq!(
+        killed.reservation(),
+        (Vec::<String>::new(), json!([ATTEMPT]))
+    );
+    assert_eq!(killed.conflicting(), Ok(()));
+}
+
+/// #897: a quarantined run with a post-terminal late tail (`AfterTerminal`)
+/// releases directly without requiring `operator repair` first, appending one
+/// `operator/commanded` only (no `operator/accepted`), settling the
+/// reservation, and still allowing `operator repair` afterward so the run
+/// folds cleanly as `Stopped`.
+#[test]
+fn a_quarantined_terminal_run_is_released_without_repair_and_can_still_be_repaired() {
+    let mut killed = Killed::new(false);
+    killed.concluded();
+    let run = killed.run();
+    let db = killed.engine.store.path().to_path_buf();
+    *killed.engine.store = broken(&db, &run);
+    assert!(matches!(
+        fold(&killed.events()),
+        Err(brokkr_core::FoldError::AfterTerminal { .. })
+    ));
+    let before = killed.events().len();
+    killed
+        .released()
+        .expect("terminal quarantined run releases without prior repair");
+    let after = killed.events();
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(
+        after.last().unwrap().event_type,
+        EventType::OperatorCommanded
+    );
+    assert_eq!(
+        killed.reservation(),
+        (Vec::<String>::new(), json!([ATTEMPT]))
+    );
+    assert_eq!(killed.conflicting(), Ok(()));
+    crate::engine::operator_repair(
+        &mut killed.engine.store,
+        &run,
+        &crate::engine::operator::Repair {
+            operator: "operator",
+            reason: "keep late tail as evidence",
+        },
+    )
+    .expect("the late tail including the release annotation still repairs cleanly");
+    let state = fold(&killed.events()).expect("repaired run folds cleanly");
+    assert_eq!(state.run, brokkr_core::fold::Run::Stopped);
+}
+
+/// #897: decoupled `DynJournal` (`fs:`) releases a quarantined run with late
+/// checkpoints the same way SQLite does: one `operator/commanded` (no
+/// `operator/accepted`), hash chain verified without folding, reservation
+/// settled.
+#[test]
+fn port_release_in_journal_attests_quarantined_run() {
+    let mut killed = Killed::unboxed(None);
+    killed.quarantine_late_checkpoint();
+    let fs_root = killed.dirs[0].path().join("fs-rel-quarantined");
+    let (before, after) = release_in_fs_journal(&killed, &fs_root, &fs_root);
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(
+        after.last().unwrap().event_type,
+        EventType::OperatorCommanded
+    );
+    assert!(matches!(
+        fold(&after),
+        Err(brokkr_core::FoldError::OutOfPlace {
+            ref event,
+            ref cursor,
+            ..
+        }) if event == "EffectCheckpointed" && cursor == "Idle"
+    ));
+    assert_eq!(
+        killed.reservation(),
+        (Vec::<String>::new(), json!([ATTEMPT]))
     );
 }
