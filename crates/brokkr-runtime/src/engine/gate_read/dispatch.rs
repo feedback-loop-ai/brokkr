@@ -59,8 +59,10 @@ impl Engine {
 
     pub(in crate::engine) fn observe_active_gate_read_cleanliness(&mut self) {
         if let Some(active) = &mut self.active_gate_read {
-            active.worktree_dirty |=
-                !super::is_worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle));
+            let trust = super::GitTrust::for_bundle(&self.bundle);
+            let clean = super::worktree_clean(&self.repo, trust);
+            active.worktree_dirty |= clean != Ok(true);
+            active.unread = clean.err();
         }
     }
 
@@ -81,6 +83,12 @@ impl Engine {
                     observed: format_observed_head(armed),
                 });
             }
+        }
+        if let Some(cause) = &active.unread {
+            return Err(GateReadDispatchRefusal::Unread {
+                planned: planned.to_string(),
+                source: Box::new(GitPinError::unanswered(&self.repo, cause.clone())),
+            });
         }
         if active.worktree_dirty {
             return Err(GateReadDispatchRefusal::WorktreeDirty {

@@ -83,6 +83,8 @@ pub(super) struct ActiveGateRead {
     /// True measured worktree cleanliness observed for this opting visit
     /// (`true` if dirty at request or dispatch/arm; stamped on `covered.dirty`).
     pub(super) worktree_dirty: bool,
+    /// Why Git gave no answer of that cleanliness, where it gave none.
+    pub(super) unread: Option<Unanswered>,
     pub(super) carried_findings: Vec<Finding>,
 }
 
@@ -96,11 +98,13 @@ impl ActiveGateRead {
             } => Self {
                 planned_delta_head: Some(current_head.clone()),
                 worktree_dirty: false,
+                unread: None,
                 carried_findings: carried_findings.clone(),
             },
             GateReadPlan::Full { worktree_dirty, .. } => Self {
                 planned_delta_head: None,
                 worktree_dirty: *worktree_dirty,
+                unread: None,
                 carried_findings: Vec::new(),
             },
         }
@@ -330,12 +334,8 @@ fn observe_git_diff(
 }
 
 /// Whether `repo` is clean of tracked edits, non-`.forge` untracked files,
-/// `assume-unchanged` entries, and `skip-worktree` entries.
-pub(super) fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
-    worktree_clean(repo, trust) == Ok(true)
-}
-
-/// [`is_worktree_clean`], where a Git that gave no answer says why.
+/// `assume-unchanged` entries, and `skip-worktree` entries. A Git that gave no
+/// answer says why.
 fn worktree_clean(repo: &Path, trust: GitTrust) -> Result<bool, Unanswered> {
     let asked = Questions::default();
     let state = observe_worktree(repo, trust, true, &asked);
