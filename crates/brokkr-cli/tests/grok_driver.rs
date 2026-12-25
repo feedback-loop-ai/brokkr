@@ -827,7 +827,17 @@ fn grok_driver_transcript_discovery_reads_kept_chat_history_and_refuses_symlinks
         working: false,
     };
 
-    // Absent home -> NotFound
+    // Absent home, home without .grok, and .grok without sessions -> NotFound
+    assert_eq!(
+        brokkr_cli::read_local(&subject, None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    fs::create_dir_all(&home).unwrap();
+    assert_eq!(
+        brokkr_cli::read_local(&subject, None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    fs::create_dir_all(home.join(".grok")).unwrap();
     assert_eq!(
         brokkr_cli::read_local(&subject, None).unavailable,
         Some(Unavailable::NotFound)
@@ -836,7 +846,8 @@ fn grok_driver_transcript_discovery_reads_kept_chat_history_and_refuses_symlinks
     let sessions = home.join(".grok/sessions");
     let session_dir = sessions.join("%2Fwork").join(uuid);
     fs::create_dir_all(&session_dir).unwrap();
-    // Sibling SQLite file in sessions/ must be ignored safely.
+    // Sibling workspace without this uuid and sibling SQLite file must be ignored safely.
+    fs::create_dir_all(sessions.join("%2Fempty-other")).unwrap();
     fs::write(sessions.join("session_search.sqlite"), b"sqlite").unwrap();
     let history_bytes = recording("session-store-l2-colour/chat_history.jsonl");
     fs::write(session_dir.join(GROK_TRANSCRIPT_FILE), &history_bytes).unwrap();

@@ -196,7 +196,12 @@ fn join_path(base: &str, name: &str) -> String {
     format!("{base}/{name}")
 }
 
-fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, lookup: &mut Lookup) {
+fn visit_subdirs(
+    root: &safe_fs::Dir,
+    root_path: &str,
+    lookup: &mut Lookup,
+    mut visit: impl FnMut(&safe_fs::Dir, &str, &mut Lookup),
+) {
     let Some(entries) = bounded_entries(root, lookup) else {
         return;
     };
@@ -206,11 +211,17 @@ fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, looku
             lookup.io_seen = true;
             continue;
         };
-        let Some(project) = child_dir(root, name, lookup) else {
+        let Some(dir) = child_dir(root, name, lookup) else {
             continue;
         };
-        admit_plain_child(&project, &join_path(root_path, name), file_name, lookup);
+        visit(&dir, &join_path(root_path, name), lookup);
     }
+}
+
+fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, lookup: &mut Lookup) {
+    visit_subdirs(root, root_path, lookup, |project, path, lookup| {
+        admit_plain_child(project, path, file_name, lookup);
+    });
 }
 
 fn discover_claude(
@@ -626,33 +637,24 @@ fn discover_grok(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lo
         return;
     };
     let sessions_path = join_path(&join_path(home, ".grok"), "sessions");
-    let Some(workspaces) = bounded_entries(&sessions, lookup) else {
-        return;
-    };
-    for workspace_name in workspaces {
-        lookup.note_entry();
-        let Some(workspace_name) = workspace_name.to_str() else {
-            lookup.io_seen = true;
-            continue;
-        };
-        let Some(workspace) = child_dir(&sessions, workspace_name, lookup) else {
-            continue;
-        };
-        lookup.note_entry();
-        let Some(session) = child_dir(&workspace, &reference.locator, lookup) else {
-            continue;
-        };
-        lookup.note_entry();
-        admit_plain_child(
-            &session,
-            &join_path(
-                &join_path(&sessions_path, workspace_name),
-                &reference.locator,
-            ),
-            brokkr_core::seat::GROK_TRANSCRIPT_FILE,
-            lookup,
-        );
-    }
+    visit_subdirs(
+        &sessions,
+        &sessions_path,
+        lookup,
+        |workspace, workspace_path, lookup| {
+            lookup.note_entry();
+            let Some(session) = child_dir(workspace, &reference.locator, lookup) else {
+                return;
+            };
+            lookup.note_entry();
+            admit_plain_child(
+                &session,
+                &join_path(workspace_path, &reference.locator),
+                brokkr_core::seat::GROK_TRANSCRIPT_FILE,
+                lookup,
+            );
+        },
+    );
 }
 
 /// Locate one kept agy conversation transcript at `<home>/<locator>/transcript.jsonl`,

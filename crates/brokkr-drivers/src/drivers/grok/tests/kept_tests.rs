@@ -710,3 +710,334 @@ fn kept_store_lock_stage_guards_and_undeclared_transcript_behave_closed() {
     assert!(matches!(err, fold::Error::Exit { code: 1, .. }));
     assert!(!err.is_pre_session());
 }
+
+fn cold_store_fixture(
+    label: &str,
+) -> (
+    LaunchFixture,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    SeatArgv,
+) {
+    let fixture = LaunchFixture::new();
+    let kept_home = keyed_seat_home(fixture.root.path(), label);
+    let shim = fixture.root.path().join("fake-grok");
+    write_exec(&shim, &grok_kept_shim_script(SERVED));
+    let workdir = fixture.workdir.to_str().unwrap();
+    let seat = SeatArgv::parse_for(
+        AdapterKind::Grok,
+        &strings(&["-m", MODEL, "--reasoning-effort", "high"]),
+    );
+    let input_cold = sealed_kept_input(Some(&kept_home), None);
+    let ctx_cold = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_cold);
+    let plan_cold = stage_plan(&ctx_cold, false, &fixture.operator, COLD_ID).unwrap();
+    let store_home = plan_cold.home.clone();
+    run_plan(plan_cold, &ctx_cold, Some(VERSION)).0.unwrap();
+    (fixture, kept_home, shim, store_home, seat)
+}
+
+#[test]
+fn open_offer_target_and_protected_home_guards_bind() {
+    let (fixture, kept_home, shim, store_home, seat) = cold_store_fixture("kept-grok-offer-target");
+    let workdir = fixture.workdir.to_str().unwrap();
+    let decline_for = |id: &str, input: &Value| {
+        let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, input);
+        ctx.session = Some(id);
+        stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID)
+            .unwrap()
+            .turn
+            .decline()
+            .map(|d| d.token())
+    };
+
+    let mut missing = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
+    missing["resume_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("owned_target");
+    assert_eq!(decline_for(COLD_ID, &missing), Some("instance-changed"));
+
+    let mut bad_shape = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
+    bad_shape["resume_context"]["owned_target"] = json!("not-an-object");
+    assert_eq!(decline_for(COLD_ID, &bad_shape), Some("instance-changed"));
+
+    let bad_uuid = sealed_kept_input(Some(&kept_home), Some(("not-a-uuid", &store_home, VERSION)));
+    assert_eq!(
+        decline_for("not-a-uuid", &bad_uuid),
+        Some("instance-changed")
+    );
+
+    let mut bad_loc = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
+    bad_loc["resume_context"]["owned_target"]["persistence_locator"] = json!(REPLACEMENT_ID);
+    assert_eq!(decline_for(COLD_ID, &bad_loc), Some("instance-changed"));
+
+    let loose_home = keyed_seat_home(fixture.root.path(), "kept-grok-loose");
+    let keyed_root = loose_home
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap();
+    fs::set_permissions(keyed_root, fs::Permissions::from_mode(0o777)).unwrap();
+    let input_loose = sealed_kept_input(Some(&loose_home), None);
+    let ctx_loose = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_loose);
+    let protected_err = stage_plan(&ctx_loose, false, &fixture.operator, COLD_ID);
+    fs::set_permissions(keyed_root, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(protected_err, Err(LaunchError::Protected(_))));
+}
+
+#[test]
+fn open_offer_identity_and_history_guards_bind() {
+    let (fixture, kept_home, shim, store_home, seat) = cold_store_fixture("kept-grok-offer-id");
+    let workdir = fixture.workdir.to_str().unwrap();
+    let input_warm = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
+    let decline = || {
+        let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_warm);
+        ctx.session = Some(COLD_ID);
+        stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID)
+            .unwrap()
+            .turn
+            .decline()
+            .map(|d| d.token())
+    };
+
+    let id_path = store_home.join(IDENTITY_FILE);
+    let saved_id = fs::read_to_string(&id_path).unwrap();
+    let parsed: kept::Identity = serde_json::from_str(&saved_id).unwrap();
+    for bad in [
+        "{invalid".to_string(),
+        serde_json::to_string(&kept::Identity {
+            session_id: REPLACEMENT_ID.into(),
+            ..parsed.clone()
+        })
+        .unwrap(),
+        serde_json::to_string(&kept::Identity {
+            turns: 0,
+            ..parsed.clone()
+        })
+        .unwrap(),
+        serde_json::to_string(&kept::Identity {
+            history_bytes: 0,
+            ..parsed.clone()
+        })
+        .unwrap(),
+        serde_json::to_string(&kept::Identity {
+            history_sha256: "short".into(),
+            ..parsed.clone()
+        })
+        .unwrap(),
+        "x".repeat(70 * 1024),
+    ] {
+        fs::write(&id_path, bad).unwrap();
+        assert_eq!(decline(), Some("instance-changed"));
+    }
+    fs::remove_file(&id_path).unwrap();
+    assert_eq!(decline(), Some("instance-changed"));
+    fs::create_dir(&id_path).unwrap();
+    assert_eq!(decline(), Some("instance-changed"));
+    fs::remove_dir(&id_path).unwrap();
+    fs::write(&id_path, &saved_id).unwrap();
+
+    let history_path = store_home
+        .join(".grok/sessions/ws")
+        .join(COLD_ID)
+        .join("chat_history.jsonl");
+    let mut history_bytes = fs::read(&history_path).unwrap();
+    history_bytes[0] = b' ';
+    fs::write(&history_path, &history_bytes).unwrap();
+    assert_eq!(decline(), Some("instance-changed"));
+    fs::remove_file(&history_path).unwrap();
+    assert_eq!(decline(), Some("instance-changed"));
+}
+
+#[test]
+fn kept_stage_and_write_identity_edge_guards_bind() {
+    let fixture = LaunchFixture::new();
+    let kept_home = keyed_seat_home(fixture.root.path(), "kept-grok-io-guards");
+    let shim = fixture.root.path().join("fake-grok");
+    write_exec(&shim, &grok_kept_shim_script(SERVED));
+    let workdir = fixture.workdir.to_str().unwrap();
+    let seat = SeatArgv::parse_for(
+        AdapterKind::Grok,
+        &strings(&["-m", MODEL, "--reasoning-effort", "high"]),
+    );
+
+    let mut no_tx = sealed_kept_input(Some(&kept_home), None);
+    no_tx["resume_context"]
+        .as_object_mut()
+        .unwrap()
+        .remove("declared_transcript_kind");
+    let mut ctx_mask = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &no_tx);
+    ctx_mask.secrets = AttemptSecrets::new(vec![binding("TX_NONE", "none")]);
+    let plan_mask = stage_plan(&ctx_mask, false, &fixture.operator, COLD_ID).unwrap();
+    let (outcome, _) = run_plan(plan_mask, &ctx_mask, Some(VERSION));
+    assert!(matches!(
+        outcome,
+        Err(DriverError::MaskedGrok(ref w)) if w.contains("intersects a bound secret")
+    ));
+
+    let root = crate::drivers::durable_home::DurableHome::open(&kept_home).unwrap();
+    let cold = kept::Start::cold(&root, COLD_ID.into()).unwrap();
+    let huge = kept::Identity {
+        session_id: COLD_ID.into(),
+        cwd: "a".repeat(70 * 1024),
+        history_bytes: 1,
+        history_sha256: "0".repeat(64),
+        turns: 1,
+    };
+    assert_eq!(
+        cold.write_identity(&huge).unwrap_err().to_string(),
+        "grok identity exceeds the bound"
+    );
+
+    let ro_parent = fixture.root.path().join("ro-store");
+    fs::create_dir(&ro_parent).unwrap();
+    let ro_dir = fs::File::open(&ro_parent).unwrap();
+    fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o500)).unwrap();
+    let err =
+        kept::stage_kept_home(&ro_dir, &fixture.operator.join(".grok/auth.json"), "").unwrap_err();
+    fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+
+    let unsearchable = fixture.root.path().join("unsearchable-store");
+    fs::create_dir_all(unsearchable.join(".grok")).unwrap();
+    let unsearchable_dir = fs::File::open(&unsearchable).unwrap();
+    fs::set_permissions(
+        unsearchable.join(".grok"),
+        fs::Permissions::from_mode(0o400),
+    )
+    .unwrap();
+    let err = kept::stage_kept_home(
+        &unsearchable_dir,
+        &fixture.operator.join(".grok/auth.json"),
+        "",
+    )
+    .unwrap_err();
+    fs::set_permissions(
+        unsearchable.join(".grok"),
+        fs::Permissions::from_mode(0o700),
+    )
+    .unwrap();
+    assert_eq!(err.kind(), std::io::ErrorKind::PermissionDenied);
+}
+
+#[test]
+fn session_history_bytes_edge_guards_bind() {
+    let fixture = LaunchFixture::new();
+    let home = fixture.root.path().join("session-edges");
+    let sessions = home.join(".grok/sessions");
+    fs::create_dir_all(sessions.join("empty-ws")).unwrap();
+    fs::write(sessions.join("session_search.sqlite"), b"db").unwrap();
+    let session_dir = sessions.join("ws1").join(COLD_ID);
+    fs::create_dir_all(&session_dir).unwrap();
+    assert_eq!(
+        session::read_history_bytes(&home, COLD_ID)
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::NotFound
+    );
+
+    let hist = session_dir.join("chat_history.jsonl");
+    let outside = fixture.root.path().join("outside.jsonl");
+    fs::write(&outside, assistant_history_line(SERVED)).unwrap();
+    std::os::unix::fs::symlink(&outside, &hist).unwrap();
+    assert_eq!(
+        session::read_history_bytes(&home, COLD_ID)
+            .unwrap_err()
+            .to_string(),
+        "ambiguous or redirected session history"
+    );
+    fs::remove_file(&hist).unwrap();
+
+    fs::create_dir(&hist).unwrap();
+    assert_eq!(
+        session::read_history_bytes(&home, COLD_ID)
+            .unwrap_err()
+            .to_string(),
+        "ambiguous or redirected session history"
+    );
+    fs::remove_dir(&hist).unwrap();
+
+    fs::write(&hist, assistant_history_line(SERVED)).unwrap();
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o000)).unwrap();
+    let unreadable = session::read_history_bytes(&home, COLD_ID).unwrap_err();
+    fs::set_permissions(&hist, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(unreadable.kind(), std::io::ErrorKind::PermissionDenied);
+
+    let ws2 = sessions.join("ws2").join(COLD_ID);
+    fs::create_dir_all(&ws2).unwrap();
+    fs::write(
+        ws2.join("chat_history.jsonl"),
+        assistant_history_line(SERVED),
+    )
+    .unwrap();
+    assert_eq!(
+        session::read_history_bytes(&home, COLD_ID)
+            .unwrap_err()
+            .to_string(),
+        "ambiguous or redirected session history"
+    );
+    fs::remove_dir_all(sessions.join("ws2")).unwrap();
+
+    let oversized = vec![b'x'; brokkr_core::seat::TRANSCRIPT_SOURCE_CAP as usize + 1];
+    fs::write(&hist, oversized).unwrap();
+    assert_eq!(
+        session::read_history_bytes(&home, COLD_ID)
+            .unwrap_err()
+            .to_string(),
+        "session history exceeds the bound"
+    );
+}
+
+#[test]
+fn fold_session_error_edge_guards_bind() {
+    let pin = Pin::read(MODEL, "high").unwrap();
+    let err = Fold::new(pin)
+        .finish(
+            1,
+            b"Error: No saved copy of session 0193f5a0-0000-7000-8000-00000000dead\n",
+            &[],
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        fold::Error::UnknownSession(ref s) if s.contains("No saved copy")
+    ));
+
+    let mut bad_id = Fold::new(pin);
+    bad_id.read(
+        br#"{"type":"error","message":"Invalid session ID. Must be a UUID."}"#,
+        &mut |_| {},
+    );
+    assert!(matches!(
+        bad_id.finish(1, b"", &[]).err().unwrap(),
+        fold::Error::Exit {
+            code: 1,
+            ref first_line,
+            ..
+        } if first_line.contains("Invalid session ID.")
+    ));
+
+    let err = Fold::new(pin)
+        .finish(
+            1,
+            b"Session ID 0193f5a0-0000-7000-8000-00000000b001 is already in use.\n",
+            &[],
+        )
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err,
+        fold::Error::Exit {
+            code: 1,
+            ref first_line,
+            ..
+        } if first_line.contains("already in use")
+    ));
+
+    let err = Fold::new(pin).finish(1, &[0xff, 0xfe], &[]).err().unwrap();
+    assert!(matches!(err, fold::Error::Exit { code: 1, .. }));
+}

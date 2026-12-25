@@ -117,6 +117,17 @@ fn drops_truncated_tail_on_overflow_and_refuses_malformed_or_empty_input() {
     assert_eq!(projected.turns.len(), 1);
     assert_eq!(projected.turns[0].blocks[1].text, "done");
 
+    let no_trailing_nl = r#"{"type":"assistant","content":"final","model_id":"grok-4.7-build","model_fingerprint":"fp","reasoning_effort":"high"}"#;
+    let projected = project_snapshot(
+        TranscriptKind::GrokSession,
+        None,
+        &snapshot(no_trailing_nl, false),
+    );
+    assert_eq!(projected.unavailable, None);
+    assert!(!projected.truncated);
+    assert_eq!(projected.turns.len(), 1);
+    assert_eq!(projected.turns[0].blocks[1].text, "final");
+
     for bad in [
         "",
         "[]\n",
