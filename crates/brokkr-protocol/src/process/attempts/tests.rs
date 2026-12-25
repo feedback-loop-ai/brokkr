@@ -55,6 +55,7 @@ fn ids<'a>(rows: impl IntoIterator<Item = &'a Entry>) -> BTreeSet<Identity> {
 /// not processes, and must reach no live attempt.
 fn closed(group: i32, recorded: &[Entry], before: &[Entry]) -> Live {
     Live {
+        runs: Runs::Driver,
         group: Pid::from_raw(group).unwrap(),
         open: false,
         recorded: ids(recorded),
@@ -395,6 +396,7 @@ fn an_orphan_born_after_the_last_read_and_before_a_spawn_is_not_the_attempts() {
                 ..Host::REAL
             },
             &mut Command::new("true"),
+            Runs::Driver,
         )
         .unwrap();
     driver.wait().unwrap();
@@ -451,7 +453,9 @@ fn a_pre_existing_orphan_the_walk_misses_is_not_the_attempts() {
         kill: recorded,
         ..Host::REAL
     };
-    let (mut driver, key) = registry.admit(host, &mut Command::new("true")).unwrap();
+    let (mut driver, key) = registry
+        .admit(host, &mut Command::new("true"), Runs::Driver)
+        .unwrap();
     driver.wait().unwrap();
     REPARENTED.store(true, Ordering::Relaxed);
     registry.track(host);

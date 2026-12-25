@@ -2,14 +2,13 @@ use std::process::Command;
 
 use super::*;
 use crate::tests::envelope_builder::EnvelopeBuilder;
-use brokkr_hands::hands::{GitPinTrust, GitPins, HandsBoundary};
+use brokkr_hands::hands::corpus::{fifo, stalled};
+use brokkr_hands::hands::{GitPinTrust, HandsBoundary};
 use brokkr_store::Store;
 use serde_json::json;
 
 fn git_at(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
-    let trust = GitPinTrust::from(boundary);
-    let pins = GitPins::resolve(repo, trust).ok()?;
-    super::git_with_pins(&pins, trust, args)
+    Readout::of(repo, GitPinTrust::from(boundary)).ask(args)
 }
 
 fn event(seq: u64, event_type: EventType, payload: Value) -> EventEnvelope {
@@ -679,6 +678,78 @@ fn ledger_prints_pin_refusal_when_journal_cites_a_commit() {
         )),
         "expected the cited commit marked unverified, got:\n{rendered}"
     );
+}
+
+/// A repository Git gives no answer of is asked once: its refusal is stated,
+/// a commit read before it keeps its line, and none is called absent. A
+/// repository already stalled at the pins says the same. Mutation: `ask` going
+/// on past a refusal, or `summary` calling the stalled commit absent.
+#[test]
+fn a_ledger_over_a_stalled_repository_waits_once_and_says_so() {
+    if !brokkr_protocol::process::in_its_own_engine(
+        "ledger::tests::a_ledger_over_a_stalled_repository_waits_once_and_says_so",
+    ) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.invalid"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_string()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let [first, second] = ["HEAD~1", "HEAD"].map(|name| git(&["rev-parse", name]));
+    let refused = format!(
+        "Git readout refused: git gave no answer at '{}': git question reached its deadline",
+        repo.display()
+    );
+    let unverified =
+        |commit: &str| format!("- {commit} (presence unverified: repository readout refused)\n");
+    stall_object(&repo, &second);
+    let trust = GitPinTrust::from(HandsBoundary::Namespace);
+    let (told, waited) = stalled(|| {
+        let readout = Readout::of(&repo, trust);
+        let lines = [&first, &second, &first].map(|commit| readout.summary(commit));
+        let refusal = readout.refusal.get().unwrap().to_string();
+        (lines, format!("Git readout refused: {refusal}"))
+    });
+    let lines = [
+        format!("{} first", &first[..7]),
+        unverified(&second)[2..].trim_end().to_string(),
+        unverified(&first)[2..].trim_end().to_string(),
+    ];
+    assert_eq!((told, waited), ((lines, refused.clone()), 1));
+
+    let events = vec![
+        event(1, EventType::RunStarted, json!({"feature": "stalled"})),
+        event(
+            2,
+            EventType::EffectSucceeded,
+            json!({"result": {"result": "complete", "inputs": {"commit": first}}}),
+        ),
+    ];
+    let (rendered, waited) = stalled(|| render("known-run", events, &repo).unwrap());
+    let head = format!("Repository head: `{second}`");
+    let told = format!("## Commits\n\n{refused}\n{}", unverified(&first));
+    assert!(rendered.contains(&head), "{rendered}");
+    assert!(rendered.contains(&told), "{rendered}");
+    assert_eq!(waited, 1);
+}
+
+/// Put a FIFO where the loose object `id` stands.
+fn stall_object(repo: &Path, id: &str) {
+    let object = repo.join(".git/objects").join(&id[..2]).join(&id[2..]);
+    std::fs::remove_file(&object).unwrap();
+    fifo(&object, 0o600);
 }
 
 /// Commission 1088b14 finding 1: the ledger readout (`show -s` for a cited

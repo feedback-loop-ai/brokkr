@@ -1,22 +1,20 @@
 //! The Git questions of one gate-read observation, each under the one
 //! deadline and answer bound of a Git question (#1088).
 
-use std::cell::Cell;
+use std::cell::OnceCell;
 use std::process::{Command, ExitStatus, Output};
 use std::rc::Rc;
 
-use brokkr_hands::hands::{bounded_output, bounded_output_within, GitPinError, Unanswered};
+use brokkr_hands::hands::{bounded_output, bounded_output_within, Unanswered};
 use thiserror::Error;
 
-use crate::snapshot::SnapshotError;
-
-/// Whether every question of one observation was answered so far. Once one
-/// was not, no other is asked: a repository that stalls one read stalls the
+/// Why a question of one observation got no answer, once one got none.
+/// After it no other is asked: a repository that stalls one read stalls the
 /// next, and the observation is unreadable either way. Its clones are the
 /// same observation's.
 #[derive(Clone, Debug, Default)]
 pub(super) struct Questions {
-    unanswered: Rc<Cell<bool>>,
+    unanswered: Rc<OnceCell<Unanswered>>,
 }
 
 impl Questions {
@@ -25,34 +23,26 @@ impl Questions {
     pub(super) fn ask<T, E>(
         &self,
         question: impl FnOnce() -> Result<T, E>,
-        stalled: impl FnOnce(&E) -> bool,
+        unanswered: impl FnOnce(&E) -> Option<&Unanswered>,
     ) -> Option<T> {
-        if self.unanswered.get() {
+        if self.cause().is_some() {
             return None;
         }
         let answer = question();
-        if let Err(error) = &answer {
-            self.unanswered.set(stalled(error));
+        if let Some(cause) = answer.as_ref().err().and_then(unanswered) {
+            self.unanswered.get_or_init(|| cause.clone());
         }
         answer.ok()
     }
 
+    /// Why Git gave this observation no answer, where it gave none.
+    pub(super) fn cause(&self) -> Option<&Unanswered> {
+        self.unanswered.get()
+    }
+
     /// The output `command` gives this observation.
     pub(super) fn output(&self, command: &mut Command) -> Option<Output> {
-        self.ask(|| bounded_output(command), |_| true)
-    }
-}
-
-/// Did `error` come of a Git that gave no answer?
-pub(super) fn pin_unanswered(error: &GitPinError) -> bool {
-    matches!(error, GitPinError::Unanswered { .. })
-}
-
-/// [`pin_unanswered`] for the checks the snapshot shares.
-pub(super) fn check_unanswered(error: &SnapshotError) -> bool {
-    match error {
-        SnapshotError::Pin(error) => pin_unanswered(error),
-        error => matches!(error, SnapshotError::Unanswered { .. }),
+        self.ask(|| bounded_output(command), |cause| Some(cause))
     }
 }
 
@@ -65,10 +55,13 @@ pub(super) enum BoundedReadError {
 }
 
 impl BoundedReadError {
-    /// Did Git give no answer at all? An answer past its caller's own limit
+    /// Why Git gave no answer at all. An answer past its caller's own limit
     /// is one.
-    pub(super) fn stalled(&self) -> bool {
-        matches!(self, Self::Unanswered(cause) if *cause != Unanswered::OverBound)
+    pub(super) fn unanswered(&self) -> Option<&Unanswered> {
+        match self {
+            Self::Unanswered(Unanswered::OverBound) | Self::Git(_) => None,
+            Self::Unanswered(cause) => Some(cause),
+        }
     }
 }
 

@@ -891,6 +891,31 @@ fn unanswered<T: std::fmt::Debug>((answer, waited): (Result<T, AnchorError>, usi
     assert_eq!(waited, waits);
 }
 
+/// A bare repository the pins refuse is not one without an anchor: `verify`
+/// refuses with their cause. Mutation: `is_explicit_bare_repo` keeping only
+/// an unanswered Git's refusal.
+#[test]
+fn a_refused_bare_repository_is_not_called_unanchored() {
+    let dir = repo();
+    let store = empty_store(dir.path(), "run");
+    anchor(&store, dir.path(), "run").unwrap();
+    let bare = dir.path().join("bare.git");
+    let cloned = std::process::Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .args([dir.path(), &bare])
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    let alternates = bare.join("objects/info/alternates");
+    let _ = std::fs::remove_file(&alternates);
+    brokkr_hands::hands::corpus::fifo(&alternates, 0o600);
+    let refused = verify(&store, &bare, "run").unwrap_err();
+    assert!(matches!(refused, AnchorError::Pin(_)), "{refused}");
+    let alternates = alternates.canonicalize().unwrap();
+    let told = refused.to_string();
+    assert!(told.contains(&alternates.display().to_string()), "{told}");
+}
+
 /// A repository that stalls takes no anchor, keeps one it has from being
 /// called absent or forged, and is waited on once. Mutation: `answered`
 /// reading an unanswered question as no answer.

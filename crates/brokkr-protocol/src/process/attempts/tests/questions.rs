@@ -56,6 +56,7 @@ const HOST: Host = Host {
 fn question(known: &[Entry]) -> Live {
     let born = u64::try_from(GROUP).unwrap();
     Live {
+        runs: Runs::Question,
         open: true,
         before: Before::children(known, Some(born)),
         ..closed(GROUP, &[], &[])
@@ -222,7 +223,9 @@ fn a_driver_admitted_beside_questions_alone_starts_with_no_walk() {
     for (live, kept) in [(question(&[]), false), (driver, true)] {
         let mut registry = registry([live]);
         registry.walk = Some(walk().unwrap().sighted());
-        let (mut child, _) = registry.admit(HOST, &mut Command::new("true")).unwrap();
+        let (mut child, _) = registry
+            .admit(HOST, &mut Command::new("true"), Runs::Driver)
+            .unwrap();
         child.wait().unwrap();
         assert_eq!(registry.walk.is_some(), kept);
     }

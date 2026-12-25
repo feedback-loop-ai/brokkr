@@ -152,19 +152,50 @@ fn a_stalled_repository_declares_no_docs_class_after_one_wait() {
     }
 }
 
-/// The arm reads a head and then a tree Git stalls on: that span closes on
-/// the unread tree whatever its host shows, so no host is asked, and the
-/// unread tree was waited on once. Mutation: the tree's reader running Git
-/// without the bound, which hangs.
+/// The arm reads a head and then a tree Git stalls on: it refuses with that
+/// cause, no host is asked, and the unread tree was waited on once. Mutation:
+/// `tree::reading` calling a refused tree none, which arms a span that closes
+/// on an unread tree and names no cause.
 #[test]
-fn a_tree_the_arm_cannot_read_is_waited_on_once() {
+fn a_tree_the_arm_cannot_read_refuses_the_arm() {
     own_engine!();
     let fixture = plain();
     let probe = tempfile::tempdir().unwrap();
-    let (_dir, engine) = gate_running(&fixture, &probe.path().join("ran"), "");
-    let head = crate::engine::worktree::git_head(&fixture.repo);
+    let marker = probe.path().join("ran");
+    let (_dir, mut engine) = gate_running(&fixture, &marker, "");
     stall_loose_objects(&fixture.repo);
-    let (start, waited) = stalled(|| engine.read_gate_start().unwrap());
-    assert_eq!((start.head, waited), (head, 1));
-    assert!(start.tree.is_none() && start.host.is_none());
+    let (start, waited) = stalled(|| engine.read_gate_start());
+    let refused = arm_refused_evidence(&start.unwrap_err());
+    let unanswered = json!({
+        "arm_refused": canonical(&fixture.repo),
+        "cause": {"unanswered": "deadline"},
+    });
+    assert_eq!((&refused, waited), (&unanswered, 1));
+
+    let (events, parked) = driven(&mut engine);
+    assert_eq!(parked["evidence"], unanswered);
+    let started = |event: &brokkr_core::EventEnvelope| event.event_type == EventType::EffectStarted;
+    assert!(!events.iter().any(started) && !marker.exists());
+}
+
+/// The close's tree is the first thing Git stalls on. Mutation: `gate_end`
+/// comparing an unanswered tree as an unread one.
+#[test]
+fn a_tree_the_close_cannot_read_settles_with_the_unanswered_cause() {
+    own_engine!();
+    let fixture = plain();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let stall = format!(
+        "find '{}' -type f | while read -r object; do rm -f \"$object\"; mkfifo \"$object\"; done\n",
+        fixture.repo.join(".git/objects").display()
+    );
+    let (_dir, mut engine) = gate_running(&fixture, &marker, &stall);
+    let (_, parked) = driven(&mut engine);
+    let unanswered = json!({
+        "close_unanswered": canonical(&fixture.repo),
+        "cause": "deadline",
+    });
+    assert_eq!(parked["evidence"], unanswered);
+    assert!(marker.exists());
 }

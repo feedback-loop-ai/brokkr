@@ -3766,6 +3766,90 @@ Not observed: a box's mount itself in a unit test, which plants the identities
 instead; the mark for an engine that holds `CAP_SYS_RESOURCE`; how much time the
 parallel fork saves, which only its own test shows to happen.
 
+### After the review
+
+The review of `ca1e533f60` left one medium residual and eight smaller ones. One
+more implement visit answered them all. It ran on a host whose load average
+moved between 13 and 500.
+
+**The medium one.** An arm whose tracked tree Git gave no answer for still
+succeeded, and the close then said only that both trees were unreadable. The arm
+now refuses with the cause, the close settles with it, and an admission whose
+second read of the private tree goes unanswered settles the attempt and releases
+its lease before a driver starts.
+
+| Finding | Answer |
+|---|---|
+| a refused repository gives `queue add` no base commit (low) | `worktree/git.rs` keeps the pins' refusal; only a Git that could not start still gives none |
+| a cause lost by a ship, a verification candidate and a delta `gate_read` (low) | each refuses or parks with the cause; design, round 12 |
+| the same of `phase/entered`'s head (low) | unchanged. `phase-entered-head.v1` says an unreadable head is left out, and the arm that follows refuses with the cause |
+| a dispatcher's question reaps the dispatcher's own driver (low) | `attempts.rs` records what an attempt runs. The fault was in a question admitted on the full table, on Linux where a means is refused or the children do not read whole, and on macOS always |
+| the `commondir` `x/y` case (low) | the measurement spec and task 6.4 now ask for the refusal at build, and the boxed test is two, each named for its case |
+| `verify` of a refused bare repository (info) | it refuses with the pins' cause, not "no anchor" |
+| a refused writing thread panics (info) | the batch is refused with the host's error |
+| the ledger's plain reads (info) | bounded, as the design's round 12 list says. The table above, which calls them unbounded, describes `da9ff47d4e` |
+| untested identity refusals (info) | tested, for a seat tree, both namespace calls and a container call |
+
+A store that stalls whole is met by admission's own staging before the tree is
+read again. That attempt is refused as an admission, and the close of its span
+then waits once more, as a separate observation.
+
+Two tests named in the first table of mutations asserted the old arm and were
+rewritten: `a_tree_the_arm_cannot_read_is_waited_on_once` is now
+`a_tree_the_arm_cannot_read_refuses_the_arm`, and
+`an_arm_that_cannot_read_the_private_tree_does_not_wait_on_the_host` is now
+`an_arm_that_cannot_read_the_private_tree_refuses_after_one_wait`.
+
+Mutations, each compiled, applied alone and restored:
+
+| Mutation | Caught by |
+|---|---|
+| a refused tree reads as none | `a_tree_the_arm_cannot_read_refuses_the_arm`, `a_tree_the_close_cannot_read_settles_with_the_unanswered_cause`, `an_arm_that_cannot_read_the_private_tree_refuses_after_one_wait`, `an_admission_that_cannot_read_the_private_tree_settles_the_attempt` |
+| the close alone does that | the second of those |
+| the arm reads the host before it refuses | the third |
+| admission takes the refusal for an admission; it keeps the spans and asks again | the fourth, for each |
+| a ship's refusal is dropped; it overrides a rule's own park; a row the facts missed keeps "no rule matched" | `an_unanswered_git_parks_the_decision_with_its_cause`, for each |
+| an unanswered candidate status is unclean; an unanswered candidate is an unreadable tree | the same test, for each; the second also fails two of `worktree::tests::stalled` |
+| the delta's head, or its status, loses the cause | `a_delta_over_a_stalled_worktree_is_refused_as_unread`, for each |
+| a refused repository has no base commit | `a_refused_repository_gives_no_base_commit` |
+| a refused bare repository is no repository | `a_refused_bare_repository_is_not_called_unanchored` |
+| the reap is not told what is being admitted; a question is known by its admission in the reap, or as an orphan is attributed | `a_question_admitted_on_the_table_leaves_a_drivers_status`, for each |
+| the ledger asks on past a refusal; it calls an unread commit absent | `a_ledger_over_a_stalled_repository_waits_once_and_says_so`, for each |
+| the refused thread's error is dropped | `a_batch_no_thread_can_write_is_refused` |
+| either namespace call, or a container call, takes an unanswered identity for none | `a_call_without_an_answered_identity_is_refused_with_the_cause`, for each |
+| a seat tree does | `an_unanswered_identity_refuses_the_seat_tree` |
+
+Observed in this visit, in the seat box, on Git 2.53.0. **The boxed direction
+tests skip here and report `ok`, the two renamed ones among them. That is not
+evidence, and no boxed result is claimed.**
+
+- `brokkr-hands`: `hands::git` without its sweep and census, 290 passed in
+  1161 s; the sweep, the census and the call and CPU tests, 51 passed. The rest
+  of the named modules (`namespace`, `tests`, `container`, `private_common`,
+  `session`, `sealed`, `snapshot`): 544 passed and 1 failed,
+  `a_launch_starts_within_the_startup_or_never_runs_and_is_settled`. It gives a
+  child 200 ms to start, and it passed 3 of 3 alone. The build of `ca1e533f60`
+  passed the same test 3 of 3 alone, and failed a different one in the same
+  run. The two builds took the same time over 16 of the `hands::git` tests.
+- `an_arm_and_its_close_read_the_process_table_no_more_for_more_questions`
+  passed, unchanged, in the first of those runs.
+- `brokkr-protocol` `process::`: 195 passed, 1 ignored. An earlier run, at a load
+  near 500, failed
+  `a_real_tree_s_peak_memory_counts_what_its_child_touched`, which samples a
+  live tree on a tick; it then passed 3 of 3 alone.
+- `brokkr-runtime`, the modules this visit touched and those beside them: 1005
+  passed, 1 ignored. The whole library suite was not run.
+- `brokkr-cli` `ledger`: 23 passed. Its `it` binary, for hands, ledger, queue
+  and stats: 119 passed, 1 ignored; for the document, decision and layering
+  tests: 135 passed. `brokkr-drivers` `dsh`: 335 passed.
+- `library compile` of `recipes/self` and `recipes/verify`: exit 0.
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+  --all-features --locked --offline -- -D warnings` and `bash quality/ratchet.sh
+  files`: clean. `cargo check --tests` for `aarch64-apple-darwin` of the
+  protocol, hands, drivers, runtime and CLI crates finished, with a stub for the
+  C compiler. Nothing was linked or run for macOS, so the change to what a
+  question reaps there is reasoned and not observed.
+
 ### Pending
 
 - The full workspace suite, which the verify seat runs next, exact coverage,

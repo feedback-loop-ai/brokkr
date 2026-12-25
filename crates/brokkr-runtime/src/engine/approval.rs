@@ -282,6 +282,11 @@ impl Engine {
             CandidateReading::Unclean
             | CandidateReading::OwnershipRefused
             | CandidateReading::Unreadable => (None, None, "dirty worktree".to_string()),
+            CandidateReading::Unanswered(cause) => (
+                None,
+                None,
+                format!("a worktree git gave no answer of: {cause}"),
+            ),
             CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
         };
         let reason = format!(
@@ -316,7 +321,8 @@ impl Engine {
             CandidateReading::Verified(candidate) => candidate.clone(),
             CandidateReading::Unclean
             | CandidateReading::OwnershipRefused
-            | CandidateReading::Unreadable => {
+            | CandidateReading::Unreadable
+            | CandidateReading::Unanswered(_) => {
                 return Err(GateProblem::DirtyWorktree { phase });
             }
             CandidateReading::NoCommit => return Err(GateProblem::NoCommit { phase }),
@@ -328,7 +334,8 @@ impl Engine {
             VerifiedWitnessCheck::Satisfied => Ok(found),
             VerifiedWitnessCheck::MissingWitness
             | VerifiedWitnessCheck::OwnershipRefused
-            | VerifiedWitnessCheck::Unreadable => Err(GateProblem::MissingWitness { phase }),
+            | VerifiedWitnessCheck::Unreadable
+            | VerifiedWitnessCheck::Unanswered(_) => Err(GateProblem::MissingWitness { phase }),
             VerifiedWitnessCheck::Drift { expected } => Err(GateProblem::CandidateDrift {
                 phase,
                 expected,

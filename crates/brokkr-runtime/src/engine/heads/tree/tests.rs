@@ -13,7 +13,10 @@ fn an_incomplete_or_inconsistent_diff_is_unreadable() {
     }
     let dir = tempfile::tempdir().unwrap();
     let absent = dir.path().join("missing");
-    assert_eq!(read(&absent, GitTrust::Ownership).map(|_| ()), None);
+    let unanswered = read(&absent, GitTrust::Ownership).map(|_| ()).unwrap_err();
+    let refused = "git could not start: entity not found";
+    let refused = format!("git gave no answer at '{}': {refused}", absent.display());
+    assert_eq!(unanswered.to_string(), refused);
     assert_eq!(read_flagged_file(dir.path(), b"../outside"), None);
     assert_eq!(missing(io::ErrorKind::PermissionDenied.into()), None);
 }
@@ -77,7 +80,7 @@ fn read_private_preflights_content_filters_before_private_diff() {
         head_oid: &head,
     };
     assert!(
-        read_private(&ctx, GitTrust::Ownership).is_none(),
+        read_private(&ctx, GitTrust::Ownership).unwrap().is_none(),
         "read_private must refuse an active content filter"
     );
     assert!(

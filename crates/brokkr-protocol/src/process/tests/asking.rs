@@ -147,6 +147,45 @@ fn a_question_leaves_a_driver_that_started_beside_it() {
     }
 }
 
+/// Where the engine's children cannot be read whole, a question is admitted on
+/// the full table, before anything is registered. That read, and those of its
+/// end, leave a driver to its handle as well: one that exited before the
+/// question, one that started and exited beside it, and one that still runs.
+/// Mutation: the reap not told what is being admitted, or a question known by
+/// its admission as a zombie is reaped or an orphan is attributed.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_question_admitted_on_the_table_leaves_a_drivers_status() {
+    if !in_its_own_engine(
+        "process::tests::asking::a_question_admitted_on_the_table_leaves_a_drivers_status",
+    ) {
+        return;
+    }
+    let unread = Host {
+        children: || None,
+        ..Host::REAL
+    };
+    let start = || held(|| rustix::process::setsid().map(drop).map_err(Into::into));
+    let gone = || {
+        let mut driver = start();
+        drop(driver.stdin.take());
+        let pid = Pid::from_child(&driver);
+        exits(|| tree::exited(pid));
+        driver
+    };
+    let mut before = gone();
+    let (mut leader, question) = Attempt::ask(&mut Command::new("true"), unread).unwrap();
+    let mut beside = gone();
+    let mut running = start();
+    let grace = Instant::now() + Duration::from_secs(10);
+    let ended = tree::end(&mut leader, &question, grace, &Bounds::DEFAULT, unread);
+    assert_eq!(ended.unwrap().code(), Some(0));
+    drop(running.stdin.take());
+    for driver in [&mut before, &mut beside, &mut running] {
+        assert_eq!(driver.wait().unwrap().code(), Some(7));
+    }
+}
+
 /// A doctor's probe leads a group in the session of the process that spawns
 /// it, which nothing of an attempt can enter. One started beside a driver is
 /// neither ended with it nor a reason to park it. Mutation: the session not

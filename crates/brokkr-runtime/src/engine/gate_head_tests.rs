@@ -1368,8 +1368,13 @@ fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git()
         None,
         "host_head must read through the armed pin, not the planted .git"
     );
-    assert!(
-        engine.host_tree().is_none(),
+    let planted = app.join(".git");
+    assert_eq!(
+        engine.host_tree().map(|_| ()).unwrap_err().to_string(),
+        format!(
+            "a nearer .git entry appeared since the checkout was pinned at '{}'",
+            planted.display()
+        ),
         "host_tree must read through the armed pin, not the planted .git"
     );
     let mut carry_state = state(Some("work"), brokkr_core::fold::Cursor::RequestEffect);

@@ -43,13 +43,7 @@ pub(crate) fn git_dirty_with_excludes(repo: &Path, excludes: &[String]) -> bool 
     } else {
         worktree::Untracked::All
     };
-    crate::engine::decide::dirty_reading(worktree::read_tree_with_excludes_under_pinned(
-        repo,
-        untracked,
-        excludes,
-        brokkr_hands::hands::HandsBoundary::Namespace,
-        None,
-    ))
+    crate::engine::decide::dirty_reading(read_tree_with_excludes(repo, untracked, excludes))
 }
 
 pub(crate) fn read_tree_with_excludes(
@@ -64,4 +58,5 @@ pub(crate) fn read_tree_with_excludes(
         brokkr_hands::hands::HandsBoundary::Namespace,
         None,
     )
+    .unwrap()
 }

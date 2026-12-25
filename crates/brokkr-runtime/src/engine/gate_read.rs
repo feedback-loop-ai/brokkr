@@ -36,12 +36,12 @@ mod questions;
 
 use super::input::{spelled, RunPath, Unspelled};
 
-use brokkr_hands::hands::bounded_output_with_input;
-use questions::{
-    check_unanswered, pin_unanswered, read_bounded_output, BoundedReadError, Questions,
-};
+use brokkr_hands::hands::{bounded_output_with_input, GitPinError, Unanswered};
+use questions::{read_bounded_output, BoundedReadError, Questions};
 
-use crate::snapshot::{refuse_active_content_filters, verify_repository};
+use crate::snapshot::{
+    pin_unanswered, refuse_active_content_filters, verify_repository, SnapshotError,
+};
 
 /// Fail-closed dispatch refusal when a journaled delta `gate_read` plan no
 /// longer matches the live worktree HEAD or cleanliness (decision 0109;
@@ -58,6 +58,15 @@ pub(super) enum GateReadDispatchRefusal {
          unreadable; refusing stale delta dispatch (decision 0109)"
     )]
     WorktreeDirty { planned: String },
+    #[error(
+        "delta gate_read planned for HEAD {planned}, but the live worktree was not read: \
+         {source}; refusing stale delta dispatch (decision 0109)"
+    )]
+    Unread {
+        planned: String,
+        #[source]
+        source: Box<GitPinError>,
+    },
     #[error(
         "delta gate_read planned for HEAD {planned}, but armed gate span read {observed}; \
          refusing stale delta dispatch (decision 0109)"
@@ -309,7 +318,7 @@ fn observe_git_diff(
     };
     let read_patch = |args: &[&str]| {
         let patch = || read_bounded_patch(make().args(args));
-        asked.ask(patch, BoundedReadError::stalled)
+        asked.ask(patch, BoundedReadError::unanswered)
     };
     observe_git_diff_with(
         prior_head,
@@ -323,7 +332,15 @@ fn observe_git_diff(
 /// Whether `repo` is clean of tracked edits, non-`.forge` untracked files,
 /// `assume-unchanged` entries, and `skip-worktree` entries.
 pub(super) fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
-    observe_worktree(repo, trust, true, &Questions::default()) == WorktreeState::Clean
+    worktree_clean(repo, trust) == Ok(true)
+}
+
+/// [`is_worktree_clean`], where a Git that gave no answer says why.
+fn worktree_clean(repo: &Path, trust: GitTrust) -> Result<bool, Unanswered> {
+    let asked = Questions::default();
+    let state = observe_worktree(repo, trust, true, &asked);
+    let clean = state == WorktreeState::Clean;
+    asked.cause().map_or(Ok(clean), |cause| Err(cause.clone()))
 }
 
 /// Filter preflight must precede Git's first worktree inspection. In particular,
@@ -335,7 +352,7 @@ fn observe_worktree(
     asked: &Questions,
 ) -> WorktreeState {
     let resolve = || super::worktree::resolve_pinned_checkout(repo, trust);
-    let Some(pinned) = asked.ask(resolve, |error| *error == CheckoutError::Spawn) else {
+    let Some(pinned) = asked.ask(resolve, CheckoutError::unanswered) else {
         return WorktreeState::Unreadable;
     };
     let pinned_cmd = || {
@@ -344,14 +361,15 @@ fn observe_worktree(
         cmd
     };
     let filters = || refuse_active_content_filters(pinned_cmd);
-    if asked.ask(filters, check_unanswered).is_none() {
+    if asked.ask(filters, SnapshotError::unanswered).is_none() {
         return WorktreeState::Unreadable;
     }
     let run_git = |args: &[&str]| asked.output(pinned_cmd().args(args));
     let check_ignore = |stdin: &[u8]| {
         let mut cmd = pinned_cmd();
         cmd.args(CHECK_IGNORE_ARGS);
-        asked.ask(|| bounded_output_with_input(&mut cmd, stdin), |_| true)
+        let answer = || bounded_output_with_input(&mut cmd, stdin);
+        asked.ask(answer, |cause| Some(cause))
     };
     worktree_state(&run_git, check_ignore, allow_forge, |gitlinks| {
         observe_submodules((repo, trust), asked, &run_git, gitlinks)
@@ -393,7 +411,7 @@ fn observe_submodules(
             Err(()) => return WorktreeState::Unreadable,
         };
         let own_root = || verify_repository(&submodule, preflight_git(&submodule, trust)?);
-        if asked.ask(own_root, check_unanswered).is_none() {
+        if asked.ask(own_root, SnapshotError::unanswered).is_none() {
             return WorktreeState::Unreadable;
         }
         let state = observe_worktree(&submodule, trust, false, asked);

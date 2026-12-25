@@ -5,7 +5,9 @@
 use super::*;
 use crate::engine::git_head;
 use crate::engine::tests::git_helpers::{git_candidate, git_dirty};
-use crate::engine::tests::{engine, git_commit, single_body, state, CLASSES, DOCS_CLASS};
+use crate::engine::tests::{
+    engine, git_commit, own_engine, single_body, state, CLASSES, DOCS_CLASS,
+};
 use crate::engine::verdict::covered_tests::reviewing_on;
 use crate::engine::worktree::{read_tree_with_excludes_under_pinned, GitCandidate, Untracked};
 use brokkr_core::decision::PhaseResult;
@@ -512,7 +514,7 @@ fn candidate_reading_refuses_checkout_during_status() {
                 tree: tree.to_string(),
             }
         },
-        || TreeReading::Clean,
+        || Ok(TreeReading::Clean),
     );
     assert!(
         matches!(tree_drift, CandidateReading::Unclean),
@@ -523,7 +525,7 @@ fn candidate_reading_refuses_checkout_during_status() {
 #[test]
 fn ownership_refusal_fails_verified_witness_check_and_parks_bind_and_hold() {
     assert_eq!(
-        candidate_reading_with(|| GitCandidate::OwnershipRefused, || TreeReading::Clean),
+        candidate_reading_with(|| GitCandidate::OwnershipRefused, || Ok(TreeReading::Clean)),
         CandidateReading::OwnershipRefused
     );
 
@@ -570,4 +572,75 @@ fn verified_witness_check_refuses_aliased_subdir_of_corrupt_checkout() {
         engine.check_verified_witness("ship", &no_witness, || reading),
         VerifiedWitnessCheck::Unreadable
     );
+}
+
+/// A worktree Git gives no answer of is no dirty one and no drifted one: a
+/// verification, the judge and a ship each park with that cause, whichever
+/// read met it. Mutation: `decide` dropping the ship's refusal, or either
+/// candidate arm calling an unanswered read unclean.
+#[test]
+fn an_unanswered_git_parks_the_decision_with_its_cause() {
+    own_engine!();
+    use brokkr_hands::hands::corpus::{fifo, stall_branch, stalled};
+    let cause = "git question reached its deadline";
+    let stalls: [fn(&std::path::Path); 2] = [stall_branch, |repo| {
+        let index = repo.join(".git/index");
+        std::fs::remove_file(&index).unwrap();
+        fifo(&index, 0o600);
+    }];
+    for stall in stalls {
+        let (_dir, mut engine, verified) = fixture();
+        let head = git_head(&engine.repo).unwrap();
+        stall(&engine.repo);
+        let repo = engine.repo.clone();
+        let ship = engine.bundle.seats.get_mut("ship").unwrap();
+        ship.results.push("held".into());
+        let told = |decision: Value| (decision["next"].clone(), decision["problem"].clone());
+        let unread = json!(format!("verification candidate was not read: {cause}"));
+
+        let good = json!({"result": "checks-good"});
+        let (verify, waited) = stalled(|| decided(&mut engine, &verify_state(), good));
+        assert_eq!((told(verify), waited), ((Value::Null, unread.clone()), 1));
+
+        let (mut deciding, raw) = reviewing_on(&head, json!({"result": "clean"}));
+        deciding.phase_results = verified.phase_results.clone();
+        let (judged, waited) = stalled(|| decided(&mut engine, &deciding, raw));
+        assert_eq!((told(judged), waited), ((Value::Null, unread), 1));
+
+        // The facts miss the clean row, and match the dirty one.
+        for dirty in [false, true] {
+            engine.bundle.machine = Machine::from_table(&shipping_when(dirty)).unwrap();
+            let shipping = state(Some("ship"), Cursor::RequestEffect);
+            let shipped = json!({"result": "shipped"});
+            let (ship, waited) = stalled(|| decided(&mut engine, &shipping, shipped));
+            assert_eq!(ship["inputs"], json!({"dirty_worktrees": true}));
+            let refused = format!(
+                "ship facts were not read: git gave no answer at '{}': {cause}",
+                repo.display()
+            );
+            assert_eq!((told(ship), waited), ((Value::Null, json!(refused)), 1));
+        }
+        // A rule that parks on the word alone keeps its reason.
+        let shipping = state(Some("ship"), Cursor::RequestEffect);
+        let held = json!({"result": "held"});
+        let (held, _) = stalled(|| decided(&mut engine, &shipping, held));
+        assert_eq!(told(held), (Value::Null, json!("operator rules")));
+    }
+}
+
+/// [`table`], whose ship advances only where its worktree reads as `dirty`,
+/// and parks where it is held.
+fn shipping_when(dirty: bool) -> Value {
+    let mut table = table();
+    let rules = table["rules"].as_array_mut().unwrap();
+    rules.retain(|rule| rule["from"] != "ship");
+    rules.push(json!({
+        "id": "SHIPPED", "from": "ship", "result": "shipped",
+        "when": {"dirty_worktrees": dirty}, "next": "done", "reason": "ship"
+    }));
+    rules.push(json!({
+        "id": "HOLDING", "from": "ship", "result": "held", "park": true,
+        "reason": "operator rules"
+    }));
+    table
 }

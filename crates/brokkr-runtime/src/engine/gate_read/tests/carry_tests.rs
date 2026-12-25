@@ -1172,7 +1172,7 @@ fn gate_read_pins_unified_and_inter_hunk_context_under_hostile_ambient_env() {
             brokkr_hands::hands::HandsBoundary::Namespace,
             None,
         ),
-        crate::engine::worktree::TreeReading::Dirty
+        Ok(crate::engine::worktree::TreeReading::Dirty)
     );
     assert_eq!(
         crate::engine::decide::candidate_reading(

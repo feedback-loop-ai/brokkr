@@ -130,6 +130,25 @@ pub(crate) enum SnapshotError {
     },
 }
 
+impl SnapshotError {
+    /// Why Git gave no answer, where that is what refused.
+    pub(crate) fn unanswered(&self) -> Option<&Unanswered> {
+        match self {
+            Self::Unanswered { source, .. } => Some(source),
+            Self::Pin(error) => pin_unanswered(error),
+            _ => None,
+        }
+    }
+}
+
+/// Why Git gave no answer, where that is what refused the pin.
+pub(crate) fn pin_unanswered(error: &brokkr_hands::hands::GitPinError) -> Option<&Unanswered> {
+    match error {
+        brokkr_hands::hands::GitPinError::Unanswered { cause, .. } => Some(cause),
+        _ => None,
+    }
+}
+
 fn git_in_worktree_pinned(pins: &GitPins, trust: GitPinTrust) -> Command {
     brokkr_hands::hands::git_command_for(pins, trust)
 }

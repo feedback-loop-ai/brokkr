@@ -439,7 +439,9 @@ impl Engine {
     /// holding none (C1), each boxed writer kept from the root's spelled path,
     /// takes no reservation; one refused fails before any driver starts. The
     /// reach the claim sealed for each boxed writer is the one every box of
-    /// the attempt is built from (U8a2c); a claim refused leaves none.
+    /// the attempt is built from (U8a2c); a claim refused leaves none. An
+    /// admitted attempt whose private tree Git gave no answer for is settled
+    /// as a refused arm, and its lease released, before any driver starts.
     pub(super) fn admit_in(
         &mut self,
         (home, root): Coordination<'_>,
@@ -449,10 +451,14 @@ impl Engine {
         deadline: Instant,
     ) -> Result<bool, EngineError> {
         match self.admitted_in((home, root), [attempt, site], target, selection, deadline) {
-            Ok(_) => {
-                self.restage_effect_tree();
-                Ok(true)
-            }
+            Ok(_) => match self.restage_effect_tree() {
+                Ok(()) => Ok(true),
+                Err(error) => {
+                    self.spans.abandon();
+                    let settled = self.settle_refused_arm(effect, Some(attempt.into()), &error);
+                    self.settle(attempt, settled).map(|()| false)
+                }
+            },
             Err(refusal) => self.refuse_admission(effect, attempt, refusal),
         }
     }

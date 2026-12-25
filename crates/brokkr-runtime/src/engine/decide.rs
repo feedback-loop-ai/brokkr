@@ -17,7 +17,7 @@ use brokkr_core::realms::LEGACY_REALM_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use brokkr_hands::hands::HandsBoundary;
+use brokkr_hands::hands::{GitPinError, HandsBoundary, Unanswered};
 
 use super::worktree::{
     git_candidate_pinned, git_candidate_scoped, read_tree_with_excludes_under_pinned, GitCandidate,
@@ -26,6 +26,7 @@ use super::worktree::{
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
 use crate::phase_name;
+use crate::snapshot::pin_unanswered;
 
 /// The engine-owned record a passing verification writes into its
 /// decision's inputs, which the protected phase and ship are held to
@@ -65,6 +66,7 @@ pub(super) enum VerifiedWitnessCheck {
     MissingWitness,
     OwnershipRefused,
     Unreadable,
+    Unanswered(Unanswered),
     Drift { expected: VerifiedCandidate },
 }
 
@@ -72,7 +74,8 @@ pub(super) enum VerifiedWitnessCheck {
 /// (a clean commit and tree a verification can bind), [`CandidateReading::Unclean`]
 /// (a tree with something uncommitted), [`CandidateReading::Unreadable`] (an
 /// existing repository whose `HEAD` or root tree cannot be read, which fails
-/// closed), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
+/// closed), [`CandidateReading::Unanswered`] (one Git gave no answer of, which
+/// fails closed with its cause), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
 /// one, or no git), which binds nothing and is held to nothing, as
 /// `reviewed_heads` is recorded only where a repository answers.
 #[derive(Debug, PartialEq, Eq)]
@@ -81,6 +84,7 @@ pub(super) enum CandidateReading {
     Unclean,
     OwnershipRefused,
     Unreadable,
+    Unanswered(Unanswered),
     NoCommit,
 }
 
@@ -132,8 +136,16 @@ impl Engine {
             .to_string();
         // A protected stop decides on no head (#1221, #1212).
         let checked = checked.and_then(Result::ok).flatten();
-        let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
+        let (inputs, unread) =
+            self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
         let mut payload = self.ruling(&phase, &result, &inputs, object);
+        // The table rules on a ship's fail-closed facts. An unanswered Git
+        // stated none of them, so no transition is taken on them, and a row
+        // they missed is no missing row. A rule's own park keeps its reason.
+        let ruled = payload["next"].is_null() && !payload["rule_id"].is_null();
+        if let Some(error) = unread.filter(|_| !ruled) {
+            park(&mut payload, &format!("ship facts were not read: {error}"));
+        }
         self.bind_verified_candidate(state, &phase, &mut payload);
         self.record_junction_selection(&mut payload);
         self.append(EventType::TransitionDecided, payload, None)?;
@@ -280,6 +292,7 @@ impl Engine {
         let boundary = self.hands_boundary();
         match (expected, live) {
             (_, CandidateReading::OwnershipRefused) => VerifiedWitnessCheck::OwnershipRefused,
+            (_, CandidateReading::Unanswered(cause)) => VerifiedWitnessCheck::Unanswered(cause),
             (None, CandidateReading::NoCommit) => VerifiedWitnessCheck::Satisfied,
             (None, CandidateReading::Unreadable) => VerifiedWitnessCheck::Unreadable,
             (None, _) => VerifiedWitnessCheck::MissingWitness,
@@ -312,7 +325,8 @@ impl Engine {
 
     /// The inputs the table rules on: the seat's declared inputs, and
     /// over them the facts the journal computes and the repository
-    /// answers, none of which a seat may claim.
+    /// answers, none of which a seat may claim; and the refusal of a Git
+    /// that gave no answer for a ship's facts.
     fn decision_inputs(
         &self,
         state: &RunState,
@@ -320,7 +334,7 @@ impl Engine {
         seat: &Seat,
         object: &Map<String, Value>,
         result: &str,
-    ) -> Result<Map<String, Value>, EngineError> {
+    ) -> Result<(Map<String, Value>, Option<GitPinError>), EngineError> {
         // Seat-supplied facts: everything the engine owns is dropped, and
         // only the seat's DECLARED inputs survive (decision 0007) — an
         // undeclared claim never reaches the table or the journal record.
@@ -346,20 +360,21 @@ impl Engine {
             let count = state.visits.get(&visited).copied().unwrap_or(0);
             inputs.insert(format!("{VISIT_PREFIX}{visited}"), Value::from(count));
         }
-        self.repository_inputs(state, (phase, checked), &mut inputs)?;
-        Ok(inputs)
+        let unread = self.repository_inputs(state, (phase, checked), &mut inputs)?;
+        Ok((inputs, unread))
     }
 
     /// The facts the repository answers at decide time: the reviewed
     /// heads and the docs-only shortcut where a phase asks for them, and
     /// a ship's worktree and drift facts. `checked` is the protected
-    /// result's journaled checked head.
+    /// result's journaled checked head. A ship's facts Git gave no answer
+    /// for are recorded as their fail-closed ones, and the refusal returned.
     fn repository_inputs(
         &self,
         state: &RunState,
         (phase, checked): (&str, Option<CheckedHead>),
         inputs: &mut Map<String, Value>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Option<GitPinError>, EngineError> {
         let repo = self.repo.as_path();
         // The realm this repository IS, when a map named it
         // (decision 0023): repository facts are recorded under the
@@ -409,20 +424,29 @@ impl Engine {
             }
         }
         if local_phase == phase_name::SHIP {
-            // A tree whose `HEAD` refused is dirty, and is not asked about.
-            let (head, dirty) = match self.observe_host_head() {
-                Ok(head) => (head, self.ship_dirty(self.verified_scratch_excludes())),
-                Err(_) => (None, true),
+            let (read, unread) = match self.ship_reading() {
+                Ok(read) => (read, None),
+                Err(error) => ((None, true), Some(error)),
             };
-            ship_inputs(state, (head, dirty), realm.as_deref(), inputs);
+            ship_inputs(state, read, realm.as_deref(), inputs);
+            return Ok(unread.filter(|error| pin_unanswered(error).is_some()));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The ship's `HEAD`, and whether its worktree is dirty, which is not
+    /// asked where the `HEAD` refused.
+    fn ship_reading(&self) -> Result<(Option<String>, bool), GitPinError> {
+        let head = self.observe_host_head()?;
+        let dirty = self.ship_dirty(self.verified_scratch_excludes());
+        let dirty = dirty.map_err(|cause| GitPinError::unanswered(&self.repo, cause))?;
+        Ok((head, dirty))
     }
 
     /// Whether the operated worktree is dirty, read through the active
     /// span's arm-time pin; a changed pin or unreadable tree counts as dirty
     /// rather than clean, so a nearer planted `.git` cannot hide an edit.
-    fn ship_dirty(&self, excludes: &[String]) -> bool {
+    fn ship_dirty(&self, excludes: &[String]) -> Result<bool, Unanswered> {
         let untracked = if excludes.is_empty() {
             Untracked::AsConfigured
         } else {
@@ -435,7 +459,7 @@ impl Engine {
             self.hands_boundary(),
             self.span_pin(),
         );
-        dirty_reading(reading)
+        reading.map(dirty_reading)
     }
 
     /// Configured scratch exclusions when the `verify` seat explicitly opts into
@@ -654,8 +678,8 @@ pub(super) fn docs_only_between(
 /// The candidate the worktree holds: HEAD and its tree where a commit
 /// answers, verified only if git reads the tree clean counting every
 /// untracked file, whatever the repository's own status setting hides. A
-/// status git refuses or cannot run is unclean. Check the commit and tree
-/// again after status so that a checkout during the read refuses admission.
+/// status git refuses is unclean, and one it gave no answer to is
+/// unanswered. Check the commit and tree again after status so that a checkout during the read refuses admission.
 pub(super) fn candidate_reading(
     repo: &Path,
     excludes: &[String],
@@ -695,27 +719,37 @@ pub(super) fn dirty_reading(reading: TreeReading) -> bool {
 
 fn candidate_reading_with(
     mut candidate: impl FnMut() -> GitCandidate,
-    status: impl FnOnce() -> TreeReading,
+    status: impl FnOnce() -> Result<TreeReading, Unanswered>,
 ) -> CandidateReading {
     let before = match candidate() {
         GitCandidate::Present { head, tree } => (head, tree),
         GitCandidate::NoCommit => return CandidateReading::NoCommit,
         GitCandidate::OwnershipRefused => return CandidateReading::OwnershipRefused,
         GitCandidate::UnreadableTree => return CandidateReading::Unreadable,
+        GitCandidate::Unanswered(cause) => return CandidateReading::Unanswered(cause),
     };
-    if status() == TreeReading::Clean
-        && matches!(
-            candidate(),
-            GitCandidate::Present { head, tree } if head == before.0 && tree == before.1
-        )
-    {
-        CandidateReading::Verified(VerifiedCandidate {
-            head: before.0,
-            tree: before.1,
-        })
-    } else {
-        CandidateReading::Unclean
+    match status() {
+        Ok(TreeReading::Clean) => {}
+        Ok(TreeReading::Dirty | TreeReading::Refused | TreeReading::Unrun) => {
+            return CandidateReading::Unclean
+        }
+        Err(cause) => return CandidateReading::Unanswered(cause),
     }
+    match candidate() {
+        GitCandidate::Present { head, tree } if (&head, &tree) == (&before.0, &before.1) => {
+            CandidateReading::Verified(VerifiedCandidate { head, tree })
+        }
+        GitCandidate::Unanswered(cause) => CandidateReading::Unanswered(cause),
+        GitCandidate::Present { .. }
+        | GitCandidate::NoCommit
+        | GitCandidate::OwnershipRefused
+        | GitCandidate::UnreadableTree => CandidateReading::Unclean,
+    }
+}
+
+/// The refusal wording of a candidate Git gave no answer of.
+fn candidate_unanswered(cause: &Unanswered) -> String {
+    format!("verification candidate was not read: {cause}")
 }
 
 fn apply_bind_reading(reading: CandidateReading, payload: &mut Value) {
@@ -726,6 +760,7 @@ fn apply_bind_reading(reading: CandidateReading, payload: &mut Value) {
         CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
         CandidateReading::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
         CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        CandidateReading::Unanswered(cause) => park(payload, &candidate_unanswered(&cause)),
         CandidateReading::NoCommit => {}
     }
 }
@@ -735,6 +770,7 @@ fn apply_witness_check(check: VerifiedWitnessCheck, payload: &mut Value) {
         VerifiedWitnessCheck::Satisfied => {}
         VerifiedWitnessCheck::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
         VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        VerifiedWitnessCheck::Unanswered(cause) => park(payload, &candidate_unanswered(&cause)),
         VerifiedWitnessCheck::MissingWitness => park(
             payload,
             "verified candidate witness is missing or unreadable",

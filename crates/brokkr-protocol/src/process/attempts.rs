@@ -39,14 +39,22 @@ const TRACK: Duration = Duration::from_millis(100);
 /// Exit status for an unproven stop. A proven stop exits with 128 plus the signal.
 const UNPROVEN_STOP: i32 = 125;
 
+/// What an attempt runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Runs {
+    Driver,
+    Question,
+}
+
 struct Live {
+    runs: Runs,
     group: Pid,
     /// Is the leader unreaped, so its pid still names this group? Cleared
     /// by `close`, before the reap, under the lock the stop handler takes.
     open: bool,
     recorded: BTreeSet<Identity>,
     /// What ran before this attempt began: none of it is its. It also says
-    /// whether the attempt is a Git question (`Live::asks`).
+    /// whether the attempt was admitted on the children alone (`Live::asks`).
     before: Before,
     /// Orphans the engine adopted that this attempt and another could
     /// each have left: ended with it, and it parks on them.
@@ -193,7 +201,7 @@ impl Attempt {
     ) -> Result<(Spawned, Attempt, T), Unspawned> {
         DRIVING.call_once(|| stop_on_signals(host, |held| held != libc::SIG_IGN));
         ready(builder, host);
-        let (child, key, forked) = live().admit_at(host, builder, at_fork)?;
+        let (child, key, forked) = live().admit_at(host, builder, Runs::Driver, at_fork)?;
         Ok((child, Attempt { key }, forked))
     }
 
@@ -219,7 +227,7 @@ impl Attempt {
             return Ok((child, Attempt { key }));
         }
         drop(forking);
-        let (child, key) = live().admit(host, builder)?;
+        let (child, key) = live().admit(host, builder, Runs::Question)?;
         Ok((child, Attempt { key }))
     }
 
@@ -301,7 +309,7 @@ fn question(host: Host, builder: &mut Command) -> Result<Option<(Spawned, Live)>
         .then(host.children)
         .flatten()
         .map(|children| {
-            fork(builder, |leader| {
+            fork(builder, Runs::Question, |leader| {
                 Before::children(&children, table::birth(leader))
             })
         })
@@ -313,11 +321,13 @@ fn question(host: Host, builder: &mut Command) -> Result<Option<(Spawned, Live)>
 /// registers it before anything reads the registry (`FORKING`).
 fn fork(
     builder: &mut Command,
+    runs: Runs,
     before: impl FnOnce(Pid) -> Before,
 ) -> Result<(Spawned, Live), Unspawned> {
     let child = spawned::spawn(builder).map_err(Unspawned::Spawn)?;
     let group = Pid::from_child(&child);
     let live = Live {
+        runs,
         group,
         open: true,
         recorded: BTreeSet::new(),
@@ -331,15 +341,20 @@ fn fork(
 }
 
 impl Registry {
-    /// Read `host.table` afresh, spawn the driver `builder`, and register
+    /// Read `host.table` afresh, spawn what `builder` runs, and register
     /// its group. The read is the full table, never the tracker's tick,
     /// and never an earlier read shared: an orphan of the engine's own
     /// born after that read and before the spawn would be missing from
     /// `before`, and were the driver to exit before the next read, it
     /// would be attributed to this attempt and killed with it. What
     /// remains is one born between this read and the fork itself.
-    fn admit(&mut self, host: Host, builder: &mut Command) -> Result<(Spawned, u64), Unspawned> {
-        let (child, key, ()) = self.admit_at(host, builder, || Ok(()))?;
+    fn admit(
+        &mut self,
+        host: Host,
+        builder: &mut Command,
+        runs: Runs,
+    ) -> Result<(Spawned, u64), Unspawned> {
+        let (child, key, ()) = self.admit_at(host, builder, runs, || Ok(()))?;
         Ok((child, key))
     }
 
@@ -350,6 +365,7 @@ impl Registry {
         &mut self,
         host: Host,
         builder: &mut Command,
+        runs: Runs,
         at_fork: impl FnOnce() -> Result<T, Unspawned>,
     ) -> Result<(Spawned, u64, T), Unspawned> {
         // The first tick after the registry was empty, or held only Git
@@ -359,9 +375,10 @@ impl Registry {
         if self.attempts.values().all(Live::asks) {
             self.walk = None;
         }
-        let before = self.read(host.table).map_err(Unspawned::Table)?;
+        let before = self.read_admitting(host.table, Some(runs));
+        let before = before.map_err(Unspawned::Table)?;
         let forked = at_fork()?;
-        let (child, live) = fork(builder, |_| Before::table(&before))?;
+        let (child, live) = fork(builder, runs, |_| Before::table(&before))?;
         Ok((child, self.register(live), forked))
     }
 
@@ -399,11 +416,24 @@ impl Registry {
         over
     }
 
-    /// Read the table, and observe what it shows.
+    /// Read the table, observe what it shows, and reap the adopted zombies.
     fn read(&mut self, table: Table) -> Result<Vec<Entry>, Unsettled> {
+        self.read_admitting(table, None)
+    }
+
+    /// [`Registry::read`], for the attempt about to be spawned when there
+    /// is one: it is not registered yet, and may be the only one.
+    fn read_admitting(
+        &mut self,
+        table: Table,
+        admitting: Option<Runs>,
+    ) -> Result<Vec<Entry>, Unsettled> {
         let began = Instant::now();
         let read = tree::read(table);
-        read.iter().for_each(|entries| self.observe(entries));
+        if let Ok(entries) = &read {
+            self.observe(entries);
+            self.reap(entries, admitting);
+        }
         self.latest = read.as_ref().ok().map(|entries| Read {
             table,
             began,
@@ -565,8 +595,7 @@ impl Registry {
 
     /// Record what `entries` shows of every live attempt's tree, attribute
     /// each orphan the engine adopted that none explains, once, as it
-    /// first appears, note which attempts ended, and reap the adopted
-    /// zombies.
+    /// first appears, and note which attempts ended.
     fn observe(&mut self, entries: &[Entry]) {
         for live in self.attempts.values_mut() {
             live.record(entries);
@@ -583,7 +612,6 @@ impl Registry {
         for live in self.attempts.values_mut() {
             live.note(entries, youngest);
         }
-        self.reap(entries);
     }
 
     /// Reap every zombie the engine adopted (`adopted`), whatever attempt
@@ -605,10 +633,13 @@ impl Registry {
     /// follows does it hold its pid until the engine exits (#470).
     ///
     /// Nor does a read for Git questions alone reap what no question left
-    /// (`unasked`). The asking process may be no engine: a dispatcher's
-    /// drivers lead sessions of their own, and it waits for their statuses.
-    fn reap(&self, entries: &[Entry]) {
-        let asking = !self.attempts.is_empty() && self.attempts.values().all(Live::asks);
+    /// (`unasked`), the one it is `admitting` among them. The asking process
+    /// may be no engine: a dispatcher's drivers lead sessions of their own,
+    /// and it waits for their statuses.
+    fn reap(&self, entries: &[Entry], admitting: Option<Runs>) {
+        let live = self.attempts.values().map(|live| live.runs);
+        let mut runs = live.chain(admitting).peekable();
+        let asking = runs.peek().is_some() && runs.all(|runs| runs == Runs::Question);
         let leads = |entry: &Entry| {
             let pid = entry.id.pid;
             self.attempts
@@ -724,7 +755,7 @@ impl Live {
             .ended
             .zip(id.born())
             .is_none_or(|(ended, born)| born <= ended);
-        let foreign = self.asks() && unasked(id.pid);
+        let foreign = self.runs == Runs::Question && unasked(id.pid);
         !foreign && !self.before.holds(id) && !self.leading(entries) && born_before_the_end
     }
 
@@ -880,14 +911,15 @@ fn shares_session(pid: i32) -> bool {
 }
 
 /// Is the child `pid` proved to have been left by no Git question? Off Linux
-/// nothing is: no question is told from another attempt there.
+/// every child is: no process adopts an orphan there, so each is one it
+/// started itself.
 fn unasked(pid: i32) -> bool {
     #[cfg(target_os = "linux")]
     return Pid::from_raw(pid).is_some_and(super::mark::unmarked);
     #[cfg(not(target_os = "linux"))]
     {
         let _ = pid;
-        false
+        true
     }
 }
 

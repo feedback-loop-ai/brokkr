@@ -203,9 +203,12 @@ or new hook refuses at that canonical path. A FIFO index or ignore file
 stops at the close data question with its typed deadline; the failed
 question is preserved in the settlement journal and park, and replay makes
 no new Git call. Any other engine Git read has the same deadline: a gate's
-`HEAD` that Git gives no answer for parks with `close_unanswered` and the
-cause, and at arm with `arm_refused` and an `unanswered` cause. Look for a FIFO
-or another special file among the files Git reads for that repository. A refused checkout is better inspected and restored by the
+`HEAD` or tracked tree that Git gives no answer for parks with
+`close_unanswered` and the cause, and at arm with `arm_refused` and an
+`unanswered` cause. A verification candidate, a ship's facts and a delta
+gate read's worktree are refused with that cause too, never as dirty or
+moved. Look for a FIFO or another special file among the files Git reads for
+that repository. A refused checkout is better inspected and restored by the
 operator before running plain Git, and after any cleanup that cannot be
 proven complete the run is released under decision 0066's rule rather than
 resumed as clean. The namespace box refuses at build with

@@ -1300,6 +1300,35 @@ fn plan_for_existing_effect_reads_last_effect_requested_on_retry() {
     );
 }
 
+/// A delta whose worktree Git gives no answer of is refused with that cause,
+/// from the head's read and from the status after it, never as a moved head
+/// or a dirty worktree. Mutation: either read's cause dropped.
+#[test]
+fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{fifo, stall_branch, stalled};
+    let stalls: [fn(&Path); 2] = [stall_branch, |repo| {
+        let index = repo.join(".git/index");
+        std::fs::remove_file(&index).unwrap();
+        fifo(&index, 0o600);
+    }];
+    for stall in stalls {
+        let (dir, repo, head) = init_repo_on_main();
+        let engine = gate_engine(dir.path(), &repo, "unread.db", "unread worktree");
+        let plan = delta_plan(&head, &head, &[]);
+        engine.verify_delta_dispatch_head(&plan).unwrap();
+        stall(&repo);
+        let (refused, waited) = stalled(|| engine.verify_delta_dispatch_head(&plan));
+        let told = format!(
+            "delta gate_read planned for HEAD {head}, but the live worktree was not read: \
+             git gave no answer at '{}': git question reached its deadline; \
+             refusing stale delta dispatch (decision 0109)",
+            repo.canonicalize().unwrap().display()
+        );
+        assert_eq!((refused.unwrap_err().to_string(), waited), (told, 1));
+    }
+}
+
 fn delta_plan(since: &str, current: &str, changed: &[&str]) -> GateReadPlan {
     GateReadPlan::Delta {
         since_head: since.into(),

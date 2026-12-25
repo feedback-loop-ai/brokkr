@@ -504,6 +504,8 @@ pub brokkr_hands::hands::GitPinError::UnresolvableEntry::cause: brokkr_hands::ha
 pub brokkr_hands::hands::GitPinError::UnresolvableEntry::path: brokkr_hands::hands::CanonicalPath
 pub brokkr_hands::hands::GitPinError::WorktreeConfigEnabled
 pub brokkr_hands::hands::GitPinError::WorktreeConfigEnabled::path: brokkr_hands::hands::CanonicalPath
+impl brokkr_hands::hands::GitPinError
+pub fn brokkr_hands::hands::GitPinError::unanswered(&std::path::Path, brokkr_hands::hands::Unanswered) -> Self
 impl core::convert::From<brokkr_hands::hands::SnapshotError> for brokkr_hands::hands::GitPinError
 pub fn brokkr_hands::hands::GitPinError::from(brokkr_hands::hands::SnapshotError) -> Self
 pub enum brokkr_hands::hands::GitPinTrust
