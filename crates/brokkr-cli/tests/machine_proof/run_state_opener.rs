@@ -813,7 +813,7 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-runtime/src/engine/heads/tree.rs",
-        "read_private",
+        "copy_index",
         "OpenOptions",
         "temporary copy of the private Git worktree index under TMPDIR for gate tree reads: no run state's folder",
     ),
