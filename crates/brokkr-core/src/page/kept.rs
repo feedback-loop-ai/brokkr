@@ -79,3 +79,6 @@ impl Row {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
