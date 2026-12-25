@@ -292,7 +292,8 @@ impl GitPinError {
         }
     }
 
-    pub(super) fn unanswered(repository: &Path, cause: Unanswered) -> Self {
+    /// The refusal of `repository` for a Git that gave no answer.
+    pub fn unanswered(repository: &Path, cause: Unanswered) -> Self {
         match CanonicalPath::of(repository) {
             Ok(repository) => Self::Unanswered { repository, cause },
             Err(failure) => failure,

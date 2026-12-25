@@ -27,6 +27,7 @@ mod sealed;
 mod server;
 #[cfg(target_os = "linux")]
 mod sources;
+mod stalled;
 #[cfg(target_os = "linux")]
 mod store;
 mod tmpdir;

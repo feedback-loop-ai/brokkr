@@ -76,7 +76,7 @@ impl HeadReads {
     }
 
     /// [`HeadReads::read`], where a Git that gave no answer refuses.
-    fn observe(&self, repo: &Path) -> Result<Option<String>, GitPinError> {
+    pub(super) fn observe(&self, repo: &Path) -> Result<Option<String>, GitPinError> {
         match self {
             Self::Git { trust } => git_head_scoped(repo, *trust),
             #[cfg(test)]
@@ -323,17 +323,17 @@ fn reading_defect(
     start: Option<String>,
     end: &Option<String>,
     tree: Option<tree::Snapshot>,
-    end_tree: impl FnOnce(&str) -> Option<tree::Snapshot>,
-) -> Option<String> {
+    end_tree: impl FnOnce(&str) -> Result<Option<tree::Snapshot>, GitPinError>,
+) -> Result<Option<String>, GitPinError> {
     if start != *end {
-        Some(gate_moved_head::encode(&MovedHead {
+        Ok(Some(gate_moved_head::encode(&MovedHead {
             head_at_start: start,
             head_at_end: end.clone(),
-        }))
+        })))
     } else if let Some(oid) = end.as_deref() {
-        tree::defect(tree, end_tree(oid))
+        Ok(tree::defect(tree, end_tree(oid)?))
     } else {
-        None
+        Ok(None)
     }
 }
 
@@ -492,14 +492,14 @@ impl Engine {
     }
 
     /// The host repository's tracked tree, whatever store is staged.
-    pub(in crate::engine) fn host_tree(&self) -> Option<tree::Snapshot> {
+    pub(in crate::engine) fn host_tree(&self) -> Result<Option<tree::Snapshot>, GitPinError> {
         match &self.trees {
             TreeReads::Git { trust, .. } => match self.span_pin() {
                 Some(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
                 None => tree::read(&self.repo, *trust),
             },
             #[cfg(test)]
-            TreeReads::Scripted(read) => read(&self.repo),
+            TreeReads::Scripted(read) => Ok(read(&self.repo)),
         }
     }
 
@@ -512,7 +512,8 @@ impl Engine {
             return Ok(None);
         }
         let head = self.observe_host_head()?;
-        let tree = head.as_ref().and_then(|_| self.host_tree());
+        let tree = head.as_ref().map(|_| self.host_tree());
+        let tree = tree.transpose()?.flatten();
         Ok(Some(HostReading { head, tree }))
     }
 
@@ -520,12 +521,18 @@ impl Engine {
     /// staged private Git store (and tree reads are real Git reads, not test
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
-    fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
+    /// None where nothing reads as a tree there; a Git that gave no answer
+    /// refuses with its cause.
+    fn current_tree(&self, head_oid: &str) -> Result<Option<tree::Snapshot>, GitPinError> {
         if let (TreeReads::Git { trust, git }, Some((scope, store))) =
             (&self.trees, &self.private_git)
         {
-            let index_bytes = store.read_worktree_index()?;
-            let objects_dir = store.verified_objects_dir()?;
+            let Some((index_bytes, objects_dir)) = store
+                .read_worktree_index()
+                .zip(store.verified_objects_dir())
+            else {
+                return Ok(None);
+            };
             let ctx = tree::PrivateTreeContext {
                 program: git.program().to_os_string(),
                 git_dir: &scope.git_dir,
@@ -590,11 +597,12 @@ impl Engine {
         self.span_pin().cloned()
     }
 
-    /// A gate's start readings. A `HEAD` Git gave no answer for refuses the
-    /// arm: the end would find none too, and read as unmoved.
+    /// A gate's start readings. A `HEAD` or a tree Git gave no answer for
+    /// refuses the arm: no end could be compared with it.
     fn read_gate_start(&self) -> Result<GateStart, GitPinError> {
         let head = self.current_head()?;
-        let tree = head.as_deref().and_then(|oid| self.current_tree(oid));
+        let tree = head.as_deref().map(|oid| self.current_tree(oid));
+        let tree = tree.transpose()?.flatten();
         // The close is a defect on an unread tree before it looks at a host.
         let unread = head.is_some() && tree.is_none();
         let host = (!unread).then(|| self.read_host_beside_private());
@@ -610,10 +618,11 @@ impl Engine {
     /// disagree on a tree no seat touched. The start head is kept: a private
     /// `HEAD` that differs from it is the end check's moved head. The host
     /// reading the span was armed with is kept too, as the host's own start
-    /// reading, which an unboxed seat's moves are checked against.
-    pub(super) fn restage_effect_tree(&mut self) {
+    /// reading, which an unboxed seat's moves are checked against. A tree Git
+    /// gave no answer for refuses the arm, whose spans the caller abandons.
+    pub(super) fn restage_effect_tree(&mut self) -> Result<(), GitPinError> {
         if self.private_git.is_none() {
-            return;
+            return Ok(());
         }
         // The gate is taken out while the private store is read, so it is
         // held once and put back whole, untouched where it read no head.
@@ -625,9 +634,9 @@ impl Engine {
         }) = gate
         else {
             self.spans.effect.gate = gate;
-            return;
+            return Ok(());
         };
-        let tree = self.current_tree(&head);
+        let tree = self.current_tree(&head)?;
         let staged = self.read_private().is_some();
         let host = host.or(staged.then_some(HostReading {
             head: Some(head.clone()),
@@ -638,6 +647,7 @@ impl Engine {
             tree,
             host,
         });
+        Ok(())
     }
 
     /// Workspace-relative path of this run's Markdown ledger when the run-local
@@ -816,32 +826,26 @@ impl Engine {
         defect
     }
 
-    /// Read a gate's end against its `start`: the host is read only once
-    /// the span's own reading holds, and nothing after a `HEAD` Git gave no
-    /// answer for.
+    /// What a gate's end shows against its `start`. A reading Git gave no
+    /// answer for is a defect with its cause.
     fn close_gate(&self, start: GateStart) -> GateEnd {
-        let unread = |error| pin_error_evidence(error, ObservationStage::Close);
-        let head = match self.current_head() {
-            Ok(head) => head,
-            Err(error) => return GateEnd::Defect(unread(error)),
-        };
-        if let Some(reason) = self.gate_defect(start.head, &head, start.tree) {
-            return GateEnd::Defect(reason);
-        }
-        match self.host_defect(start.host) {
-            Ok(None) => GateEnd::Accepted { head },
-            Ok(Some(reason)) => GateEnd::Defect(reason),
-            Err(error) => GateEnd::Defect(unread(error)),
-        }
+        self.gate_end(start).unwrap_or_else(|error| {
+            GateEnd::Defect(pin_error_evidence(error, ObservationStage::Close))
+        })
     }
 
-    fn gate_defect(
-        &self,
-        start: Option<String>,
-        end: &Option<String>,
-        tree: Option<tree::Snapshot>,
-    ) -> Option<String> {
-        reading_defect(start, end, tree, |oid| self.current_tree(oid))
+    /// [`Engine::close_gate`]'s readings: the host is read only once the
+    /// span's own reading holds, and nothing after one Git gave no answer
+    /// for.
+    fn gate_end(&self, start: GateStart) -> Result<GateEnd, GitPinError> {
+        let head = self.current_head()?;
+        let end_tree = |oid: &str| self.current_tree(oid);
+        let own = reading_defect(start.head, &head, start.tree, end_tree)?;
+        let defect = match own {
+            Some(reason) => Some(reason),
+            None => self.host_defect(start.host)?,
+        };
+        Ok(defect.map_or(GateEnd::Accepted { head }, GateEnd::Defect))
     }
 
     /// The host's moved `HEAD` or changed tree since `start`, the host
@@ -852,8 +856,7 @@ impl Engine {
             return Ok(None);
         };
         let end = self.observe_host_head()?;
-        let end_tree = |_: &str| self.host_tree();
-        Ok(reading_defect(start.head, &end, start.tree, end_tree))
+        reading_defect(start.head, &end, start.tree, |_| self.host_tree())
     }
 
     /// Append the `effect/indeterminate` event for a gate HEAD/tree defect

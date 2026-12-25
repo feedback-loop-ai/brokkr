@@ -169,27 +169,27 @@ fn resolve_explicit_with(
     })
 }
 
-/// What a successful Git prints, or none where it refuses, cannot be run or
-/// may not read the repository. One that started and gave no answer says
-/// none of these, and refuses before the next question.
+/// What a successful Git prints, or none where it refuses or cannot be run.
+/// A repository the pins refuse, and a Git that started and gave no answer,
+/// say neither, and refuse before the next question.
 fn printed(
     repo: &Path,
     args: &[&str],
     git: &impl Fn(&Path, &[&str]) -> io::Result<GitOutput>,
 ) -> Result<Option<String>, BaseCommitError> {
-    let unanswered = |source: &io::Error| {
+    let not_run = |source: &io::Error| {
         let cause = source
             .get_ref()
             .and_then(|cause| cause.downcast_ref::<Unanswered>());
-        cause.is_some_and(|cause| !matches!(cause, Unanswered::NotStarted(_)))
+        matches!(cause, Some(Unanswered::NotStarted(_)))
     };
     match git(repo, args) {
         Ok(out) => Ok((out.code == Some(0)).then_some(out.stdout)),
-        Err(source) if unanswered(&source) => Err(BaseCommitError::GitIo {
+        Err(source) if not_run(&source) => Ok(None),
+        Err(source) => Err(BaseCommitError::GitIo {
             repo: repo.to_path_buf(),
             source,
         }),
-        Err(_) => Ok(None),
     }
 }
 
@@ -249,7 +249,8 @@ pub(super) fn resolve_base_commit_with(
 ///   [`BaseCommitError::DefaultBranchMissing`] when neither exists on a
 ///   non-empty repository; falling back to `HEAD` only when no
 ///   `default_branch` is declared; and returning `Ok(None)` when the repo has
-///   no commits yet or is not a Git repository).
+///   no commits yet or is not a Git repository). One the pins refuse is a
+///   [`BaseCommitError::GitIo`] with their cause.
 pub fn resolve_base_commit(
     repo: &Path,
     explicit_base: Option<&str>,

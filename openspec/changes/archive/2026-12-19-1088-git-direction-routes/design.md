@@ -601,6 +601,18 @@ through `git/bounded.rs`:
   `Questions` latch. The latch lives as long as the observation and holds no
   answer. Separate observations, such as a refused close and the run's anchor
   after it, each wait at most once.
+- **An unanswered read refuses with its cause.** A gate's tree is held as its
+  `HEAD` is: `heads/tree.rs` keeps the pin's refusal or the unanswered cause
+  apart from an answer that is no tree. The first refuses the arm, settles the
+  close, or settles the attempt admission had just re-read it for, whose lease
+  is then released. The second still closes as an unreadable tree. Beyond a
+  gate, `Unanswered` is a case of its own in `GitCandidate`,
+  `CandidateReading` and the dispatch refusal of a delta `gate_read`. The fold
+  keeps a ship's inputs fail-closed, dirty and drifted, but a row they select
+  or miss is no ruling on an unread worktree, so the decision parks with the
+  cause. A rule's own park keeps its reason. `phase/entered` still omits a head
+  it could not read, as `phase-entered-head.v1` says: the arm after it is what
+  refuses.
 - **`objects/info/alternates`.** Git from 2.56 opens it in every `rev-parse`.
   `GitPins::resolve`, `resolve_explicit_bare` and `git_dirs_for` refuse one that
   is not a regular file before Git is asked. A file further along the chain it
@@ -617,7 +629,11 @@ through `git/bounded.rs`:
   `CAP_SYS_RESOURCE`. A child above the mark is therefore no question's, and a
   question neither ends nor reaps it. A limit that does not read proves
   nothing, so the child is judged as before. A child in the asking process's
-  own session is no attempt's either. The mark tells children apart and
+  own session is no attempt's either. A question admitted on the full table is
+  still a question: what an attempt runs is recorded (`Runs`), never read from
+  how it was admitted, and the read before its fork knows what it is admitting.
+  Off Linux no process adopts an orphan, so every child is one the asker
+  started and none is a question's. The mark tells children apart and
   contains nothing. It narrows round 11's last instant to an engine that
   already runs under the limit.
 - **Questions fork beside each other.** One registry lock held each fork and
@@ -643,8 +659,11 @@ through `git/bounded.rs`:
   does that. A symlink, or a second directory of the same layout, is refused as
   before.
 
-The operator's own foreground verbs in `brokkr-cli` (`ledger`, `backup`, the
-folder migration and `recipe add`) keep their plain reads. They hold no run.
+The ledger's reads (`brokkr-cli` `ledger.rs`) run through `git_answer` too: a
+ship seat runs `brokkr stats ledger`, so one of them can hold a run. The first
+refusal is stated in the ledger and nothing more is asked. The operator's other
+foreground verbs (`backup`, the folder migration and `recipe add`) keep their
+plain reads. They hold no run.
 
 ### DD8 — One captured environment and two invocation policies
 
@@ -962,7 +981,7 @@ event field, core admission rule or replay parser changes.
   or the cause of `CloseQuestion { close_question, cause }`. The latter
   names the canonical region top, with no number.
 - A read outside the direction questions that got no answer, in practice a
-  gate's `HEAD`, is `{"arm_refused":<path>,"cause":{"unanswered":<cause>}}` at
+  gate's `HEAD` or its tracked tree, is `{"arm_refused":<path>,"cause":{"unanswered":<cause>}}` at
   arm and `{"close_unanswered":<path>,"cause":<cause>}` at close (round 12). It
   names no question and no number.
 - Use `NonRegularIndex { non_regular_index }` at close. Retain

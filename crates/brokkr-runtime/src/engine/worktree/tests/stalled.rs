@@ -41,7 +41,7 @@ fn an_included_fifo_leaves_every_unpinned_read_unanswered() {
     );
     assert_eq!(
         stalled(|| git_candidate_scoped(&repo, trust)),
-        (GitCandidate::UnreadableTree, 1)
+        (GitCandidate::Unanswered(Unanswered::Deadline), 1)
     );
     let (guard, waited) = stalled(|| git_dirs_for_ro_guard(&repo));
     let error = guard.unwrap_err().to_string();
@@ -75,7 +75,8 @@ fn a_fifo_for_alternates_refuses_every_unpinned_read_unasked() {
 }
 
 /// Mutation: `git_candidate_scoped` or `git_candidate_pinned` probing for a
-/// missing candidate after an unanswered read, which waits again.
+/// missing candidate after an unanswered read, which waits again, or
+/// `unread_candidate` dropping the cause.
 #[test]
 fn a_stalled_branch_leaves_the_head_and_candidate_unread_after_one_wait() {
     crate::engine::tests::own_engine!();
@@ -91,11 +92,11 @@ fn a_stalled_branch_leaves_the_head_and_candidate_unread_after_one_wait() {
         stalled(|| git_head_pinned_trust(&repo, trust, &pinned)),
         (no_answer(&repo), 1)
     );
-    let unreadable = (GitCandidate::UnreadableTree, 1);
-    assert_eq!(stalled(|| git_candidate_scoped(&repo, trust)), unreadable);
+    let unanswered = (GitCandidate::Unanswered(Unanswered::Deadline), 1);
+    assert_eq!(stalled(|| git_candidate_scoped(&repo, trust)), unanswered);
     assert_eq!(
         stalled(|| git_candidate_pinned(&repo, trust, &pinned)),
-        unreadable
+        unanswered
     );
     let missing = (MissingCandidateProbe::Unreadable, 1);
     assert_eq!(stalled(|| probe_missing_candidate(&repo, trust)), missing);

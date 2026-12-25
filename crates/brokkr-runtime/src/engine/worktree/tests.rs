@@ -999,7 +999,7 @@ fn read_tree_under_refuses_worktree_config_and_info_attributes_clean_filter() {
             HandsBoundary::Container,
             None
         ),
-        TreeReading::Refused
+        Ok(TreeReading::Refused)
     );
     assert!(
         !marker.exists(),
@@ -1351,7 +1351,7 @@ fn read_tree_preflights_initialized_submodule_lfs_clean_filter_before_status() {
             HandsBoundary::Container,
             None
         ),
-        TreeReading::Refused
+        Ok(TreeReading::Refused)
     );
     assert!(
         !marker.exists(),

@@ -140,7 +140,8 @@ fn finish_git_output(args: &[&str], out: std::process::Output) -> Result<String,
 /// paths — under `safe.bareRepository=explicit` while preserving namespace
 /// ownership refusals (decision 0162 ruling 4) and refusing implicit ancestor
 /// discovery or planted `core.bare=false` directories (decision 0164).
-/// A repository Git gave no answer of refuses, and is asked nothing more.
+/// A repository the pin refuses, or Git gave no answer of, refuses with that
+/// cause and is asked nothing more.
 fn is_explicit_bare_repo(
     repo: &Path,
     boundary: HandsBoundary,
@@ -148,10 +149,7 @@ fn is_explicit_bare_repo(
     if brokkr_hands::hands::has_local_git(repo) {
         return Ok(None);
     }
-    let pins = match GitPins::resolve_explicit_bare(repo, GitPinTrust::from(boundary)) {
-        Err(error @ GitPinError::Unanswered { .. }) => return Err(error),
-        pins => pins.ok().flatten(),
-    };
+    let pins = GitPins::resolve_explicit_bare(repo, GitPinTrust::from(boundary))?;
     let canonical = |path: &Path| std::fs::canonicalize(path).ok();
     let git_dir = pins.and_then(|pins| canonical(pins.git_dir()?));
     Ok(git_dir.filter(|git_dir| canonical(repo).as_ref() == Some(git_dir)))

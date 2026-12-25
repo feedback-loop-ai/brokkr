@@ -5,7 +5,7 @@
 //! handed on, and a child that gave no answer says why ([`Unanswered`]).
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::process::{ChildStderr, ChildStdin, Command, ExitStatus, Output, Stdio};
+use std::process::{ChildStderr, Command, ExitStatus, Output, Stdio};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -157,9 +157,17 @@ impl<T: Send + 'static> Drain<T> {
 
 /// Write `bytes` to a child's stdin beside the reads of its answer, never
 /// before them: Git may fill its answer's pipe while it still reads a batch.
-fn feed(mut pipe: ChildStdin, bytes: Vec<u8>) -> Receiver<io::Result<()>> {
+/// Where the host refuses `thread`, the pipe closes unwritten and says so.
+fn feed(
+    thread: std::thread::Builder,
+    mut pipe: impl Write + Send + 'static,
+    bytes: Vec<u8>,
+) -> Receiver<io::Result<()>> {
     let (sender, fed) = mpsc::channel();
-    std::thread::spawn(move || sender.send(pipe.write_all(&bytes)));
+    let writer = sender.clone();
+    if let Err(refused) = thread.spawn(move || writer.send(pipe.write_all(&bytes))) {
+        let _ = sender.send(Err(refused));
+    }
     fed
 }
 
@@ -194,7 +202,9 @@ pub(super) fn run<E: Send + 'static>(
         read_answer(stdout, limits.answer_bound)
     });
     let err = Drain::start(Unsettled::Stderr, stop, move || read_stderr(stderr));
-    let fed = stdin.zip(input).map(|(pipe, bytes)| feed(pipe, bytes));
+    let fed = stdin
+        .zip(input)
+        .map(|(pipe, bytes)| feed(std::thread::Builder::new(), pipe, bytes));
     let deadline = loop {
         if failed.try_recv().is_ok() || launched.exited() {
             break false;

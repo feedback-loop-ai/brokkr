@@ -28,6 +28,32 @@ fn an_answer_to_a_batch_not_read_whole_is_no_answer() {
     assert_eq!(whole.stdout, batch());
 }
 
+/// A host that refuses the writing thread refuses the batch, with its cause
+/// and the pipe closed. Mutation: `feed` dropping the refusal, which reads as
+/// a write that never ended.
+#[test]
+fn a_batch_no_thread_can_write_is_refused() {
+    struct Pipe(mpsc::Sender<()>);
+    impl Write for Pipe {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0.send(()).unwrap();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    // No address space holds this stack.
+    let unspawnable = || std::thread::Builder::new().stack_size(1 << 60);
+    let refused = unspawnable().spawn(|| ()).unwrap_err().kind();
+    let (wrote, written) = mpsc::channel();
+    let fed = feed(unspawnable(), Pipe(wrote), batch());
+    let until = Instant::now() + DRAIN;
+    assert_eq!(taken(&fed, until), Err(Unanswered::InputRefused(refused)));
+    assert_ne!(refused, ErrorKind::TimedOut);
+    assert_eq!(written.try_recv(), Err(mpsc::TryRecvError::Disconnected));
+}
+
 /// Mutation: `taken` reading a write that never ended as whole.
 #[test]
 fn a_batch_still_unwritten_at_the_drain_is_refused() {

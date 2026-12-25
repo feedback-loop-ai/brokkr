@@ -10,7 +10,8 @@ use std::process::Command;
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
 use brokkr_hands::hands::{
-    ArmRefusal, ArmRefusalKind, CanonicalPath, DataQuestion, EngineQuestion, Question, Unanswered,
+    git_answer, ArmRefusal, ArmRefusalKind, CanonicalPath, DataQuestion, EngineQuestion,
+    GitPinError, Question, Unanswered,
 };
 use serde::Serialize;
 
@@ -66,9 +67,33 @@ pub(super) struct PrivateTreeContext<'a> {
     pub(super) head_oid: &'a str,
 }
 
-pub(super) fn read(repo: &Path, trust: GitTrust) -> Option<Snapshot> {
-    let pins = resolve_pins(repo, trust).ok()?;
-    read_with_pins(&pins, trust, repo, "HEAD")
+/// Why a tracked tree did not read. Every reader stops at the first.
+enum Unread {
+    /// The checkout's pin refused, or Git gave no answer, and why.
+    Refused(GitPinError),
+    /// Git, or a file it names, answered with what is no tree.
+    NoTree,
+}
+
+impl From<GitPinError> for Unread {
+    fn from(error: GitPinError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// A reading for the span that asked: a tree that did not read is none, and
+/// a refusal keeps its cause.
+fn reading(read: Result<Snapshot, Unread>) -> Result<Option<Snapshot>, GitPinError> {
+    match read {
+        Ok(tree) => Ok(Some(tree)),
+        Err(Unread::NoTree) => Ok(None),
+        Err(Unread::Refused(error)) => Err(error),
+    }
+}
+
+pub(super) fn read(repo: &Path, trust: GitTrust) -> Result<Option<Snapshot>, GitPinError> {
+    let pins = resolve_pins(repo, trust)?;
+    reading(read_with_pins(&pins, trust, repo, "HEAD"))
 }
 
 /// Read the host tree through an arm-time checkout pin: a replaced `.git`
@@ -78,9 +103,9 @@ pub(super) fn read_pinned(
     repo: &Path,
     trust: GitTrust,
     pinned: &super::PinnedCheckout,
-) -> Option<Snapshot> {
-    pinned.verify_entry().ok()?;
-    read_with_pins(pinned.pins(), trust, repo, "HEAD")
+) -> Result<Option<Snapshot>, GitPinError> {
+    pinned.verify_entry()?;
+    reading(read_with_pins(pinned.pins(), trust, repo, "HEAD"))
 }
 
 fn read_with_pins(
@@ -88,10 +113,24 @@ fn read_with_pins(
     trust: GitTrust,
     repo: &Path,
     rev: &str,
-) -> Option<Snapshot> {
-    super::super::worktree::preflight_content_filters(pins, trust).ok()?;
+) -> Result<Snapshot, Unread> {
+    preflight(pins, trust, repo)?;
     let make = || git_from_pins(pins, trust);
     read_with(&make, repo, rev)
+}
+
+/// The content-filter preflight of a tree read. A filter it refuses leaves
+/// no tree to read; a Git that gave it no answer refuses with the cause.
+fn preflight(
+    pins: &brokkr_hands::hands::GitPins,
+    trust: GitTrust,
+    repo: &Path,
+) -> Result<(), Unread> {
+    let checked = super::super::worktree::preflight_content_filters(pins, trust);
+    checked.map_err(|error| match error.unanswered() {
+        Some(cause) => GitPinError::unanswered(repo, cause.clone()).into(),
+        None => Unread::NoTree,
+    })
 }
 
 struct TempIndexFile(PathBuf);
@@ -105,18 +144,16 @@ impl Drop for TempIndexFile {
 /// Read the tracked tree using the private store's index (copied into a
 /// trusted temporary file) and private objects as a read-only alternate while
 /// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
-pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Option<Snapshot> {
+pub(super) fn read_private(
+    ctx: &PrivateTreeContext<'_>,
+    trust: GitTrust,
+) -> Result<Option<Snapshot>, GitPinError> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&index_path)
-        .ok()?;
     let _guard = TempIndexFile(index_path.clone());
-    file.write_all(ctx.index_bytes).ok()?;
-    file.flush().ok()?;
-    drop(file);
+    if copy_index(&index_path, ctx.index_bytes).is_err() {
+        return Ok(None);
+    }
     let pins = brokkr_hands::hands::GitPins::from_dirs(
         ctx.work_tree,
         Some(ctx.work_tree),
@@ -124,15 +161,23 @@ pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, trust: GitTrust) -> Opt
         ctx.common_dir,
     )
     .with_program(ctx.program.clone());
-    super::super::worktree::preflight_content_filters(&pins, trust).ok()?;
     let make = || git_in_private(ctx, &index_path, trust, &pins);
-    read_with(&make, ctx.work_tree, ctx.head_oid)
+    let read = preflight(&pins, trust, ctx.work_tree)
+        .and_then(|()| read_with(&make, ctx.work_tree, ctx.head_oid));
+    reading(read)
 }
 
-fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Option<Snapshot> {
-    Some(Snapshot {
-        worktree: read_diff(make, &[], rev)?,
-        index: read_diff(make, &["--cached"], rev)?,
+fn copy_index(to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    let mut file = options.write(true).create_new(true).open(to)?;
+    file.write_all(bytes)?;
+    file.flush()
+}
+
+fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Result<Snapshot, Unread> {
+    Ok(Snapshot {
+        worktree: read_diff(make, repo, &[], rev)?,
+        index: read_diff(make, repo, &["--cached"], rev)?,
         flagged: read_flags(make, repo)?,
     })
 }
@@ -180,17 +225,22 @@ fn apply_tree_flags(command: &mut Command) {
     ]);
 }
 
-/// A success's answer, or none: every reader stops at the first none.
-fn stdout(command: &mut Command) -> Option<Vec<u8>> {
-    let output = brokkr_hands::hands::bounded_output(command).ok()?;
-    output.status.success().then_some(output.stdout)
+/// A success's answer. A Git that gave none refuses with its cause.
+fn stdout(repo: &Path, command: &mut Command) -> Result<Vec<u8>, Unread> {
+    git_answer(repo, command)?.ok_or(Unread::NoTree)
 }
 
 /// One diff supplies both the NUL-delimited paths and the corresponding
 /// binary-capable patches. Hashing each patch separately lets us name changes
 /// to an already dirty tree, including paths restored to HEAD.
-fn read_diff(make: &dyn Fn() -> Command, options: &[&str], rev: &str) -> Option<Diff> {
+fn read_diff(
+    make: &dyn Fn() -> Command,
+    repo: &Path,
+    options: &[&str],
+    rev: &str,
+) -> Result<Diff, Unread> {
     let bytes = stdout(
+        repo,
         make()
             .args([
                 "diff",
@@ -209,7 +259,7 @@ fn read_diff(make: &dyn Fn() -> Command, options: &[&str], rev: &str) -> Option<
             .args(options)
             .args([rev, "--"]),
     )?;
-    parse(&bytes)
+    parse(&bytes).ok_or(Unread::NoTree)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,22 +287,24 @@ enum FileReading {
     Missing,
 }
 
-fn read_flags(make: &dyn Fn() -> Command, repo: &Path) -> Option<Flagged> {
-    let bytes = stdout(make().args(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))?;
-    let paths = flagged_paths(&bytes)?;
+fn read_flags(make: &dyn Fn() -> Command, repo: &Path) -> Result<Flagged, Unread> {
+    let listing = ["ls-files", "-v", "-z", "--full-name", "--", ":/"];
+    let bytes = stdout(repo, make().args(listing))?;
+    let paths = flagged_paths(&bytes).ok_or(Unread::NoTree)?;
     if paths.is_empty() {
-        return Some(Flagged::new());
+        return Ok(Flagged::new());
     }
 
     // Git paths above are relative to the worktree even when the operated
     // directory is below it. Git names that worktree, skipping any invalid
     // .git on the way up.
-    let output = stdout(make().args(["rev-parse", "--show-toplevel"]));
-    let root = worktree_root(repo, output.as_deref())?;
-    paths
+    let output = git_answer(repo, make().args(["rev-parse", "--show-toplevel"]))?;
+    let root = worktree_root(repo, output.as_deref()).ok_or(Unread::NoTree)?;
+    let flagged = paths
         .into_iter()
         .map(|(path, flags)| Some((path.to_vec(), (flags, read_flagged_file(&root, path)?))))
-        .collect()
+        .collect::<Option<Flagged>>();
+    flagged.ok_or(Unread::NoTree)
 }
 
 /// The root Git printed, without its one trailing newline, resolved as

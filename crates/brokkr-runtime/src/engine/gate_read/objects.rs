@@ -9,8 +9,9 @@ use std::rc::Rc;
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_read::is_commit_id;
 
-use super::questions::{pin_unanswered, read_bounded_output, BoundedReadError, Questions};
+use super::questions::{read_bounded_output, BoundedReadError, Questions};
 use super::{diff_listing_args, git_commit_output, git_stdout, GitTrust};
+use crate::snapshot::pin_unanswered;
 
 const MAX_COMMITS: usize = 1_000;
 const MAX_OBJECT_BYTES: usize = 16 * 1024 * 1024;
@@ -72,7 +73,7 @@ impl ObjectReader {
         }
         let mut cmd = self.command()?;
         let object = || read_bounded_output(cmd.args(["cat-file", kind, id]), remaining);
-        let bytes = self.asked.ask(object, BoundedReadError::stalled)?;
+        let bytes = self.asked.ask(object, BoundedReadError::unanswered)?;
         self.remaining = bytes.as_ref().map(|bytes| remaining - bytes.len());
         let bytes = bytes?;
         let bytes = Rc::from(verified(bytes, kind, id)?);

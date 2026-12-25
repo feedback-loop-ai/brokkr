@@ -321,27 +321,66 @@ fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
     assert_eq!(eng.checked_head_of("e-moved"), None);
 }
 
-/// A private tree the arm cannot read is a defect at the close before any
-/// host reading is judged, so the arm does not wait on the same objects
-/// again for the host's. Mutation: `read_gate_start` reading the host beside
-/// an unread tree.
+/// A private tree the arm cannot read refuses the arm with its cause, and the
+/// arm does not wait on the same objects again for the host's. Mutation:
+/// `read_gate_start` reading the host before the private tree's refusal.
 #[test]
-fn an_arm_that_cannot_read_the_private_tree_does_not_wait_on_the_host() {
+fn an_arm_that_cannot_read_the_private_tree_refuses_after_one_wait() {
     own_engine!();
     use brokkr_hands::hands::corpus::{stall_loose_objects, stalled};
     let fx = LinkedFixture::new();
     let (mut eng, _) = fx.stage_engine("stalled", "run-stalled", BranchPolicy::AllowDetached);
     stall_loose_objects(&fx.main);
-    let (armed, waited) = stalled(|| eng.begin_effect_span(true, true, false).is_ok());
-    assert_eq!((armed, waited), (true, 1));
-    let span = crate::engine::heads::Span::Effect;
-    let (defect, waited) = stalled(|| eng.check_gate_span(span, "stalled"));
-    let evidence: serde_json::Value = gate_moved_head::decode_tree(&defect.unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        evidence,
-        json!({"start_unreadable": true, "end_unreadable": true})
-    );
-    assert_eq!(waited, 1);
+    let (armed, waited) = stalled(|| eng.begin_effect_span(true, true, false).map(drop));
+    let refused = crate::engine::heads::arm_refused_evidence(&armed.unwrap_err().into_error());
+    let unanswered = json!({"arm_refused": fx.wt_a, "cause": {"unanswered": "deadline"}});
+    assert_eq!((refused, waited), (unanswered, 1));
+}
+
+/// Admission reads the private tree again once it staged the store. One Git
+/// gives no answer of settles the admitted attempt as a refused arm with that
+/// cause, and releases its lease, before any driver starts. Mutation:
+/// `admit_in` taking a refused restage for an admission, or settling nothing.
+#[test]
+fn an_admission_that_cannot_read_the_private_tree_settles_the_attempt() {
+    own_engine!();
+    use crate::engine::broker::admission::tests::{last, Coordinated, Host};
+    use brokkr_hands::hands::corpus::{fifo, stalled};
+    let fx = LinkedFixture::new();
+    let (mut eng, _) = fx.stage_engine("restaged", "run-restaged", BranchPolicy::AllowDetached);
+    std::fs::write(fx.wt_a.join("base.txt"), "dirty\n").unwrap();
+    let blob = git_ok(&fx.main, &["rev-parse", "HEAD:base.txt"]);
+    let armed = eng.begin_effect_span(true, true, false).map(drop);
+    assert!(armed.is_ok());
+    let host = Host::new();
+    let seat = eng.bundle.seats["work"].clone();
+    let (body, _) = seat.body.selected(None).unwrap();
+    let _home = Coordinated::at(host.home());
+    let selection = crate::engine::selection::Selection::new();
+    // The tree's diff opens the blob; staging the store does not.
+    let blob = fx
+        .main
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    std::fs::remove_file(&blob).unwrap();
+    fifo(&blob, 0o600);
+    let (admitted, waited) = stalled(|| {
+        let ids = ["effect", "attempt", "work"];
+        let began = (
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(60),
+        );
+        eng.admit(ids, (body, false), &selection, began, &observed())
+    });
+    assert_eq!((admitted.unwrap(), waited), (false, 1));
+    let (event, payload) = last(&eng);
+    let unanswered = json!({"arm_refused": fx.wt_a, "cause": {"unanswered": "deadline"}});
+    let reason = format!("GATE-CHANGED-TREE {unanswered}");
+    let told = payload["reason"].as_str().unwrap();
+    assert_eq!(event, EffectIndeterminate);
+    assert!(told.starts_with(&reason), "{told}");
+    assert_eq!(eng.held, None);
+    let (standing, settled) = host.attempts(&fx.wt_a, &eng.run_id);
+    assert_eq!((standing.len(), settled.len()), (0, 1));
 }

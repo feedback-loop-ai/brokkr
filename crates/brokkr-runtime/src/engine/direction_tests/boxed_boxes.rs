@@ -270,7 +270,7 @@ fn boxed_seat_other_successful_writes_refuse_at_their_paths() {
 
     // A `commondir` routed through the worktree by a symlink has no case here:
     // the box refuses that leaf at build (decision 0168 ruling 3), as
-    // `gitfile_and_commondir_route_directories_refuse_at_x_y` checks.
+    // `a_symlinked_commondir_refuses_the_box_at_build` checks.
 
     let fixture = Layout::Ordinary(Ordinary::Hooks(Hooks::Relative)).build();
     let hook = fixture.repo.join(".githooks/pre-commit");

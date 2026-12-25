@@ -417,52 +417,49 @@ fn module_worktree_and_external_mods_links_refuse_at_the_link() {
     );
 }
 
-fn nested_file_case(gitfile: bool) {
-    if gitfile {
-        let fixture = Layout::Ordinary(Ordinary::Module).build();
-        let lib = fixture.repo.join("lib");
-        std::fs::write(lib.join(".git"), "gitdir: ../x/y/../../.git/modules/lib\n").unwrap();
-        std::fs::create_dir_all(fixture.repo.join("x/y")).unwrap();
-        std::fs::write(fixture.repo.join("x/y/keep"), "keep\n").unwrap();
-        fixture.run(&fixture.repo, &["add", "x/y/keep"]);
-        fixture.run(&fixture.repo, &["commit", "-qm", "route"]);
-        let route_dir = fixture.repo.join("x/y");
-        let pins = arm(&fixture);
-        let ran = run_box(&fixture, "set -e\nrm -rf x/y\nln -s ../.git x/y\n");
-        assert_eq!(ran.exit_code, 0, "{}", ran.render());
-        assert_eq!(
-            std::fs::read_link(&route_dir).unwrap(),
-            PathBuf::from("../.git")
-        );
-        assert_refused_at(&pins, &route_dir);
-    } else {
-        let fixture = Layout::Ordinary(Ordinary::Linked).build();
-        let git_dir = fixture.root.join("R/.git/worktrees/linked");
-        let route_dir = fixture.repo.join("x/y");
-        std::fs::create_dir_all(&route_dir).unwrap();
-        std::fs::write(route_dir.join("cd"), "../..\n").unwrap();
-        std::fs::remove_file(git_dir.join("commondir")).unwrap();
-        symlink(
-            fixture.root.join("linked/x/y/cd"),
-            git_dir.join("commondir"),
-        )
-        .unwrap();
-        // The box refuses a symlinked `worktrees/<name>/commondir` at build
-        // (decision 0168 ruling 3), so nothing in it can re-point the route.
-        let error = build_error(&fixture, "rm -rf x/y\nln -s . x/y\n");
-        assert!(error.contains("worktrees/linked/commondir"), "{error}");
-        assert!(error.contains("is not one regular file"), "{error}");
-        assert!(route_dir.join("cd").is_file());
-    }
-}
-
 #[test]
-fn gitfile_and_commondir_route_directories_refuse_at_x_y() {
+fn a_gitfile_route_directory_refuses_at_x_y() {
     if !box_available() {
         return;
     }
-    nested_file_case(true);
-    nested_file_case(false);
+    let fixture = Layout::Ordinary(Ordinary::Module).build();
+    let lib = fixture.repo.join("lib");
+    std::fs::write(lib.join(".git"), "gitdir: ../x/y/../../.git/modules/lib\n").unwrap();
+    std::fs::create_dir_all(fixture.repo.join("x/y")).unwrap();
+    std::fs::write(fixture.repo.join("x/y/keep"), "keep\n").unwrap();
+    fixture.run(&fixture.repo, &["add", "x/y/keep"]);
+    fixture.run(&fixture.repo, &["commit", "-qm", "route"]);
+    let route_dir = fixture.repo.join("x/y");
+    let pins = arm(&fixture);
+    let ran = run_box(&fixture, "set -e\nrm -rf x/y\nln -s ../.git x/y\n");
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert_eq!(
+        std::fs::read_link(&route_dir).unwrap(),
+        PathBuf::from("../.git")
+    );
+    assert_refused_at(&pins, &route_dir);
+}
+
+/// The box refuses a symlinked `worktrees/<name>/commondir` at build (decision
+/// 0168 ruling 3), so nothing in it can re-point the route. The close that
+/// refuses the same route re-pointed without a box is held by
+/// `a_repointed_link_under_a_symlinked_commondir_refuses_at_that_link`.
+#[test]
+fn a_symlinked_commondir_refuses_the_box_at_build() {
+    if !box_available() {
+        return;
+    }
+    let fixture = Layout::Ordinary(Ordinary::Linked).build();
+    let commondir = fixture.root.join("R/.git/worktrees/linked/commondir");
+    let route_dir = fixture.repo.join("x/y");
+    std::fs::create_dir_all(&route_dir).unwrap();
+    std::fs::write(route_dir.join("cd"), "../..\n").unwrap();
+    std::fs::remove_file(&commondir).unwrap();
+    symlink(route_dir.join("cd"), &commondir).unwrap();
+    let error = build_error(&fixture, "rm -rf x/y\nln -s . x/y\n");
+    assert!(error.contains("worktrees/linked/commondir"), "{error}");
+    assert!(error.contains("is not one regular file"), "{error}");
+    assert!(route_dir.join("cd").is_file());
 }
 
 #[test]

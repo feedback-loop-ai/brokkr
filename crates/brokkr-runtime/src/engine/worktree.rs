@@ -91,11 +91,24 @@ impl PinnedCheckout {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CheckoutError {
     /// Git gave no answer: it never started, or it stalled.
-    Spawn,
+    Unanswered(Unanswered),
     Refused,
+}
+
+impl CheckoutError {
+    /// Git cannot start in a directory that is not there.
+    const NO_DIRECTORY: Self =
+        Self::Unanswered(Unanswered::NotStarted(std::io::ErrorKind::NotFound));
+
+    pub(super) fn unanswered(&self) -> Option<&Unanswered> {
+        match self {
+            Self::Unanswered(cause) => Some(cause),
+            Self::Refused => None,
+        }
+    }
 }
 
 pub(super) fn pin_trust(trust: GitTrust) -> GitPinTrust {
@@ -173,8 +186,8 @@ pub(super) fn resolve_checkout_pin(
         Err(GitPinError::Io {
             kind: std::io::ErrorKind::NotFound,
             ..
-        })
-        | Err(GitPinError::Unanswered { .. }) => return Err(CheckoutError::Spawn),
+        }) => return Err(CheckoutError::NO_DIRECTORY),
+        Err(GitPinError::Unanswered { cause, .. }) => return Err(CheckoutError::Unanswered(cause)),
         Err(_) => return Err(CheckoutError::Refused),
     };
     if !pins.is_repository() {
@@ -219,7 +232,7 @@ pub(super) fn resolve_pinned_checkout(
     match resolve_checkout_pin(repo, trust)? {
         Some(pinned) => Ok(pinned),
         None if repo.exists() => Err(CheckoutError::Refused),
-        None => Err(CheckoutError::Spawn),
+        None => Err(CheckoutError::NO_DIRECTORY),
     }
 }
 
@@ -249,14 +262,13 @@ fn preflight_pinned_tree(
     if refuse_primary_commondir(&toplevel.join(".git")).is_err() {
         return Err(CheckoutError::Refused);
     }
-    match preflight_content_filters(&pinned.pins, trust) {
-        Ok(()) => {}
-        Err(crate::snapshot::SnapshotError::Unanswered { .. }) => return Err(CheckoutError::Spawn),
-        Err(_) => return Err(CheckoutError::Refused),
-    }
+    preflight_content_filters(&pinned.pins, trust).map_err(|error| {
+        let cause = error.unanswered().cloned();
+        cause.map_or(CheckoutError::Refused, CheckoutError::Unanswered)
+    })?;
     let mut ls = pinned_git_command(repo, trust, pinned);
     ls.args(["ls-files", "--stage", "-z", "--full-name", "--", ":/"]);
-    let out = bounded_output(&mut ls).map_err(|_| CheckoutError::Spawn)?;
+    let out = bounded_output(&mut ls).map_err(CheckoutError::Unanswered)?;
     if !out.status.success() {
         return Err(CheckoutError::Refused);
     }
@@ -305,7 +317,8 @@ pub(super) fn read_tree_pinned(
     pinned: Option<&PinnedCheckout>,
 ) -> TreeReading {
     let trust = GitTrust::for_boundary_and_excludes(boundary, &[]);
-    read_tree_with_pinned(repo, Untracked::AsConfigured, &[], trust, pinned)
+    let reading = read_tree_with_pinned(repo, Untracked::AsConfigured, &[], trust, pinned);
+    reading.unwrap_or(TreeReading::Unrun)
 }
 
 /// Read the worktree's porcelain status, ignoring ONLY untracked (`??`) paths
@@ -316,14 +329,14 @@ pub(super) fn read_tree_pinned(
 /// tracked modification, staged change, or non-excluded untracked file still
 /// reports [`TreeReading::Dirty`]. A close-time reader drives it through an
 /// arm-time checkout pin so a replaced `.git` entry refuses through the one
-/// check.
+/// check. A Git that gave no answer read no tree, and says why.
 pub(super) fn read_tree_with_excludes_under_pinned(
     repo: &Path,
     untracked: Untracked,
     excludes: &[String],
     boundary: HandsBoundary,
     pinned: Option<&PinnedCheckout>,
-) -> TreeReading {
+) -> Result<TreeReading, Unanswered> {
     let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
     read_tree_with_pinned(repo, untracked, excludes, trust, pinned)
 }
@@ -334,7 +347,7 @@ fn read_tree_with_pinned(
     excludes: &[String],
     trust: GitTrust,
     armed: Option<&PinnedCheckout>,
-) -> TreeReading {
+) -> Result<TreeReading, Unanswered> {
     let owned;
     let pinned = match armed {
         Some(dirs) => dirs,
@@ -343,30 +356,24 @@ fn read_tree_with_pinned(
                 owned = dirs;
                 &owned
             }
-            Err(CheckoutError::Spawn) => return TreeReading::Unrun,
-            Err(CheckoutError::Refused) => return TreeReading::Refused,
+            Err(CheckoutError::Unanswered(cause)) => return Err(cause),
+            Err(CheckoutError::Refused) => return Ok(TreeReading::Refused),
         },
     };
     match preflight_pinned_tree(repo, trust, pinned) {
         Ok(()) => {}
-        Err(CheckoutError::Spawn) => return TreeReading::Unrun,
-        Err(CheckoutError::Refused) => return TreeReading::Refused,
+        Err(CheckoutError::Unanswered(cause)) => return Err(cause),
+        Err(CheckoutError::Refused) => return Ok(TreeReading::Refused),
     }
     let mut status = status_command_scoped(repo, untracked, excludes, trust, pinned);
-    match bounded_output(&mut status) {
-        Ok(out) if excludes.is_empty() => {
-            if !out.stdout.is_empty() {
-                TreeReading::Dirty
-            } else if out.status.success() {
-                TreeReading::Clean
-            } else {
-                TreeReading::Refused
-            }
-        }
-        Ok(out) if !out.status.success() => TreeReading::Refused,
-        Ok(out) => classify_porcelain_z(&out.stdout, excludes),
-        Err(_) => TreeReading::Unrun,
-    }
+    let out = bounded_output(&mut status)?;
+    Ok(if excludes.is_empty() && !out.stdout.is_empty() {
+        TreeReading::Dirty
+    } else if !out.status.success() {
+        TreeReading::Refused
+    } else {
+        classify_porcelain_z(&out.stdout, excludes)
+    })
 }
 
 /// Classify NUL-delimited `git status --porcelain -z` bytes against scratch
@@ -453,13 +460,21 @@ pub(super) fn git_head_scoped(repo: &Path, trust: GitTrust) -> Result<Option<Str
 /// root tree object (#1570): distinguishes an absent/unborn repository
 /// (`NoCommit`) from an existing repository whose `HEAD` or `HEAD^{tree}` is
 /// malformed, corrupt, or unreadable (`UnreadableTree`), so callers fail closed
-/// instead of collapsing corruption into `NoCommit`.
+/// instead of collapsing corruption into `NoCommit`. One Git gave no answer of
+/// says why (`Unanswered`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum GitCandidate {
     Present { head: String, tree: String },
     NoCommit,
     OwnershipRefused,
     UnreadableTree,
+    Unanswered(Unanswered),
+}
+
+/// The candidate a refused read leaves: unanswered, or unreadable.
+fn unread_candidate(error: &GitPinError) -> GitCandidate {
+    let cause = crate::snapshot::pin_unanswered(error).cloned();
+    cause.map_or(GitCandidate::UnreadableTree, GitCandidate::Unanswered)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -701,7 +716,7 @@ fn probe_missing_candidate(repo: &Path, trust: GitTrust) -> MissingCandidateProb
 pub(super) fn git_candidate_scoped(repo: &Path, trust: GitTrust) -> GitCandidate {
     match rev_parse_bounded(repo, &["HEAD", "HEAD^{tree}"], trust) {
         Ok(both) => parse_candidate(both.as_deref(), || probe_missing_candidate(repo, trust)),
-        Err(_) => GitCandidate::UnreadableTree,
+        Err(error) => unread_candidate(&error),
     }
 }
 
@@ -717,8 +732,9 @@ pub(super) fn git_candidate_pinned(
         return GitCandidate::UnreadableTree;
     }
     let mut cmd = pinned_git_command(repo, trust, pinned);
-    let Ok(both) = git_answer(repo, cmd.args(["rev-parse", "HEAD", "HEAD^{tree}"])) else {
-        return GitCandidate::UnreadableTree;
+    let both = match git_answer(repo, cmd.args(["rev-parse", "HEAD", "HEAD^{tree}"])) {
+        Ok(both) => both,
+        Err(error) => return unread_candidate(&error),
     };
     let both = both.map(|bytes| {
         let text = String::from_utf8_lossy(&bytes);

@@ -19,7 +19,7 @@ use super::{
     validate_worktree_root_with, worktree_path_for, BaseCommitError, ContentFilterError, FsKind,
     WorktreeBranchError, WorktreeRootRefusal,
 };
-use brokkr_hands::hands::HandsBoundary;
+use brokkr_hands::hands::{GitPinTrust, GitPins, HandsBoundary};
 
 /// Commission 1088b16 item 3: when the preflight cannot read repository
 /// config, ContentFilterError::Unreadable keeps Git's own words naming the
@@ -624,6 +624,31 @@ fn unborn_orphan_branch_in_non_empty_repo_refuses_default_branch_missing() {
         stub_err,
         BaseCommitError::DefaultBranchMissing { ref branch, .. } if branch == "main"
     ));
+}
+
+/// A repository the pins refuse is no repository without a commit either: the
+/// base refuses with the pins' cause, unasked. Mutation: `printed` answering
+/// `Ok(None)` for a refusal.
+#[test]
+fn a_refused_repository_gives_no_base_commit() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_alternates, stalled};
+    let dir = tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    init_git_repo(&repo, "main");
+    let alternates = stall_alternates(&repo);
+    let refusal = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap_err();
+    assert!(refusal
+        .to_string()
+        .contains(&alternates.display().to_string()));
+    for (explicit, declared) in [(None, Some("main")), (None, None), (Some("main"), None)] {
+        let (base, waited) = stalled(|| resolve_base_commit(&repo, explicit, declared));
+        let told = format!(
+            "failed to invoke git in '{}' to resolve base revision: {refusal}",
+            repo.display()
+        );
+        assert_eq!((base.unwrap_err().to_string(), waited), (told, 0));
+    }
 }
 
 /// A repository that stalls is neither no repository nor one without the
