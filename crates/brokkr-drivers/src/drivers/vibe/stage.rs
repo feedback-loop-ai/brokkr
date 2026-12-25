@@ -153,18 +153,15 @@ pub(super) fn existing(path: &Path) -> Result<Option<fs::Metadata>, Error> {
 }
 
 fn stage_credentials(source: &Path, home: &Path) -> Result<Option<WatchedOidc>, Error> {
+    let _refresh_lock = super::oidc_sync::lock_refresh(source).map_err(Error::Io)?;
     let mut watched = None;
     for name in CREDENTIAL_FILES {
         let from = source.join(name);
-        let meta = match fs::symlink_metadata(&from) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if name == OIDC_FILE {
-                    return Err(Error::Credential);
-                }
-                continue;
+        let Some(meta) = existing(&from)? else {
+            if name == OIDC_FILE {
+                return Err(Error::Credential);
             }
-            Err(error) => return Err(Error::Io(error)),
+            continue;
         };
         if !meta.file_type().is_file() {
             return Err(Error::CredentialFile(name));
@@ -258,7 +255,10 @@ pub(crate) fn preview_oidc(source: &Path) -> OidcPreview {
     }
 }
 
-fn parse_oidc(raw: &[u8], name: &'static str) -> Result<Vec<(&'static str, Vec<u8>)>, Error> {
+pub(super) fn parse_oidc(
+    raw: &[u8],
+    name: &'static str,
+) -> Result<Vec<(&'static str, Vec<u8>)>, Error> {
     let parsed = decode_oidc(raw).ok_or(Error::CredentialMalformed(name))?;
     validate_oidc(&parsed, name)?;
     Ok(parsed.secrets)

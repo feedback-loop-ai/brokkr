@@ -978,7 +978,7 @@ fn launch_plan_refuses_missing_or_unboxed_credentials_before_staging() {
     assert!(!words.contains("secret"), "{words}");
 }
 
-fn boxed_input(root: &Path) -> serde_json::Value {
+pub(crate) fn boxed_input(root: &Path) -> serde_json::Value {
     let mut input = scratch_input(root);
     let sealed = SealedServing {
         dialect: crate::native_controls::SealedDialect {

@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use brokkr_core::seat::is_agy_uuid;
 use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
@@ -124,7 +125,7 @@ pub(crate) struct Plan {
     kept: Option<KeptStore>,
     poisoned_marker: MarkerState,
     credential: Credential,
-    oidc_initial_digest: Option<[u8; 32]>,
+    oidc_sync: Option<Arc<super::oidc_sync::OidcSync>>,
     boxed_hands: Option<BoxedHands>,
     turn: StageDir,
     pub(crate) seen_turns: Vec<String>,
@@ -132,6 +133,7 @@ pub(crate) struct Plan {
 
 impl Drop for Plan {
     fn drop(&mut self) {
+        self.sync_refreshed_oidc();
         if self.kept.is_some() {
             stage::make_writable_tree(&self.vibe_home);
             if self.poisoned_marker == MarkerState::Poisoned {
@@ -217,7 +219,7 @@ impl Plan {
         let qualify = standing.is_ok();
         let choice = choose_session(ctx, durable.as_ref(), &workdir, turn.path(), standing)?;
         let watched = stage::apply(&choice.vibe_home, &credential, boxed_hands.as_ref())?;
-        let oidc_initial_digest = watched.as_ref().map(|item| item.digest);
+        let oidc_sync = build_oidc_sync(&credential, &choice.vibe_home, watched.as_ref());
         watch_oidc(ctx, watched);
         let env = stage::environment(turn.path(), &choice.vibe_home, &credential);
         let argv = build_argv(&ArgvSpec {
@@ -249,7 +251,7 @@ impl Plan {
             kept: choice.kept,
             poisoned_marker: MarkerState::Clean,
             credential,
-            oidc_initial_digest,
+            oidc_sync,
             boxed_hands,
             turn,
             seen_turns: choice.turn_ids,
@@ -262,15 +264,39 @@ impl Plan {
         Ok(plan)
     }
 
+    /// Coordinate pre-flight OIDC refresh under Vibe's refresh lock before
+    /// spawning Vibe, then register any refreshed secrets in the attempt mask.
+    pub(crate) fn prepare_oidc_for_turn(&self, ctx: &LaunchContext<'_>) {
+        if let Some(sync) = &self.oidc_sync {
+            sync.prepare_for_turn();
+            self.absorb_oidc_masks(ctx);
+        }
+    }
+
+    /// Start a live background watcher that syncs rotated OIDC tokens between
+    /// this seat's isolated `VIBE_HOME` and `~/.vibe/oidc_tokens.json`.
+    pub(crate) fn start_oidc_watch(&self) -> Option<super::oidc_sync::OidcWatchGuard> {
+        self.oidc_sync
+            .as_ref()
+            .map(super::oidc_sync::OidcSync::start_watch)
+    }
+
+    /// Drain any secrets pulled from a sibling rotation into the attempt mask.
+    pub(crate) fn absorb_oidc_masks(&self, ctx: &LaunchContext<'_>) {
+        if let Some(sync) = &self.oidc_sync {
+            for (name, bytes) in sync.drain_masks() {
+                ctx.secrets.add_mask_only(name, bytes);
+            }
+        }
+    }
+
     /// Write a validated, rotated OIDC credential back to the operator's
     /// `~/.vibe/oidc_tokens.json` via compare-and-swap under Vibe's refresh
     /// lock so single-use OAuth 2.1 refresh-token rotation does not log out
     /// subsequent seats.
     pub(crate) fn sync_refreshed_oidc(&self) {
-        if let (Credential::Oidc { source }, Some(initial_digest)) =
-            (&self.credential, self.oidc_initial_digest)
-        {
-            super::oidc_sync::sync_refreshed_oidc(source, &self.vibe_home, initial_digest);
+        if let Some(sync) = &self.oidc_sync {
+            sync.sync_to_host();
         }
     }
 
@@ -336,7 +362,7 @@ impl Plan {
         self.env
             .insert("VIBE_HOME".into(), self.vibe_home.as_os_str().to_owned());
         let watched = stage::apply(&self.vibe_home, &self.credential, self.boxed_hands.as_ref())?;
-        self.oidc_initial_digest = watched.as_ref().map(|item| item.digest);
+        self.oidc_sync = build_oidc_sync(&self.credential, &self.vibe_home, watched.as_ref());
         watch_oidc(ctx, watched);
         self.persist_identity()?;
         let prompt = self.turn.path().join("prompt");
@@ -585,6 +611,22 @@ fn prepare_turn_dirs(root: &Path) -> Result<(), Error> {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(Error::Stage)?;
     }
     Ok(())
+}
+
+fn build_oidc_sync(
+    credential: &Credential,
+    vibe_home: &Path,
+    watched: Option<&WatchedOidc>,
+) -> Option<Arc<super::oidc_sync::OidcSync>> {
+    let Credential::Oidc { source } = credential else {
+        return None;
+    };
+    let item = watched.expect("OIDC staging always yields a watched descriptor");
+    Some(Arc::new(super::oidc_sync::OidcSync::new(
+        source.clone(),
+        vibe_home.to_path_buf(),
+        item.digest,
+    )))
 }
 
 fn watch_oidc(ctx: &LaunchContext<'_>, watched: Option<WatchedOidc>) {
