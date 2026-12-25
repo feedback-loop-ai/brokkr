@@ -50,6 +50,7 @@ pub mod entry;
 mod expand;
 mod gate;
 mod gate_read;
+mod harness_gate;
 pub use gate::{GateAssessment, WorkSite};
 pub use gate_read::GateReadCompileError;
 mod invocation;
@@ -89,6 +90,7 @@ pub(crate) use compose::CONTAINER_PROFILE_KEY;
 use compose::{Ancestor, COMPOSE_PREFIX};
 pub use expand::expand_command;
 pub(crate) use expand::expand_lowering;
+use harness_gate::{admit_harness_gate, measured, SiteLaw};
 pub use invocation::Invocation;
 pub(crate) use mcp::{McpContribution, McpIntent};
 pub(crate) use model_policy::{built_in_model_driver, short_flag};
@@ -2477,6 +2479,12 @@ fn enforce_model_policy(
     // this `model_unpinned` over this argv has no route to judge here.
     if !model_unpinned(&command_parts(raw)) {
         enforce_route_policy(what, raw, candidates, secrets, agents, sites)?;
+        if class == SeatClass::Gate && law.boundary == Boundary::Harness {
+            let adapters = agents
+                .loaded()
+                .expect("gate sites load adapters before route policy");
+            admit_harness_gate(what, raw, candidates, law, adapters, sites)?;
+        }
     }
     // Design D5.3, LAST: a typed sandbox class is admitted only where an
     // existing engine fragment expresses it exactly, after every standing
@@ -2591,18 +2599,6 @@ fn route_links<'a>(
             )
         })
         .collect())
-}
-
-/// What the hands law reads beside a site (decision 0046 ruling 4;
-/// design DD22): the boundary the bundle compiles under, the directory
-/// of the layer that DECLARED the site — the one its `./` resolves
-/// against and the one the manifest walk digests — and the agent's hands
-/// when the site names an agent.
-#[derive(Clone, Copy)]
-struct SiteLaw<'a> {
-    boundary: Boundary,
-    dir: &'a Path,
-    agent_hands: Option<&'a HandsSpec>,
 }
 
 /// The hands law (decision 0046 ruling 4; design DD22): one function,
@@ -2725,15 +2721,6 @@ fn inline_hands_boundary(what: &str, raw: &Value, law: SiteLaw<'_>) -> Result<()
              exec` dispatch of the bundle's own pinned script (decision 0046 ruling 4; \
              decision 0021)"
         ))),
-    }
-}
-
-/// The measured reason beside a missing `hands.harness` member, when the
-/// operator recorded one.
-fn measured(gap: &Option<String>) -> String {
-    match gap {
-        Some(reason) => format!(" ({reason})"),
-        None => String::new(),
     }
 }
 
