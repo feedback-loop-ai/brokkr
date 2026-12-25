@@ -178,7 +178,7 @@ fn a_qualified_seat_whose_child_cannot_be_waited_on_concludes_instead_of_spinnin
     let command = [launch.command.clone(), vec!["the prompt".to_string()]].concat();
     let refused = match super::dsh_launch::invoke_dsh_launch_observed(
         launch,
-        command,
+        super::dsh_launch::DshCommand::argv_only(command),
         &[],
         &mut ProbeAnswer::new(false),
         &mut |_| {},

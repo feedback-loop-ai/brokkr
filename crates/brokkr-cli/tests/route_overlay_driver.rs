@@ -493,7 +493,8 @@ fn two_models_on_one_route_start_through_the_driver_with_their_own_overlay_bytes
            prev=\"$a\"\n\
            last=\"$a\"\n\
          done\n\
-         result_file=$(printf '%s\\n' \"$last\" | grep -oE '/[^[:space:]]+/\\.forge/results/[^[:space:]]+\\.json' | head -n 1)\n\
+         [ \"$last\" = - ] || exit 5\n\
+         result_file=$(cat | grep -oE '/[^[:space:]]+/\\.forge/results/[^[:space:]]+\\.json' | head -n 1)\n\
          if grep -q 'model: {MODEL_A}' \"$patch_file\"; then\n\
            cp \"$patch_file\" {captured_a}\n\
            printf '{{\"result\":\"complete\",\"notes\":\"model a\"}}' > \"$result_file\"\n\

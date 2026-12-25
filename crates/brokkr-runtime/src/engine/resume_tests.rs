@@ -2977,7 +2977,8 @@ fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
              cp \"$4\" '{seen}'-\"$n\"\n\
              printf 'dsh child %s wrote this\\n' \"$n\" >&2\n\
              [ \"$n\" = 1 ] && exit 3\n\
-             result=$(printf '%s\\n' \"$5\" | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
+             [ \"$5\" = - ] || exit 5\n\
+             result=$(cat | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
              printf '{{\"result\":\"complete\"}}' > \"$result\"\n",
             count = root.join("dsh.count").display(),
             seen = root.join("seen").display(),
@@ -3346,6 +3347,7 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
              3)\n\
              exit 3 ;;\n\
              esac\n\
+             [ \"$last\" = - ] && last=$(cat)\n\
              result=$(printf '%s\\n' \"$last\" | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
              printf '{{\"result\":\"complete\"}}' > \"$result\"\n",
             version = version.display(),

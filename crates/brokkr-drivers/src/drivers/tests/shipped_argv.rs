@@ -281,8 +281,16 @@ fn assert_codex_resume_argv(dir: &Path, workdir: &str) {
 
 fn assert_dsh_argv(dir: &Path, workdir: &str, log: &Path) {
     let overlay_copy = dir.join("dsh.overlay.yml");
+    let stdin_copy = dir.join("dsh.stdin.txt");
     let copy_q = shell_quote(&overlay_copy.to_string_lossy());
-    let rec = argv_recorder_with_hook(dir, "dsh-rec", log, &format!("cp \"$4\" {copy_q}"), "");
+    let stdin_q = shell_quote(&stdin_copy.to_string_lossy());
+    let rec = argv_recorder_with_hook(
+        dir,
+        "dsh-rec",
+        log,
+        &format!("cp \"$4\" {copy_q}\ncat > {stdin_q}"),
+        "",
+    );
     let extra = strings(&["--model", "dashscope/glm-5.3", "--effort", "high"]);
     let seat = SeatArgv::parse_for(AdapterKind::Dsh, &extra);
     let input = json!({"workdir": workdir});
@@ -315,8 +323,9 @@ fn assert_dsh_argv(dir: &Path, workdir: &str, log: &Path) {
     );
     assert_eq!(
         got,
-        strings(&["--profile", "headless", "--patch", &got[3], "hello-dsh"])
+        strings(&["--profile", "headless", "--patch", &got[3], "-"])
     );
+    assert_eq!(std::fs::read_to_string(&stdin_copy).unwrap(), "hello-dsh");
     let overlay_body = std::fs::read_to_string(&overlay_copy).unwrap();
     assert!(
         overlay_body.contains(

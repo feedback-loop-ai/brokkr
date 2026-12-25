@@ -8437,9 +8437,11 @@ fn recording_harness(root: &Path, name: &str) -> PathBuf {
         format!(
             "#!/bin/sh\ncase \"$1\" in --version) printf '{version}\\n'; exit 0;; esac\n\
              printf '%s\\0' \"$0\" \"$@\" > '{}'\n\
-             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n",
+             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n\
+             cat > '{}'\n",
             root.join(format!("{name}-argv")).to_str().unwrap(),
             root.join(format!("{name}-overlay")).to_str().unwrap(),
+            root.join(format!("{name}-stdin")).to_str().unwrap(),
         ),
     )
     .unwrap();
@@ -8989,7 +8991,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
 
     // The cold command of a site seated with `carrier`, served by
     // `provider`, at `class`, on `program`.
-    let cold = |carrier: &str, label: &str, provider: &str, program: &str, charter: &str| {
+    let cold = |carrier: &str, label: &str, provider: &str, program: &str| {
         let inline = CARRIERS[..4].iter().any(|(name, _)| *name == carrier);
         let gate = label.ends_with("-gate");
         match (provider, inline) {
@@ -9008,22 +9010,10 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
             ("codex", _) => words(program, &[&codex_lead, &codex_pins, &ISOLATING, &OFF]),
             ("lanetally", true) => words(lanetally_bin, &[&lead, &claude_pins]),
             ("lanetally", false) => words(lanetally_bin, &[&lead, &template, &claude_pins]),
-            ("dsh", _) => {
-                let workdir = match label {
-                    "dsh-route" => bundle.dir.to_str().unwrap(),
-                    _ => work,
-                };
-                words(
-                    dsh_bin,
-                    &[&[
-                        "--profile",
-                        "headless",
-                        "--patch",
-                        "<overlay>",
-                        &dsh_prompt(charter, label, workdir),
-                    ]],
-                )
-            }
+            ("dsh", _) => words(
+                dsh_bin,
+                &[&["--profile", "headless", "--patch", "<overlay>", "-"]],
+            ),
             other => panic!("no row for {other:?}"),
         }
     };
@@ -9049,12 +9039,9 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
     for (label, carrier, class, inherited) in &seated {
         let class = *class;
         let inline = CARRIERS[..4].iter().any(|(name, _)| name == carrier);
-        let (charter, told) = match inline {
-            true => (
-                layer(if *inherited { "base" } else { "matrix" }, label),
-                charters::titled(label),
-            ),
-            false => (office(carrier), charters::titled(carrier)),
+        let charter = match inline {
+            true => layer(if *inherited { "base" } else { "matrix" }, label),
+            false => office(carrier),
         };
         let providers: &[&str] = match *carrier {
             "pair" => &["codex", "claude"],
@@ -9065,7 +9052,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
             harness => &[harness],
         };
         for (candidate, provider) in providers.iter().enumerate() {
-            let cold_on = |program: &str| cold(carrier, label, provider, program, &told);
+            let cold_on = |program: &str| cold(carrier, label, provider, program);
             let plain = cold_on(match *provider {
                 "claude" => "claude",
                 _ => "codex",
@@ -9139,6 +9126,21 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
                     .ok()
                     .map(|bytes| bytes.starts_with(&route));
                 let _ = std::fs::remove_file(&staged);
+                if provider == "dsh" && spawned.is_ok() {
+                    let stdin_path = root.join("dsh-stdin");
+                    let got_prompt = std::fs::read_to_string(&stdin_path).unwrap();
+                    let _ = std::fs::remove_file(&stdin_path);
+                    let workdir = match label {
+                        "dsh-route" => bundle.dir.to_str().unwrap(),
+                        _ => work,
+                    };
+                    let expected_charter = std::fs::read_to_string(&charter.2).unwrap();
+                    assert_eq!(
+                        got_prompt,
+                        dsh_prompt(&expected_charter, label, workdir),
+                        "row {label}[{candidate}] dsh stdin prompt"
+                    );
+                }
                 let spawned = spawned.map(|argv| {
                     argv.into_iter()
                         .enumerate()
