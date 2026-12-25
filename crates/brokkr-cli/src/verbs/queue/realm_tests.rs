@@ -162,11 +162,20 @@ fn a_move_stays_within_its_realm_and_refuses_another_realms_entry() {
     let moved = |words: &[&str]| shown(ws, &db, words).1;
     assert_eq!(
         moved(&["move", "3", "--to", "1", "--reason", "r"]),
-        "moved queue entry 3 to place 1\n"
+        format!(
+            "moved queue entry 3 to place 1 in sqlite:{}\n",
+            db.display()
+        )
     );
     for scope in [&["--realm", "beta"][..], &["--all-realms"]] {
         let words = [&["move", "2", "--to", "1", "--reason", "r"][..], scope].concat();
-        assert_eq!(moved(&words), "moved queue entry 2 to place 1\n");
+        assert_eq!(
+            moved(&words),
+            format!(
+                "moved queue entry 2 to place 1 in sqlite:{}\n",
+                db.display()
+            )
+        );
     }
     assert_eq!(
         listed(ws, &db, &["list", "--json", "--all-realms"]),
@@ -265,9 +274,12 @@ fn a_scoped_judge_names_the_realms_it_latched_outside_its_listing() {
     );
     assert_eq!(
         said,
-        "judge checks realm drift across every realm\n\
-         latched queue entry 2 in realm beta's queue\n\
-         realm alpha's queue; --all-realms lists every realm's\n"
+        format!(
+            "judge checks realm drift across every realm in sqlite:{}\n\
+             latched queue entry 2 in realm beta's queue\n\
+             realm alpha's queue; --all-realms lists every realm's\n",
+            db.display()
+        )
     );
     assert!(brokkr_store::Store::open(&db)
         .unwrap()
@@ -278,6 +290,9 @@ fn a_scoped_judge_names_the_realms_it_latched_outside_its_listing() {
     let (_, said) = shown(ws, &db, &["judge", "--realm", "alpha", "--reason", "again"]);
     assert_eq!(
         said,
-        "judge checks realm drift across every realm\nrealm alpha's queue; --all-realms lists every realm's\n"
+        format!(
+            "judge checks realm drift across every realm in sqlite:{}\nrealm alpha's queue; --all-realms lists every realm's\n",
+            db.display()
+        )
     );
 }

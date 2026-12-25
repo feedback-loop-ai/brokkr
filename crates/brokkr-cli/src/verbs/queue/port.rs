@@ -1,9 +1,9 @@
 //! `brokkr queue` over a decoupled storage backend (decision 0131 R5):
-//! `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
-//! route `add`, `list`, `cooldowns` and `repin` through [`CoordinationStore`],
-//! while `sqlite:<path>` and no target at all keep the SQLite journal's own
-//! path. PostgreSQL also supports `merged`. `brokkr-cli` is the one crate that
-//! names `brokkr-store-pg`.
+//! `--store fs:<dir>`, `--store postgres://…` and `--store https://…` (or
+//! `BROKKR_STORE_URL`) route `add`, `list`, `cooldowns` and `repin` through
+//! [`CoordinationStore`], while `sqlite:<path>` and no target at all keep the
+//! SQLite journal's own path. PostgreSQL also supports `merged`. `brokkr-cli`
+//! is the one crate that names `brokkr-store-pg`.
 
 use std::path::{Path, PathBuf};
 
@@ -98,10 +98,13 @@ pub(super) struct JournalOnly {
 
 /// The journal arguments of a command that changes or judges entries and
 /// acts on the SQLite journal only (decision 0131 R5). `--store`, `--db`,
-/// `--realms` and `BROKKR_STORE_URL` follow the precedence of `list`, so an
-/// id a listing printed is never changed in another store: `sqlite:<path>`
-/// is the journal, and a backend is refused as [`JournalOnly`] before any
-/// journal or backend is opened.
+/// `--realms` and `BROKKR_STORE_URL` follow the precedence of `list`: when
+/// the caller passes `--store` or sets `BROKKR_STORE_URL`, `sqlite:<path>`
+/// is the journal and a non-SQLite backend is refused as [`JournalOnly`]
+/// before any journal or backend is opened. When neither `--store` nor
+/// `BROKKR_STORE_URL` is given, this command cannot know that an earlier
+/// `queue list --store <backend>` named a backend, so it resolves the SQLite
+/// journal and the caller names that journal in its output.
 pub(super) fn journal_only(journal: JournalArgs, store: Option<&str>) -> Result<JournalArgs> {
     let target = entry_target(&journal, store)?;
     journal_target(journal, store, target)
@@ -260,6 +263,16 @@ impl Coordination {
             Self::Http(_, store) => Ok(release(store, entry, by)?),
         }
     }
+}
+
+/// How a SQLite journal target is named in queue command output.
+pub(super) fn sqlite_label(path: &Path) -> String {
+    format!("sqlite:{}", path.display())
+}
+
+/// How a PostgreSQL target is named in queue command output (password redacted).
+pub(super) fn pg_target_label(cfg: &PgConfig) -> String {
+    pg_label(cfg)
 }
 
 pub(super) fn record_merge(

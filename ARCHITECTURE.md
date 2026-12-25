@@ -188,7 +188,11 @@ accept `--store` (conflicting with `--db`, with the same precedence over
 `sqlite:<path>` names that journal and `fs:`/`postgres://`/`https:` fails
 closed as `JournalOnly` before opening any store. `queue merged` records
 merges on SQLite and PostgreSQL with the same entry-state refusals and
-remains SQLite-journal-only on `fs:` and `https:`. `queue sweep`, `runs
+remains SQLite-journal-only on `fs:` and `https:`. Each entry-changing or
+judging queue command names the resolved journal or store target
+(`sqlite:<path>`, `fs:<dir>`, redacted `postgres://…` or `https://…`) on
+`stderr`, and backend `queue list` warns on `stderr` that its entry ids
+are not accepted by SQLite-journal-only commands. `queue sweep`, `runs
 rerun`, the other `journal` commands (except `journal verify-backup`,
 which verifies the backup directory it is given offline and opens no
 journal), `stats`, `watch` and `tui` still open `forge.db`

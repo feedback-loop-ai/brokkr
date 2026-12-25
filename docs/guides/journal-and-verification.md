@@ -499,17 +499,20 @@ journal. Passing a backend target that a command does not support
 `BROKKR_STORE_URL` set to one when no `--store`, `--db` or `--realms` is
 passed — fails closed as `JournalOnly` before any journal or backend is
 opened, naming the backend (with any PostgreSQL password redacted) and
-whether `--store` or `BROKKR_STORE_URL` named it. One limit remains: a
-`--store` flag passed to `queue list` or `queue add` applies to that
-single invocation alone, so if `BROKKR_STORE_URL` is unset and a later
-`move`, `hold`, `release`, `repin`, `drop`, `merged` or `judge` is given
-no target (`--store`, `--db`, `--realms`, or `BROKKR_STORE_URL`), it
-cannot know that an earlier listing named a backend and acts on the
-workspace's SQLite journal whenever its own checks admit that entry id
-(leaving the split or PostgreSQL store untouched, because entry ids are
-small integers in every store and collide). Pass the same `--store` (or
-keep `BROKKR_STORE_URL` set) so a backend target routes to that backend
-or is refused instead of acting on the workspace's journal.
+whether `--store` or `BROKKR_STORE_URL` named it. Because a `--store` flag passed to `queue list` or `queue add` applies
+to that single invocation alone, a later `move`, `hold`, `release`,
+`repin`, `drop`, `merged` or `judge` given no target (`--store`, `--db`,
+`--realms`, or `BROKKR_STORE_URL`) cannot know that an earlier listing
+named a backend and acts on the workspace's SQLite journal whenever its
+own checks admit that entry id. To make that visible, backend
+`queue list` states on `stderr` that its listed entry ids are not
+accepted by the SQLite-journal-only commands, and every entry-changing
+or judging command (`judge`, `move`, `hold`, `release`, `repin`, `drop`
+and `merged`) names the resolved store or journal (`sqlite:<path>`,
+`fs:<dir>`, redacted `postgres://…`, or `https://…`) in its `stderr`
+output. Pass the same `--store` (or keep `BROKKR_STORE_URL` set) so a
+backend target routes to that backend or is refused instead of acting on
+the workspace's journal.
 
 `brokkr queue dispatch` (both standing and `--once`) accepts `--store
 <TARGET>` (mutually exclusive with `--db`, overriding

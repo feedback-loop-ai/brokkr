@@ -100,6 +100,14 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Changed
 
+- **Queue entry commands name the store or SQLite journal they changed, and
+  backend listings warn that their entry ids are not accepted by SQLite-only
+  commands** (#1531, decision 0131 R5 proposed addendum). `brokkr queue hold`,
+  `release`, `drop`, `move`, `merged`, `repin` and `judge` now include the
+  resolved target (`sqlite:<path>`, `fs:<dir>`, redacted `postgres://…`, or
+  `https://…`) in their `stderr` confirmation lines, and `brokkr queue list`
+  over a non-SQLite backend states on `stderr` that its listed entry ids are
+  not accepted by the SQLite-journal-only commands.
 - **A boxed seat keeps its session when Claude Code or Antigravity CLI
   updates within its major version** (#1240). A returned work seat used to
   start cold after every CLI update until the new release was measured. A
