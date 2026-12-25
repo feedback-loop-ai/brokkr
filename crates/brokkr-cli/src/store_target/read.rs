@@ -14,8 +14,9 @@ use brokkr_core::ending::closing;
 use brokkr_core::fold::{fold, RunState};
 use brokkr_core::EventEnvelope;
 use brokkr_store::ports::{
-    normalize_storage_path, reject_symlink_path, CoordinationStore, EventLog, FsEventLog,
-    SqliteCoordinationStore, SqliteProjectionStore, StoredProjectionRun,
+    normalize_storage_path, reject_symlink_path, CoordinationStore, EventLog, FsEventLog, KeptAsk,
+    KeptRow, ListedRun, ProjectionStore, SqliteCoordinationStore, SqliteProjectionStore,
+    StoredProjectionRun,
 };
 use brokkr_store::StoreError;
 use brokkr_store_http::{Endpoint, HttpStore};
@@ -269,6 +270,103 @@ impl PortBackend {
         }
     }
 
+    fn projections(&self) -> Option<&dyn ProjectionStore> {
+        match self {
+            Self::Fs(_) => None,
+            Self::Postgres { store, .. } => Some(store),
+            Self::Http { store, .. } => Some(store),
+        }
+    }
+
+    /// What is kept of the runs `ask` names (decision 0089), or `None` where
+    /// the store keeps nothing and the runs' events are read instead.
+    fn kept(&self, ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, PortReadError> {
+        let Some(projections) = self.projections() else {
+            return Ok(None);
+        };
+        let listed = projections.kept_runs(ask);
+        listed.map_err(|err| self.wrap_store_err(err))
+    }
+
+    /// Every run's row: each whole where `whole`, else in brief but for the
+    /// running ones, whose standing waits on what only the whole carries.
+    fn kept_rows(
+        &self,
+        whole: bool,
+        cooling: &[Cooling],
+    ) -> Result<Option<Vec<RunRow>>, PortReadError> {
+        let ask = match whole {
+            true => KeptAsk::Whole,
+            false => KeptAsk::Rows,
+        };
+        let Some(listed) = self.kept(&ask)? else {
+            return Ok(None);
+        };
+        let mut rows = Vec::with_capacity(listed.len());
+        let mut running = Vec::new();
+        for run in listed {
+            match run.kept {
+                Some(KeptRow::Row(row)) if row.lane_running => running.push(run.run_id),
+                Some(KeptRow::Row(row)) => rows.push(brokkr_view::summary_row(
+                    &row,
+                    None,
+                    &WaitFact::NoWait,
+                    cooling,
+                )),
+                kept => rows.push(self.whole_row(&run.run_id, kept, cooling)?),
+            }
+        }
+        rows.extend(self.whole_rows(running, cooling)?);
+        Ok(Some(rows))
+    }
+
+    /// The row of each of `run_ids`, in their order, with its whole values. A
+    /// run nothing is kept of any more is read as any other behind its head.
+    fn whole_rows(
+        &self,
+        run_ids: Vec<String>,
+        cooling: &[Cooling],
+    ) -> Result<Vec<RunRow>, PortReadError> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let listed = self.kept(&KeptAsk::WholeOf(run_ids.clone()))?;
+        let listed = listed.unwrap_or_default().into_iter();
+        let mut kept: BTreeMap<_, _> = listed.map(|run| (run.run_id, run.kept)).collect();
+        let whole = |run_id: &String| {
+            let kept = kept.remove(run_id).flatten();
+            self.whole_row(run_id, kept, cooling)
+        };
+        run_ids.iter().map(whole).collect()
+    }
+
+    /// `run_id`'s row with its whole values: from what is `kept` of it, from
+    /// the store's own fold where it folds, or from its events, which alone
+    /// say why a run does not read.
+    fn whole_row(
+        &self,
+        run_id: &str,
+        kept: Option<KeptRow>,
+        cooling: &[Cooling],
+    ) -> Result<RunRow, PortReadError> {
+        let wrap = |err| self.wrap_store_err(err);
+        let kept = match kept {
+            Some(KeptRow::Whole(kept)) => Some(*kept),
+            Some(KeptRow::Row(_)) | None => {
+                let folded = self.projections().map(|store| store.catch_up_run(run_id));
+                let folded = split_quarantinable(folded.transpose()).map_err(wrap)?;
+                folded.ok().flatten().flatten()
+            }
+        };
+        if let Some(kept) = kept {
+            let waits = WaitFact::of(kept.head.as_ref());
+            let whole = Some(&kept.whole);
+            return Ok(brokkr_view::summary_row(&kept.row, whole, &waits, cooling));
+        }
+        let read = listed_from_log(self.event_log(), run_id.to_string(), None).map_err(wrap)?;
+        Ok(build_run_row(&read, cooling))
+    }
+
     fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
         let coordination: &dyn CoordinationStore = match self {
             Self::Fs(fs) => return fs.cooling(now),
@@ -516,33 +614,60 @@ fn runs_on(
         write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
         return Ok(Exit::Completed.into());
     }
-    let listed = backend.list_runs()?;
     let cooling = backend.cooling(ask.now)?;
-    let mut all_rows: Vec<RunRow> = listed
-        .iter()
-        .map(|row| build_run_row(row, &cooling))
-        .filter(|row| ask.filter.keeps(row))
-        .collect();
-    all_rows.sort_by(|a, b| b.place().cmp(&a.place()));
-    if ask.limit.is_none() && ask.after.is_none() {
-        let ordered = page_rows(&all_rows, None, all_rows.len(), ask.now);
-        let view = RunsView::of(ordered.rows.into_iter().map(|(_, row)| row).collect());
+    let every = ask.limit.is_none() && ask.after.is_none();
+    let (page, limit) = listed_page(backend, &ask, every, &cooling)?;
+    if every {
+        let view = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
         write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
         return Ok(Exit::Completed.into());
     }
-    write_paged_runs(&all_rows, &ask, (&label, &hint_target), style, out)?;
+    write_paged_runs(page, limit, &ask, (&label, &hint_target), style, out)?;
     Ok(Exit::Completed.into())
 }
 
+/// The rows `ask` lists, in the page's order, and the page's limit. A listing
+/// of `every` run reads each whole; a page is ordered and filtered by the
+/// rows, and only the runs it lists are read whole.
+fn listed_page(
+    backend: &PortBackend,
+    ask: &PortRunsAsk<'_>,
+    every: bool,
+    cooling: &[Cooling],
+) -> Result<(brokkr_view::Page, usize), PortReadError> {
+    let (mut all_rows, brief) = match backend.kept_rows(every, cooling)? {
+        Some(rows) => (rows, !every),
+        None => {
+            let listed = backend.list_runs()?;
+            let row = |run| build_run_row(run, cooling);
+            (listed.iter().map(row).collect(), false)
+        }
+    };
+    all_rows.retain(|row| ask.filter.keeps(row));
+    all_rows.sort_by(|a, b| b.place().cmp(&a.place()));
+    let limit = match every {
+        true => all_rows.len(),
+        false => ask.limit.map_or(PAGE_ROWS, |n| n as usize),
+    };
+    let mut page = page_rows(&all_rows, ask.after, limit, ask.now);
+    if brief {
+        let run_ids = page.rows.iter().map(|(_, row)| row.run_id.clone());
+        let whole = backend.whole_rows(run_ids.collect(), cooling)?;
+        for ((_, row), read) in page.rows.iter_mut().zip(whole) {
+            *row = read;
+        }
+    }
+    Ok((page, limit))
+}
+
 fn write_paged_runs(
-    all_rows: &[RunRow],
+    page: brokkr_view::Page,
+    limit: usize,
     ask: &PortRunsAsk<'_>,
     (label, hint_target): (&str, &str),
     style: &Style,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let limit = ask.limit.map_or(PAGE_ROWS, |n| n as usize);
-    let page = page_rows(all_rows, ask.after, limit, ask.now);
     let mut view = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
     if ask.json {
         view.page = Some(Paged {

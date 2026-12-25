@@ -1501,3 +1501,48 @@ Each choice this decision makes, recommendation first:
 - Nothing under `contracts/`, `fixtures/`, `policy/` or `reference/` moves,
   and decision 0014 holds: every reader opens read-only and writes
   nothing to the journal.
+
+## Addendum — 2026-12-25, proposed: a store behind the ports keeps the page row too
+
+Addendum status: proposed
+
+The rulings above are built for a journal in a SQLite file. Over
+`postgres://` and `https://` (decisions 0128 and 0156) `brokkr runs` still
+read every event of every run before it applied `--limit`. Measured on
+2026-12-25 on a journal of 5,334 runs and 2.9 million events, on one host:
+92 seconds, 0.65 with this addendum, and the same rows.
+
+1. **The row, as one value.** A projection store may keep, per run, the
+   page row of ruling 1, its whole feature and findings, and, for a running
+   run, the event at its head, folded at a stated `(seq, hash)` and under a
+   stated format. PostgreSQL keeps it in `brokkr_kept_runs`, an additive
+   table: the schema version does not move, so an older binary still opens
+   the journal.
+   *Enforcement:* `keep_run` never lets a row folded at an earlier head
+   replace a later one; the kept-row tests of `brokkr-store-pg`.
+2. **A row is read only at its run's head.** One query descends the event
+   key once per run and hands a row out only where its head and format are
+   the reader's own. A run behind, or whose row does not read, is read from
+   its events as before, so an older writer's appends cannot show a stale
+   row. A reader creates and writes nothing.
+   *Enforcement:* the listing tests hold the output from kept rows equal to
+   the output from the events, as JSON and as the frame.
+3. **The writer keeps it.** `Journal` carries the run's reading from append
+   to append and keeps its row after each, but for a batch of nothing but
+   checkpoints, which are nearly every event of a run, and inside a fence
+   whose commit is still to come. The row fails no append. `brokkr journal
+   reindex` keeps the row of every run that is behind.
+   *Enforcement:* the `keeping` tests of `brokkr-store`.
+4. **A served journal keeps its own.** `brokkr serve` over PostgreSQL
+   catches up the runs behind on a session of its own, at its start and
+   every 30 seconds. `kept-runs` and `catch-up-run` join the read-only
+   routes of decision 0156 ruling 5: the second writes only the server's
+   own fold of its own log. A client of an older server, which answers 404,
+   reads the events as before.
+   *Enforcement:* the scope tests and the kept-row tests of
+   `brokkr-store-http`.
+
+As ruled above for the fleet, a corrupt event below a run's head is refused
+when the run is opened, not in the listing. An `fs:` journal keeps no row,
+nor does a PostgreSQL journal whose projections and events lie in different
+schemas; both are read as before.

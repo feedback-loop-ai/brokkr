@@ -3,6 +3,8 @@
 
 use std::net::SocketAddr;
 
+use brokkr_store::ports::{EventLog, KeptAsk, ProjectionStore};
+use brokkr_store_pg::test_support::{sample_manifest, MockPgServer};
 use clap::Parser;
 
 use super::*;
@@ -189,4 +191,75 @@ fn read_pem_reports_its_path_and_source() {
             .starts_with(&format!("could not read TLS PEM from '{}'", bad.display())),
         "{err}"
     );
+}
+
+/// Wait up to ten seconds for `seen`.
+fn eventually(seen: impl Fn() -> bool) {
+    let asked = Instant::now();
+    while !seen() {
+        assert!(asked.elapsed() < Duration::from_secs(10), "never seen");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn the_server_keeps_each_runs_row_and_stops_when_told() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let events = crate::store_target::read_tests::started_and_completed_events_at(
+        "run-1",
+        "kept",
+        "2026-11-28T10:00:00Z",
+        "2026-11-28T10:05:00Z",
+    );
+    store
+        .import_run_stream("run-1", &sample_manifest("kept"), &events)
+        .unwrap();
+    let kept = || {
+        let listed = store.kept_runs(&KeptAsk::Rows).unwrap().unwrap();
+        listed.iter().filter(|run| run.kept.is_some()).count()
+    };
+    let stop = AtomicBool::new(false);
+    let config = srv.config();
+    std::thread::scope(|scope| {
+        let keeping = scope.spawn(|| keep_rows(&config, &stop, KEEP_REST));
+        eventually(|| kept() == 1);
+        stop.store(true, Ordering::SeqCst);
+        keeping.join().unwrap();
+    });
+    assert_eq!(kept(), 1);
+}
+
+#[test]
+fn a_pass_keeps_its_session_and_a_failed_one_leaves_none() {
+    let srv = MockPgServer::start();
+    let mut session = None;
+    assert_eq!(
+        keep_pass(&mut session, &srv.config(), &|| false).unwrap(),
+        0
+    );
+    assert!(session.is_some());
+    srv.db.lock().unwrap().force_next_error = Some(("XX000".into(), "down".into()));
+    keep_pass(&mut session, &srv.config(), &|| false).unwrap_err();
+    assert!(session.is_none());
+}
+
+#[test]
+fn a_failed_pass_is_taken_again_after_the_rest() {
+    let srv = MockPgServer::start();
+    let config = srv.config();
+    srv.db.lock().unwrap().force_next_error = Some(("XX000".into(), "down".into()));
+    let listings = || {
+        let db = srv.db.lock().unwrap();
+        let listed = |q: &&String| q.starts_with("SELECT r.run_id, k.row_json");
+        db.queries.iter().filter(listed).count()
+    };
+    let stop = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let keeping = scope.spawn(|| keep_rows(&config, &stop, Duration::ZERO));
+        eventually(|| listings() >= 2);
+        stop.store(true, Ordering::SeqCst);
+        keeping.join().unwrap();
+    });
+    assert!(srv.db.lock().unwrap().force_next_error.is_none());
 }

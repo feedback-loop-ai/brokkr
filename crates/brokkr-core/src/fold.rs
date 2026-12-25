@@ -58,7 +58,8 @@ pub(crate) fn counts_as_failure(result: &str, counter_read: bool) -> bool {
     FAILURE_RESULTS.contains(&result) || (counter_read && result == SCOPED_FAILURE)
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Status {
     Running,
     AwaitingOperator,

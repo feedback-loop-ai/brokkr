@@ -5,14 +5,19 @@ use std::io::{self, Write};
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::{atomic::AtomicBool, Arc};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use base64::Engine as _;
 use brokkr_runtime::dispatch;
-use brokkr_store::ports::{DynJournal, OwnedSqlitePorts, PortLock, PortLockOutcome};
+use brokkr_store::ports::{catch_up_runs, DynJournal, OwnedSqlitePorts, PortLock, PortLockOutcome};
 use brokkr_store::StoreError;
 use brokkr_store_http::{Ports, Scope, Server, Token, TokenDigests};
+use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use ring::rand::{SecureRandom, SystemRandom};
 use rustls_pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -105,6 +110,7 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
     })?;
     let tokens = TokenDigests::parse(&text)?;
     let target = StoreTarget::parse(store, env_non_empty(PGPASSWORD_ENV).as_deref())?;
+    let postgres = postgres_of(&target);
     let stop = Stop::register()?;
     let (journal, guard) = ServedJournal::take(target)?;
     let server = Server::for_journal(
@@ -122,8 +128,74 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
     let server = server?;
     let listener = TcpListener::bind(args.listen)?;
     writeln!(io::stdout(), "listening on {}", listener.local_addr()?)?;
-    server.serve_until(&listener, tls.as_ref(), &stop.flag)?;
+    let (tls, postgres) = (tls.as_ref(), postgres.as_ref());
+    serve_and_keep(&server, &listener, tls, postgres, &stop.flag)?;
     Ok(Exit::Completed.into())
+}
+
+/// The PostgreSQL journal `target` names, whose runs' rows the server keeps.
+fn postgres_of(target: &StoreTarget) -> Option<PgConfig> {
+    match target {
+        StoreTarget::Postgres(config) => Some(config.clone()),
+        _ => None,
+    }
+}
+
+/// Answer requests until the stop, and keep the rows of a `postgres` journal
+/// beside them.
+fn serve_and_keep<J: Send>(
+    server: &Server<J>,
+    listener: &TcpListener,
+    tls: Option<&Arc<rustls::ServerConfig>>,
+    postgres: Option<&PgConfig>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    std::thread::scope(|scope| {
+        if let Some(config) = postgres {
+            scope.spawn(|| keep_rows(config, stop, KEEP_REST));
+        }
+        server.serve_until(listener, tls, stop)
+    })
+}
+
+/// How long the kept rows rest between two passes, and how often a pass at
+/// rest looks for the stop.
+const KEEP_REST: Duration = Duration::from_secs(30);
+const STOP_LOOK: Duration = Duration::from_millis(200);
+
+/// Keep every run's page row at its head (decision 0089) until `stop`, on a
+/// session of its own: a run's fold never holds the served one, and no
+/// reader waits for the runs that moved since the last. A pass that fails
+/// is taken again on a new session after the rest; a listing folds what it
+/// finds behind meanwhile.
+fn keep_rows(config: &PgConfig, stop: &AtomicBool, rest: Duration) {
+    let stopping = || stop.load(Ordering::SeqCst);
+    let mut session = None;
+    while !stopping() {
+        if let Err(error) = keep_pass(&mut session, config, &stopping) {
+            session = None;
+            let _ = writeln!(io::stderr(), "the runs' page rows wait: {error}");
+        }
+        let rested = Instant::now();
+        while !stopping() && rested.elapsed() < rest {
+            std::thread::sleep(STOP_LOOK);
+        }
+    }
+}
+
+/// One pass over the runs behind, on `session` or on a new one.
+fn keep_pass(
+    session: &mut Option<PgStore>,
+    config: &PgConfig,
+    stopping: &dyn Fn() -> bool,
+) -> Result<usize, StoreError> {
+    let store = match session.take() {
+        Some(store) => store,
+        None => PgStore::connect(config).map_err(PgError::into_store_error)?,
+    };
+    let caught = catch_up_runs(&store, &store, stopping)?;
+    *session = Some(store);
+    Ok(caught)
 }
 
 fn parse_scope(name: &str) -> Result<Scope, ServeError> {

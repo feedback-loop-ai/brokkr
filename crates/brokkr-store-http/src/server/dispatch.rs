@@ -9,9 +9,10 @@ use std::collections::BTreeMap;
 use super::lock::LostLocks;
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::page::Kept;
 use brokkr_store::ports::{
-    has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore, EntryPin,
-    EventLog, Judgement,
+    folded_run, has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore,
+    EntryPin, EventLog, Judgement, KeptAsk, KeptRow,
 };
 use brokkr_store::{
     Attribution, CooldownRound, EntryId, Generation, NewEntry, NewLiftGrant, QueueRefusal,
@@ -284,6 +285,8 @@ fn projection(
             projection.apply_envelopes(&r.run_id, r.manifest.as_ref(), &r.envelopes)
         }),
         ProjectionOp::ListRuns => answer(body, |_: Empty| projection.list_runs()),
+        ProjectionOp::KeptRuns => answer(body, |ask: KeptAsk| projection.kept_runs(&ask)),
+        ProjectionOp::CatchUpRun => answer(body, |r: RunReq| caught_up(ports, &r.run_id).map(Some)),
         ProjectionOp::RebuildFrom => answer(body, |r: RebuildReq| match r {
             RebuildReq::Served { id } => {
                 let rebuild =
@@ -298,6 +301,22 @@ fn projection(
             }
         }),
     }
+}
+
+/// `run_id` folded at its head: what is kept of it, or, where that is
+/// behind, its events folded here and kept for the next reader. One run a
+/// request, so a reader of many runs behind never holds the backend from
+/// the others for longer than one of them takes. A reader's token suffices:
+/// what is written is this server's own fold of its own log.
+fn caught_up(ports: Ports<'_>, run_id: &str) -> Result<Kept, StoreError> {
+    let named = KeptAsk::WholeOf(vec![run_id.to_string()]);
+    let listed = ports.projections.kept_runs(&named)?.unwrap_or_default();
+    if let Some(KeptRow::Whole(kept)) = listed.into_iter().find_map(|run| run.kept) {
+        return Ok(*kept);
+    }
+    let kept = folded_run(ports.event_log, run_id)?;
+    ports.projections.keep_run(&kept)?;
+    Ok(kept)
 }
 
 /// The queue as a claim at `ask` offers it, judged by no one: every

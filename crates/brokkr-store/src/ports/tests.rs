@@ -31,6 +31,7 @@ use crate::{
 
 #[derive(Default)]
 struct MemEventLog {
+    fenced: Cell<bool>,
     after_append: RefCell<Option<StoreError>>,
     runs: RefCell<BTreeMap<String, (Value, Vec<EventEnvelope>)>>,
 }
@@ -212,6 +213,10 @@ impl EventLog for MemEventLog {
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
         Ok(self.runs.borrow().keys().cloned().collect())
+    }
+
+    fn in_shared_fence_tx(&self, _run_id: &str) -> bool {
+        self.fenced.get()
     }
 }
 
@@ -1966,6 +1971,7 @@ mod append_hardening;
 mod claim_next;
 mod coverage_edges;
 mod invariants;
+mod keeping;
 mod slice2b;
 mod slice2b_b10;
 mod slice2b_b7;

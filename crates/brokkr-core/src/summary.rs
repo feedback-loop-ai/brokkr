@@ -116,7 +116,7 @@ pub fn entered_phase(event: &EventEnvelope) -> Option<&str> {
 /// A value held within its column's bound, and the whole value when the
 /// bound cut it: the column a page selects, and the one last in the row
 /// that keeps the value lossless.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bounded {
     pub cut: String,
     pub whole: Option<String>,
@@ -530,7 +530,7 @@ pub struct Listing<'a> {
 
 /// The last ruling as the fleet reads it: the rule that settled it, the
 /// phase that ruled, and whether it routed on.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ruled {
     pub rule_id: Option<Bounded>,
     pub from: Bounded,
@@ -539,14 +539,14 @@ pub struct Ruled {
 
 /// The seat the fold's cursor has hired for the current effect, and how
 /// many of its attempts have failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hired {
     pub seat: Bounded,
     pub failed_attempts: u64,
 }
 
 /// Why the fold refused, and the seq it refused at.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refused {
     pub seq: u64,
     pub words: Bounded,
@@ -594,6 +594,17 @@ pub struct Summary {
     /// The bounded launch crew summary label (decision 0136 ruling 7), when
     /// bound at start: a page fact kept beside `closing` and `late_tail`.
     pub crew: Option<Box<CrewLabel>>,
+}
+
+impl Account {
+    /// The findings, each with the mark that closed it.
+    pub(crate) fn stated(&self) -> Vec<Stated> {
+        let marked = |finding: &Stated| Stated {
+            superseded: self.marks.get(&finding.seq).cloned(),
+            ..finding.clone()
+        };
+        self.findings.iter().map(marked).collect()
+    }
 }
 
 impl Summary {
@@ -677,14 +688,7 @@ fn hired(state: &RunState) -> Option<Hired> {
 /// The account's findings as the `residuals` column states them, as
 /// canonical JSON.
 fn stated(account: &Account) -> String {
-    let findings: Vec<Stated> = account
-        .findings
-        .iter()
-        .map(|finding| Stated {
-            superseded: account.marks.get(&finding.seq).cloned(),
-            ..finding.clone()
-        })
-        .collect();
+    let findings = account.stated();
     // Through a value, so its keys sort: the canonical form (`canonical`).
     serde_json::to_value(&findings)
         .expect("a list of findings serializes")

@@ -6,10 +6,11 @@ use std::collections::BTreeSet;
 use std::time::Instant;
 
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::page::Kept;
 use brokkr_store::ports::{
     read_verified_log_checked, CallbackCheckUnsupported, ClaimCheck, ClaimLease, ClaimOutcome,
-    ClaimRequest, EventLog, Judge, Judgement, PortLockOutcome, ProjectionStore, RebuildCheck,
-    RunMetadata,
+    ClaimRequest, EventLog, Judge, Judgement, KeptAsk, ListedRun, PortLockOutcome, ProjectionStore,
+    RebuildCheck, RunMetadata,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
 use serde_json::Value;
@@ -22,6 +23,16 @@ use crate::body::{
 };
 use crate::op::{ClaimOp, LogOp, Op, ProjectionOp};
 use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgement};
+use crate::HttpStoreError;
+
+/// Whether the server answered that it has no such operation.
+pub(crate) fn unknown_to_server(refused: &StoreError) -> bool {
+    let StoreError::Io(error) = refused else {
+        return false;
+    };
+    let answered = error.get_ref().and_then(|source| source.downcast_ref());
+    matches!(answered, Some(HttpStoreError::Status { status: 404, .. }))
+}
 
 /// How many times a judged claim is offered a queue that moved before it
 /// ends as contended.
@@ -208,6 +219,24 @@ impl ProjectionStore for HttpStore {
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
         self.call(Op::Projection(ProjectionOp::ListRuns), &Empty {})
+    }
+
+    /// `None` from a server that does not know the operation: an older one
+    /// answers 404, and the caller reads the runs' events as it did.
+    fn kept_runs(&self, ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
+        let listed = self.call(Op::Projection(ProjectionOp::KeptRuns), ask);
+        listed.or_else(|refused| match unknown_to_server(&refused) {
+            true => Ok(None),
+            false => Err(refused),
+        })
+    }
+
+    /// The server folds and keeps it, one run a request.
+    fn catch_up_run(&self, run_id: &str) -> Result<Option<Kept>, StoreError> {
+        let req = RunReq {
+            run_id: run_id.to_string(),
+        };
+        self.call(Op::Projection(ProjectionOp::CatchUpRun), &req)
     }
 
     /// Rebuild over the served log in its projection transaction. A local log
