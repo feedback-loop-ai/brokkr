@@ -198,7 +198,8 @@ impl SchemaKind {
     pub(crate) fn additive_tables(self) -> &'static [TableSpec] {
         match self {
             SchemaKind::Coordination => ADDITIVE_COORDINATION_TABLES,
-            SchemaKind::EventLog | SchemaKind::Projection => &[],
+            SchemaKind::Projection => &[kept_runs::KEPT_RUNS_TABLE],
+            SchemaKind::EventLog => &[],
         }
     }
 
@@ -275,6 +276,8 @@ use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod fence;
+mod kept_runs;
+pub(crate) use kept_runs::KEPT_RUNS;
 mod lock_fences;
 mod version;
 #[cfg(test)]

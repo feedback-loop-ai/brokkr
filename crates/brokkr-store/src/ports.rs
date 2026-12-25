@@ -21,6 +21,7 @@ use std::num::NonZeroU32;
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::{lawful_after_terminal, terminal_event};
+use brokkr_core::page::Kept;
 use brokkr_core::{provider_waits, Held};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,6 +46,8 @@ mod fs_paths;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod keeping;
+pub use keeping::{catch_up_runs, folded_run, KeptAsk, KeptRow, ListedRun};
 mod lock;
 pub use lock::{EntryPin, LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
@@ -81,7 +84,7 @@ pub use projection_ops::{
     envelope_seq_bounds, evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
     reconcile_projection_batch, sort_verified_runs, validate_projection_apply, ProjectionBatchOps,
     ProjectionParity, ProjectionPlan, ProjectionSnapshot, StoredProjectionEvent,
-    StoredProjectionRun,
+    StoredProjectionRun, VerifiedRun,
 };
 pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;
@@ -295,14 +298,6 @@ pub struct RunMetadata {
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub list_order: Option<u64>,
-}
-
-#[doc(hidden)]
-pub struct VerifiedRun {
-    pub run_id: String,
-    pub manifest: Value,
-    pub metadata: Option<RunMetadata>,
-    pub events: Vec<EventEnvelope>,
 }
 
 /// Read and verify every run from `log`, refusing duplicate `run_id`s with
@@ -713,6 +708,31 @@ pub trait ProjectionStore {
 
     /// List known runs as `(run_id, feature, created_at)` triples.
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError>;
+
+    /// The runs `ask` names, each with what is kept of it where that stands
+    /// at the run's head (decision 0089): what a listing reads instead of
+    /// the runs' events. `None` from a store that keeps no rows.
+    fn kept_runs(&self, _ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
+        Ok(None)
+    }
+
+    /// `run_id` folded at its head by the store itself, and kept, where the
+    /// store folds its own log; `None` where the caller reads the events.
+    fn catch_up_run(&self, _run_id: &str) -> Result<Option<Kept>, StoreError> {
+        Ok(None)
+    }
+
+    /// Whether [`ProjectionStore::keep_run`] keeps anything, so a writer
+    /// folds rows only for a store that does.
+    fn keeps_runs(&self) -> bool {
+        false
+    }
+
+    /// Keep `kept` for its run, never over one folded further. A store that
+    /// keeps no rows keeps nothing.
+    fn keep_run(&self, _kept: &Kept) -> Result<(), StoreError> {
+        Ok(())
+    }
 
     /// Rebuild projections from `log`, returning the total number of events
     /// projected across all runs.

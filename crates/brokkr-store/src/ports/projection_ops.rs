@@ -13,8 +13,16 @@ use crate::StoreError;
 
 use super::{
     checked_seq, divergent, non_empty_str, started_feature_of, validate_manifest, validate_run_id,
-    validate_started_manifests, verify_chain_checked, RunMetadata, VerifiedRun,
+    validate_started_manifests, verify_chain_checked, RunMetadata,
 };
+
+#[doc(hidden)]
+pub struct VerifiedRun {
+    pub run_id: String,
+    pub manifest: Value,
+    pub metadata: Option<RunMetadata>,
+    pub events: Vec<EventEnvelope>,
+}
 
 /// Snapshot of a projected run row loaded inside a projection transaction.
 #[derive(Debug, Clone, PartialEq, Eq)]

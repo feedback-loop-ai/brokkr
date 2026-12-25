@@ -5,7 +5,8 @@ use brokkr_store_http::{HttpStore, Token};
 use brokkr_store_pg::PgStore;
 use rustix::process::Signal;
 
-use super::{serve_mock_pg, serve_pg_url, RunningServer, ADMIN};
+use super::{ok_script, PortWs, RunningServer, ADMIN, READER};
+use super::{parse_stdout, provision, serve_mock_pg, serve_pg_url, success};
 
 #[test]
 fn pg_http_held_run_fences_append_and_reconciles_pending_cooldowns() {
@@ -114,4 +115,39 @@ fn check_served_fence(cfg: &brokkr_store_pg::PgConfig, server: &mut RunningServe
         observer.try_lock_run(id).unwrap(),
         PortLockOutcome::Acquired(_)
     ));
+}
+
+#[test]
+fn a_served_pg_journal_keeps_its_runs_rows_and_a_reader_lists_them() {
+    use brokkr_store::ports::{KeptAsk, ProjectionStore};
+
+    let (_mock, cfg, _owner, mut server) = serve_mock_pg();
+    let observer = PgStore::connect(&cfg).unwrap();
+    let manifest = serde_json::json!({
+        "engine": "0.19.0", "bundle_name": "demo", "feature": "listed"
+    });
+    let started = brokkr_store::ports::NewEvent {
+        event_type: brokkr_core::envelope::EventType::RunStarted,
+        payload: serde_json::json!({ "feature": "listed", "manifest": manifest }),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-10T00:00:00Z",
+    }
+    .seal("run-1", 1, "ev-1".into(), brokkr_core::canonical::ZERO_HASH);
+    observer
+        .create_run_with_events("run-1", &manifest, &[started])
+        .unwrap();
+
+    let ws = PortWs::new(ok_script());
+    provision(&ws, READER);
+    let url = server.url("http");
+    let listed = ws.cli(&["runs", "list", "--store", &url, "--json"]);
+    success(&listed);
+    let listed = parse_stdout(&listed);
+    assert_eq!(listed["runs"][0]["run_id"], "run-1", "{listed}");
+    assert_eq!(listed["runs"][0]["feature"], "listed", "{listed}");
+    let rows = observer.kept_runs(&KeptAsk::Rows).unwrap().unwrap();
+    assert!(rows[0].kept.is_some(), "the server kept the row it folded");
+    server.signal(Signal::TERM);
+    server.joined();
 }

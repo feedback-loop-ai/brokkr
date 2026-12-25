@@ -133,6 +133,9 @@ impl brokkr_store_pg::PgProjectionStore
 pub fn brokkr_store_pg::PgProjectionStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store_pg::PgProjectionStore
 pub fn brokkr_store_pg::PgProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgProjectionStore::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgProjectionStore::keeps_runs(&self) -> bool
+pub fn brokkr_store_pg::PgProjectionStore::kept_runs(&self, &brokkr_store::ports::keeping::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::keeping::ListedRun>>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::checks::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
@@ -156,7 +159,7 @@ impl brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 pub fn brokkr_store_pg::PgStore::connect_read_only(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 pub fn brokkr_store_pg::PgStore::connect_split(&brokkr_store_pg::PgConfig, &brokkr_store_pg::PgConfig, &brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
-pub fn brokkr_store_pg::PgStore::inspect_doctor_snapshot(&self) -> core::result::Result<(alloc::vec::Vec<brokkr_store::ports::VerifiedRun>, core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::error::StoreError>), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::inspect_doctor_snapshot(&self) -> core::result::Result<(alloc::vec::Vec<brokkr_store::ports::projection_ops::VerifiedRun>, core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::error::StoreError>), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::into_dyn_journal(self) -> brokkr_store::ports::journal::DynJournal
 pub fn brokkr_store_pg::PgStore::migrate_empty_database<E>(&mut brokkr_store_pg::PgClient, &[brokkr_store_pg::PgMigrationRun<'_>], impl core::ops::function::FnOnce(&mut brokkr_store_pg::PgMigrationView<'_>) -> core::result::Result<(), E>) -> core::result::Result<core::result::Result<bool, E>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::queue_merge(&self, brokkr_store::queue::EntryId, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
@@ -223,6 +226,9 @@ pub fn brokkr_store_pg::PgStore::run_metadata(&self, &str) -> core::result::Resu
 pub fn brokkr_store_pg::PgStore::store_identity(&self) -> brokkr_store::ports::checks::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::keeps_runs(&self) -> bool
+pub fn brokkr_store_pg::PgStore::kept_runs(&self, &brokkr_store::ports::keeping::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::keeping::ListedRun>>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::checks::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>

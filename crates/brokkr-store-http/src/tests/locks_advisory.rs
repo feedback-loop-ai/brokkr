@@ -497,7 +497,9 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
 
         Op::Lock(LockOp::CooldownAppend) => (false, true, false, false),
         Op::Log(LogOp::ListRunIds | LogOp::Identity)
-        | Op::Projection(ProjectionOp::ListRuns)
+        | Op::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        )
         | Op::Claim(ClaimOp::DispatchHolder)
         | Op::Entry(
             EntryOp::Enqueue

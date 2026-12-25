@@ -118,7 +118,9 @@ fn scope_required(op: Op) -> Scope {
             | LogOp::ListRunIds
             | LogOp::Identity,
         )
-        | Op::Projection(ProjectionOp::ListRuns)
+        | Op::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        )
         | Op::Claim(ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands)
         | Op::Entry(
             EntryOp::ListQueue

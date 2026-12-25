@@ -626,6 +626,8 @@ pub const fn brokkr_core::ending::Ending::wants(self) -> core::option::Option<br
 pub const fn brokkr_core::ending::Ending::word(self) -> &'static str
 impl serde_core::ser::Serialize for brokkr_core::ending::Ending
 pub fn brokkr_core::ending::Ending::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_core::ending::Ending
+pub fn brokkr_core::ending::Ending::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub enum brokkr_core::ending::Tone
 pub brokkr_core::ending::Tone::Cyan
 pub brokkr_core::ending::Tone::Dim
@@ -1247,6 +1249,12 @@ pub struct brokkr_core::page::Copied
 pub brokkr_core::page::Copied::at: alloc::string::String
 pub brokkr_core::page::Copied::operator: alloc::string::String
 pub brokkr_core::page::Copied::reason: alloc::string::String
+pub struct brokkr_core::page::Kept
+pub brokkr_core::page::Kept::head: core::option::Option<brokkr_core::envelope::EventEnvelope>
+pub brokkr_core::page::Kept::row: brokkr_core::page::Row
+pub brokkr_core::page::Kept::whole: brokkr_core::page::Whole
+impl brokkr_core::page::Kept
+pub fn brokkr_core::page::Kept::of_account(&str, &brokkr_core::summary::Account, brokkr_core::summary::Listing<'_>, core::option::Option<&brokkr_core::envelope::EventEnvelope>) -> brokkr_core::page::Kept
 pub struct brokkr_core::page::LateEvent
 pub brokkr_core::page::LateEvent::event_type: brokkr_core::envelope::EventType
 pub brokkr_core::page::LateEvent::seq: u64
@@ -1294,6 +1302,7 @@ pub struct brokkr_core::page::Whole
 pub brokkr_core::page::Whole::acknowledged: core::option::Option<brokkr_core::page::Copied>
 pub brokkr_core::page::Whole::feature: alloc::string::String
 pub brokkr_core::page::Whole::residuals: alloc::vec::Vec<brokkr_core::summary::Stated>
+pub const brokkr_core::page::KEPT_FORMAT: i64
 pub fn brokkr_core::page::newest_first(brokkr_core::page::Place<'_>) -> core::cmp::Reverse<brokkr_core::page::Place<'_>>
 pub type brokkr_core::page::Place<'a> = (i64, &'a str)
 pub mod brokkr_core::park

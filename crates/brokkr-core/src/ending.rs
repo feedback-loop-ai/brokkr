@@ -106,6 +106,13 @@ impl Serialize for Ending {
     }
 }
 
+impl<'de> Deserialize<'de> for Ending {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Ending::named(&word).map_err(serde::de::Error::custom)
+    }
+}
+
 impl Ending {
     /// Every ending, in ruling 2's order.
     pub const ALL: [Ending; 12] = [
@@ -301,7 +308,7 @@ fn rows() -> [Row; 6] {
 
 /// What a terminal run's ending cites, on the wire as `{"run": {"realm",
 /// "run_id"}}` or `{"ref": …}`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Citation {
     /// The run that replaced a `superseded` one, in the realm named when
@@ -316,7 +323,7 @@ pub enum Citation {
 }
 
 /// A terminal run's ending, and its citation where it has one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Ended {
     pub ending: Ending,
     pub cited: Option<Citation>,
@@ -325,7 +332,7 @@ pub struct Ended {
 /// A terminal run's ending as its summary row keeps it (addendum choice
 /// 5): the ending with its citation, and whether it stood over an earlier
 /// one, which ruling 5's view says.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Closing {
     pub ended: Ended,
     /// Whether the ending is a `classify` annotation's that stood over an

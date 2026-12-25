@@ -12,7 +12,10 @@
 //! PostgreSQL database via [`PgStore`], directly inside
 //! [`brokkr_store::ports::Journal`].
 
-use brokkr_store::ports::{ClearAppend, CooldownLockCheck, PendingEvents, RebuildCheck};
+use brokkr_core::page::Kept;
+use brokkr_store::ports::{
+    ClearAppend, CooldownLockCheck, KeptAsk, ListedRun, PendingEvents, RebuildCheck,
+};
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -44,6 +47,7 @@ mod error;
 mod event_log;
 mod fence;
 mod fence_epochs;
+mod kept_runs;
 mod locks;
 mod migrate;
 mod projection;
@@ -69,6 +73,8 @@ mod fence_r17_tests;
 mod fence_split_tests;
 #[cfg(test)]
 mod fence_tests;
+#[cfg(test)]
+mod kept_runs_tests;
 #[cfg(test)]
 mod mock_sql_tests;
 #[cfg(test)]

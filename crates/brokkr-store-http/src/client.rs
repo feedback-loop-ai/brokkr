@@ -36,6 +36,8 @@ use crate::{HttpStoreError, Token};
 
 mod coordination;
 mod ports;
+#[cfg(test)]
+pub(crate) use ports::unknown_to_server;
 mod sync;
 
 /// The largest answer a client reads, in bytes.

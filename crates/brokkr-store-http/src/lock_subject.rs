@@ -245,7 +245,9 @@ pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSu
             any_run: true,
             ..RequestSubjects::default()
         },
-        DecodedOp::Projection(ProjectionOp::ListRuns) => RequestSubjects::default(),
+        DecodedOp::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        ) => RequestSubjects::default(),
         DecodedOp::Claim(op) => claim_subjects(*op, body),
         DecodedOp::AdoptPort(_) | DecodedOp::SpawnPort(_) => RequestSubjects {
             dispatch: true,
