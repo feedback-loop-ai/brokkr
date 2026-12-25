@@ -95,16 +95,17 @@ mod tests {
     /// while admission keeps the resolved HOME.
     #[test]
     fn admission_keeps_home_when_bootstrap_binary_cannot_be_resolved() {
-        let dir = tempfile::tempdir().unwrap();
-        let home_dir = dir.path().join("home");
-        std::fs::create_dir(&home_dir).unwrap();
-        let canonical = std::fs::canonicalize(&home_dir).unwrap();
+        let home_dir = tempfile::tempdir().unwrap();
+        let canonical = std::fs::canonicalize(home_dir.path()).unwrap();
         let env = vec![
-            (OsString::from("HOME"), home_dir.as_os_str().to_os_string()),
+            (
+                OsString::from("HOME"),
+                home_dir.path().as_os_str().to_os_string(),
+            ),
             (OsString::from_vec(vec![0xff]), OsString::from("bad-key")),
             (OsString::from("BAD_VAL"), OsString::from_vec(vec![0xff])),
         ];
-        let deleted = dir.path().join("brokkr (deleted)");
+        let deleted = home_dir.path().join("brokkr (deleted)");
         for this in [Ok(deleted), Err(std::io::Error::other("exe unreadable"))] {
             let obs = observed_under(
                 Host::home(env.clone()),
