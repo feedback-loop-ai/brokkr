@@ -110,10 +110,7 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
     })?;
     let tokens = TokenDigests::parse(&text)?;
     let target = StoreTarget::parse(store, env_non_empty(PGPASSWORD_ENV).as_deref())?;
-    let postgres = match &target {
-        StoreTarget::Postgres(config) => Some(config.clone()),
-        _ => None,
-    };
+    let postgres = postgres_of(&target);
     let stop = Stop::register()?;
     let (journal, guard) = ServedJournal::take(target)?;
     let server = Server::for_journal(
@@ -131,13 +128,39 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
     let server = server?;
     let listener = TcpListener::bind(args.listen)?;
     writeln!(io::stdout(), "listening on {}", listener.local_addr()?)?;
-    std::thread::scope(|scope| {
-        if let Some(config) = &postgres {
-            scope.spawn(|| keep_rows(config, &stop.flag, KEEP_REST));
-        }
-        server.serve_until(&listener, tls.as_ref(), &stop.flag)
-    })?;
+    serve_and_keep(
+        &server,
+        &listener,
+        tls.as_ref(),
+        postgres.as_ref(),
+        &stop.flag,
+    )?;
     Ok(Exit::Completed.into())
+}
+
+/// The PostgreSQL journal `target` names, whose runs' rows the server keeps.
+fn postgres_of(target: &StoreTarget) -> Option<PgConfig> {
+    match target {
+        StoreTarget::Postgres(config) => Some(config.clone()),
+        _ => None,
+    }
+}
+
+/// Answer requests until the stop, and keep the rows of a `postgres` journal
+/// beside them.
+fn serve_and_keep<J: Send>(
+    server: &Server<J>,
+    listener: &TcpListener,
+    tls: Option<&Arc<rustls::ServerConfig>>,
+    postgres: Option<&PgConfig>,
+    stop: &AtomicBool,
+) -> io::Result<()> {
+    std::thread::scope(|scope| {
+        if let Some(config) = postgres {
+            scope.spawn(|| keep_rows(config, stop, KEEP_REST));
+        }
+        server.serve_until(listener, tls, stop)
+    })
 }
 
 /// How long the kept rows rest between two passes, and how often a pass at
