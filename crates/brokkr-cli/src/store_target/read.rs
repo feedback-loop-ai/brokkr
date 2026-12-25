@@ -616,16 +616,31 @@ fn runs_on(
     }
     let cooling = backend.cooling(ask.now)?;
     let every = ask.limit.is_none() && ask.after.is_none();
-    // A listing of every run prints each whole; a page is ordered and
-    // filtered by the rows, and only the runs it lists are read whole.
-    let kept = backend.kept_rows(every, &cooling)?;
-    let brief = !every && kept.is_some();
-    let mut all_rows = match kept {
-        Some(rows) => rows,
+    let (page, limit) = listed_page(backend, &ask, every, &cooling)?;
+    if every {
+        let view = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
+        write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
+        return Ok(Exit::Completed.into());
+    }
+    write_paged_runs(page, limit, &ask, (&label, &hint_target), style, out)?;
+    Ok(Exit::Completed.into())
+}
+
+/// The rows `ask` lists, in the page's order, and the page's limit. A listing
+/// of `every` run reads each whole; a page is ordered and filtered by the
+/// rows, and only the runs it lists are read whole.
+fn listed_page(
+    backend: &PortBackend,
+    ask: &PortRunsAsk<'_>,
+    every: bool,
+    cooling: &[Cooling],
+) -> Result<(brokkr_view::Page, usize), PortReadError> {
+    let (mut all_rows, brief) = match backend.kept_rows(every, cooling)? {
+        Some(rows) => (rows, !every),
         None => {
             let listed = backend.list_runs()?;
-            let row = |run| build_run_row(run, &cooling);
-            listed.iter().map(row).collect()
+            let row = |run| build_run_row(run, cooling);
+            (listed.iter().map(row).collect(), false)
         }
     };
     all_rows.retain(|row| ask.filter.keeps(row));
@@ -637,18 +652,12 @@ fn runs_on(
     let mut page = page_rows(&all_rows, ask.after, limit, ask.now);
     if brief {
         let run_ids = page.rows.iter().map(|(_, row)| row.run_id.clone());
-        let whole = backend.whole_rows(run_ids.collect(), &cooling)?;
+        let whole = backend.whole_rows(run_ids.collect(), cooling)?;
         for ((_, row), read) in page.rows.iter_mut().zip(whole) {
             *row = read;
         }
     }
-    if every {
-        let view = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
-        write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
-        return Ok(Exit::Completed.into());
-    }
-    write_paged_runs(page, limit, &ask, (&label, &hint_target), style, out)?;
-    Ok(Exit::Completed.into())
+    Ok((page, limit))
 }
 
 fn write_paged_runs(
