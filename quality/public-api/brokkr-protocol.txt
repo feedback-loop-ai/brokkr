@@ -168,6 +168,7 @@ pub brokkr_protocol::adapter_data::TranscriptKind::AgyConversation
 pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::CodexThread
 pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
+pub brokkr_protocol::adapter_data::TranscriptKind::GrokSession
 pub brokkr_protocol::adapter_data::TranscriptKind::None
 pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
@@ -1377,6 +1378,7 @@ pub brokkr_protocol::Cleanup::Unresolved
 pub brokkr_protocol::Cleanup::Unresolved::reason: brokkr_protocol::process::Unsettled
 pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
+pub brokkr_protocol::DeclaredTranscriptKind::GrokSession
 pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
 pub brokkr_protocol::DeclaredTranscriptKind::PiSession

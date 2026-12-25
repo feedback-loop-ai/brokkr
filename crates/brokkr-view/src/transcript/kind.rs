@@ -36,6 +36,7 @@ pub enum TranscriptKind {
     PiSession,
     OpencodeSession,
     QoderSession,
+    GrokSession,
     None,
 }
 
@@ -50,6 +51,7 @@ impl TranscriptKind {
             brokkr_core::seat::PI_TRANSCRIPT_KIND => Some(TranscriptKind::PiSession),
             brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND => Some(TranscriptKind::OpencodeSession),
             brokkr_core::seat::QODER_TRANSCRIPT_KIND => Some(TranscriptKind::QoderSession),
+            brokkr_core::seat::GROK_TRANSCRIPT_KIND => Some(TranscriptKind::GrokSession),
             "none" => Some(TranscriptKind::None),
             _ => None,
         }
@@ -64,6 +66,7 @@ impl TranscriptKind {
             TranscriptKind::PiSession => brokkr_core::seat::PI_TRANSCRIPT_KIND,
             TranscriptKind::OpencodeSession => brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND,
             TranscriptKind::QoderSession => brokkr_core::seat::QODER_TRANSCRIPT_KIND,
+            TranscriptKind::GrokSession => brokkr_core::seat::GROK_TRANSCRIPT_KIND,
             TranscriptKind::None => "none",
         }
     }
@@ -81,6 +84,7 @@ pub(super) fn locator_matches_kind(kind: TranscriptKind, locator: &str) -> bool 
         TranscriptKind::OpencodeSession => brokkr_core::seat::is_opencode_session_id(locator),
         TranscriptKind::PiSession => brokkr_core::seat::pi_session_file_id(locator).is_some(),
         TranscriptKind::QoderSession => valid_qoder_locator(locator),
+        TranscriptKind::GrokSession => brokkr_core::seat::is_grok_session_id(locator),
         TranscriptKind::None => false,
     }
 }

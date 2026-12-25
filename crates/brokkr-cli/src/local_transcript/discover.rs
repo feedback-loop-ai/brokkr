@@ -166,6 +166,7 @@ fn dispatch_kind(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lo
             lookup,
         ),
         TranscriptKind::QoderSession => discover_qoder(root, home, reference, lookup),
+        TranscriptKind::GrokSession => discover_grok(root, home, reference, lookup),
         TranscriptKind::None => {}
     }
 }
@@ -609,6 +610,48 @@ fn descend_qoder(
             };
             descend_qoder(&dir, rest, file, join_path(&path, name), lookup);
         }
+    }
+}
+
+/// Locate one kept Grok Build transcript at
+/// `<home>/.grok/sessions/<encoded-cwd>/<uuid>/chat_history.jsonl`, opening
+/// every component relative to `root` without following symlinks.
+fn discover_grok(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lookup: &mut Lookup) {
+    lookup.note_entry();
+    let Some(grok) = child_dir(root, ".grok", lookup) else {
+        return;
+    };
+    lookup.note_entry();
+    let Some(sessions) = child_dir(&grok, "sessions", lookup) else {
+        return;
+    };
+    let sessions_path = join_path(&join_path(home, ".grok"), "sessions");
+    let Some(workspaces) = bounded_entries(&sessions, lookup) else {
+        return;
+    };
+    for workspace_name in workspaces {
+        lookup.note_entry();
+        let Some(workspace_name) = workspace_name.to_str() else {
+            lookup.io_seen = true;
+            continue;
+        };
+        let Some(workspace) = child_dir(&sessions, workspace_name, lookup) else {
+            continue;
+        };
+        lookup.note_entry();
+        let Some(session) = child_dir(&workspace, &reference.locator, lookup) else {
+            continue;
+        };
+        lookup.note_entry();
+        admit_plain_child(
+            &session,
+            &join_path(
+                &join_path(&sessions_path, workspace_name),
+                &reference.locator,
+            ),
+            brokkr_core::seat::GROK_TRANSCRIPT_FILE,
+            lookup,
+        );
     }
 }
 

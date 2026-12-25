@@ -841,6 +841,23 @@ fn opening_tracker_clears_sited_on_reopen_and_omitted_panel_member() {
 }
 
 #[test]
+fn grok_session_id_requires_an_exact_lowercase_uuid() {
+    assert_eq!(GROK_TRANSCRIPT_KIND, "grok-session");
+    assert_eq!(GROK_TRANSCRIPT_FILE, "chat_history.jsonl");
+    assert!(is_grok_session_id("0193f5a0-0000-7000-8000-00000000b002"));
+    for invalid in [
+        "",
+        "brokkr-run-1",
+        "0193F5A0-0000-7000-8000-00000000B002",
+        "0193f5a0-0000-7000-8000-00000000b00",
+        "0193f5a0-0000-7000-8000-00000000b0020",
+        "../0193f5a0-0000-7000-8000-00000000b002",
+    ] {
+        assert!(!is_grok_session_id(invalid), "{invalid:?}");
+    }
+}
+
+#[test]
 fn opencode_session_id_requires_a_nonempty_bounded_suffix() {
     assert!(is_opencode_session_id(&format!("ses_{}", "a".repeat(76))));
     assert!(!is_opencode_session_id("ses_"));

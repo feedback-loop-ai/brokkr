@@ -128,6 +128,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
         "crates/brokkr-core/src/seat.rs",
         &[
             "literal \"agy-conversation\"",
+            "literal \"grok-session\"",
             "literal \"opencode-session\"",
             "literal \"pi-session\"",
             "literal \"qoder-session\"",

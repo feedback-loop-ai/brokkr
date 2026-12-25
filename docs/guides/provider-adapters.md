@@ -757,8 +757,12 @@ same seat at launch too, rather than launch it with Qoder's own tools.
 Level 1 adds `brokkr driver grok`. Copy [the example adapter](../examples/adapters/grok.json)
 into your world's adapters directory. All four models are provisional. A realm may
 hire them for unboxed work or review offices listed under `provisional_offices`.
-They cannot hold a judge or gate office. These seats have transcript kind `none`
-and start a fresh turn on every attempt.
+They cannot hold a judge or gate office. At level 2 (decision 0180), unboxed
+work seats declare `record_kinds` with `grok-session`, keep their engine-owned
+HOME under the site's keyed scratch tree (decision 0161), expose
+`chat_history.jsonl` to the transcript reader, and confirm `-r <UUID>` rejoins
+against preserved pre-turn history and new-turn served models; seats without a
+kept home stay cold with transcript kind `none`.
 
 | Alias | Requested id | Served id | Efforts |
 | --- | --- | --- | --- |
@@ -2861,7 +2865,7 @@ on a resume. It is a promise by the harness's maker, not a measurement.
 
 ### What the adapters declare
 
-Only `exec` and `grok` and `muse` declare no `resume` receipt.
+Only `exec` and `muse` declare no `resume` receipt.
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
@@ -2876,7 +2880,7 @@ Only `exec` and `grok` and `muse` declare no `resume` receipt.
 | `qoder` (example) | `print-work-site-boxed` | `supported` (boxed, **1.2.1**) | Linux boxed work seat under the same kept root beside the L3 `dont_ask`/`--tools ""`/engine-grant launch; only the engine's server is connected and no tool of Qoder's own exists. |
 | `exec` | — | No receipt | The driver declares no `resume` receipt. |
 | `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 2.5.1, unboxed work with hands `none`. Cold turns pass an engine-chosen `-s` id; every resumed row must name the offered id, and export must prove the recorded pre-turn history and current turn appended at the kept directory with the pinned model and effort. |
-| `grok` (example) | `print-work-site` | `unsupported` | Level 1 checks its temporary session history and keeps no root. The driver declares no `resume` receipt. |
+| `grok` (example) | `print-work-site` | `supported` (unboxed, **1.0.106**) | Linux unboxed work seat under the engine-owned keyed HOME (decision 0161); cold `-s <UUID>` and warm `-r <UUID>` confirmed by every stream row's `session_id`, preserved pre-turn `chat_history.jsonl` prefix and new-turn served `model_id` and tool calls, with `grok-session` transcript reading and shared `kept_rejoin` declines and unknown-session retraction (decision 0180). Boxed rejoin, macOS and `features.writeback` to `code.grok.com` remain unmeasured. |
 | `muse` (example) | — | No receipt | The level-one driver declares no `resume` receipt. |
 | `vibe` (example) | `vibe-work-site` | `supported` (unboxed, **3.2.7**) | The driver rejoins the exact engine-chosen UUID with `--resume` in the kept private VIBE_HOME. OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured and refused. |
 | `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |

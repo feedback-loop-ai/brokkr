@@ -164,6 +164,7 @@ const EXPECTED: [Expected; 12] = [
     Expected {
         kind: AdapterKind::Grok,
         name: "grok",
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
         shape: Some(ServingShape::Grok),
         ..OPAQUE_EXPECTED
     },

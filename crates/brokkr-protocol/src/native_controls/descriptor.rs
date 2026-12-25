@@ -363,6 +363,11 @@ static GROK: HarnessDescriptor = HarnessDescriptor {
     driver_names: driver_names!("grok-cli"),
     requires_provisional_office: true,
     serving_shape: Some(ServingShape::Grok),
+    kept_rejoin_standings: &[(
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "print-work-site",
+    )],
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     ..OPAQUE_BASE
 };
 

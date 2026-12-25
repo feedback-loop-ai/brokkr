@@ -2149,6 +2149,8 @@ pub brokkr_core::seat::Transcript::kind: alloc::string::String
 pub brokkr_core::seat::Transcript::locator: alloc::string::String
 pub const brokkr_core::seat::AGY_TRANSCRIPT_FILE: &str
 pub const brokkr_core::seat::AGY_TRANSCRIPT_KIND: &str
+pub const brokkr_core::seat::GROK_TRANSCRIPT_FILE: &str
+pub const brokkr_core::seat::GROK_TRANSCRIPT_KIND: &str
 pub const brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE: &str
 pub const brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND: &str
 pub const brokkr_core::seat::PI_TRANSCRIPT_KIND: &str
@@ -2162,6 +2164,7 @@ pub fn brokkr_core::seat::finish_usage(brokkr_core::seat::TokenUsage) -> core::o
 pub fn brokkr_core::seat::is_agy_uuid(&str) -> bool
 pub fn brokkr_core::seat::is_clean_transcript_path(&str) -> bool
 pub fn brokkr_core::seat::is_declared_record_kind(&str) -> bool
+pub fn brokkr_core::seat::is_grok_session_id(&str) -> bool
 pub fn brokkr_core::seat::is_native_transcript_home(&str) -> bool
 pub fn brokkr_core::seat::is_opencode_session_id(&str) -> bool
 pub fn brokkr_core::seat::is_pi_session_id(&str) -> bool

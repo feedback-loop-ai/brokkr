@@ -260,6 +260,19 @@ pub const PI_TRANSCRIPT_KIND: &str = "pi-session";
 /// Recorded transcript and root kind declared by Mistral Vibe's adapter.
 pub const VIBE_TRANSCRIPT_KIND: &str = "vibe-session";
 
+/// Adapter-declared kind of a kept Grok Build session transcript and its root.
+pub const GROK_TRANSCRIPT_KIND: &str = "grok-session";
+
+/// Basename of a kept Grok Build session transcript file under
+/// `<home>/.grok/sessions/<encoded-cwd>/<uuid>/`.
+pub const GROK_TRANSCRIPT_FILE: &str = "chat_history.jsonl";
+
+/// Whether `id` is an exact lowercase Grok Build session UUID (the id of a kept
+/// `-s` / `-r` session and its session directory).
+pub fn is_grok_session_id(id: &str) -> bool {
+    is_agy_uuid(id)
+}
+
 /// The measured pi session-id syntax, bounded by the seat record.
 pub fn is_pi_session_id(id: &str) -> bool {
     let bytes = id.as_bytes();

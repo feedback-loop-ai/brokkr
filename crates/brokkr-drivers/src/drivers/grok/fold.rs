@@ -127,6 +127,8 @@ pub(super) enum Error {
     Reported,
     #[error("grok turn stdout could not be read to completion")]
     Unreadable,
+    #[error("grok reported an unknown session: {0}")]
+    UnknownSession(String),
     #[error(transparent)]
     Session(#[from] session::Error),
 }
@@ -150,6 +152,10 @@ impl Error {
 
     pub(super) fn is_pre_session(&self) -> bool {
         matches!(self, Self::Provider { .. } | Self::LaunchRefusal { .. })
+    }
+
+    pub(super) fn should_retract(&self) -> bool {
+        matches!(self, Self::UnknownSession(_) | Self::Session(_))
     }
 }
 
@@ -415,6 +421,20 @@ impl Fold {
     }
 
     fn exit(&self, code: i32, stderr: &[u8], bindings: &[BoundSecret]) -> Error {
+        if let Some(summary) =
+            unknown_session_summary(self.error_message.as_deref(), stderr, bindings)
+        {
+            return Error::UnknownSession(summary);
+        }
+        if let Some(summary) =
+            session_conflict_summary(self.error_message.as_deref(), stderr, bindings)
+        {
+            return Error::Exit {
+                code,
+                last: self.last.label(),
+                first_line: summary,
+            };
+        }
         if let Some(error) = self.provider_refusal_for(self.last.label(), stderr, bindings) {
             return error;
         }
@@ -441,6 +461,52 @@ impl Fold {
             first_line,
         }
     }
+}
+
+fn unknown_session_summary(
+    error_message: Option<&str>,
+    stderr: &[u8],
+    bindings: &[BoundSecret],
+) -> Option<String> {
+    if let Some(raw) = error_message.filter(|raw| raw.contains("No saved copy of session ")) {
+        let clean = plain_evidence(raw.as_bytes(), bindings);
+        return Some(secret::mask_projected(clean.trim(), bindings));
+    }
+    let text = std::str::from_utf8(stderr).ok()?;
+    if text.contains("No saved copy of session ")
+        || text.contains("not found locally, restoring conversation from remote")
+    {
+        let masked = plain_evidence(stderr, bindings);
+        let line = masked
+            .lines()
+            .find(|line| line.contains("No saved copy of session "))
+            .or_else(|| first_non_empty_line(&masked))
+            .unwrap_or("unknown session");
+        return Some(line.to_string());
+    }
+    None
+}
+
+fn session_conflict_summary(
+    error_message: Option<&str>,
+    stderr: &[u8],
+    bindings: &[BoundSecret],
+) -> Option<String> {
+    let matches_conflict = |text: &str| {
+        (text.contains("Session ID ") && text.contains(" is already in use."))
+            || text.contains("Invalid session ID.")
+    };
+    if let Some(raw) = error_message.filter(|raw| matches_conflict(raw)) {
+        let clean = plain_evidence(raw.as_bytes(), bindings);
+        return Some(secret::mask_projected(clean.trim(), bindings));
+    }
+    let text = std::str::from_utf8(stderr).ok()?;
+    if matches_conflict(text) {
+        let masked = plain_evidence(stderr, bindings);
+        let line = first_non_empty_line(&masked).unwrap_or("session id conflict");
+        return Some(line.to_string());
+    }
+    None
 }
 
 fn is_launch_refusal_line(line: &str) -> bool {
@@ -527,12 +593,31 @@ pub(super) struct Finished {
 }
 
 impl Finished {
+    #[cfg(test)]
     pub(super) fn verify(&self, home: &std::path::Path, pin: Pin) -> Result<(), Error> {
-        Ok(session::verify(
+        self.verify_turn(home, pin, None, None).map(|_| ())
+    }
+
+    pub(super) fn verify_turn(
+        &self,
+        home: &std::path::Path,
+        pin: Pin,
+        expected_session: Option<&str>,
+        pre: Option<session::PreTurn<'_>>,
+    ) -> Result<session::HistoryProof, Error> {
+        if let Some(expected) = expected_session.filter(|expected| self.session != *expected) {
+            return Err(session::Error::SessionMismatch {
+                first: expected.into(),
+                observed: self.session.clone(),
+            }
+            .into());
+        }
+        Ok(session::verify_turn(
             home,
             &self.session,
             pin.served,
             &self.calls,
+            pre,
         )?)
     }
 

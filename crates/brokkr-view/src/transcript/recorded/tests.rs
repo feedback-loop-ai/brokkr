@@ -94,6 +94,7 @@ fn project_message(
         | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession
         | TranscriptKind::QoderSession
+        | TranscriptKind::GrokSession
         | TranscriptKind::None => {
             panic!("unexpected reader {kind:?}")
         }
