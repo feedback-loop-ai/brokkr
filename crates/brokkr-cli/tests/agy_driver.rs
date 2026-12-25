@@ -423,6 +423,90 @@ fn an_engine_run_of_an_agy_print_timeout_journals_its_words() {
     assert!(!succeeded, "{journal}");
 }
 
+/// A quota refusal (429 RESOURCE_EXHAUSTED, exit 3) before the first turn,
+/// end to end (#1657): classified as `rate_limit` with its HTTP status, parsed
+/// `retry_after_seconds`, and masked reset time, so the engine parks on the
+/// first attempt instead of retrying up to `max_attempts` as `print_timeout`.
+#[test]
+fn an_engine_run_of_an_agy_quota_refusal_parks_without_retrying() {
+    let test = "agy_driver::an_engine_run_of_an_agy_quota_refusal_parks_without_retrying";
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (_home, root) = root();
+    let recipe = world(&root);
+    // Raise max_attempts to 3 to prove a quota refusal does not retry.
+    let agent_path = root.join("agents/scout.json");
+    let mut office: Value = serde_json::from_slice(&std::fs::read(&agent_path).unwrap()).unwrap();
+    office["limits"]["max_attempts"] = json!(3);
+    std::fs::write(&agent_path, office.to_string().as_bytes()).unwrap();
+
+    let stdout = json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "d5df0a68-31e1-4192-baab-8ba562a47f7a",
+            "status": "ERROR",
+            "response": "",
+            "error": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57h22m16s.",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0},
+            "finished_reason": "error"
+        }
+    })
+    .to_string();
+    let stderr = r#"AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57h22m16s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}"#;
+    let ending = Ending {
+        stdout: &stdout,
+        stderr,
+        code: 3,
+        delivers: false,
+    };
+    let bin = fake_agy(&root, &ending);
+    let (_run_id, _outcome, events) = drive_recipe(&root, &recipe, &bin, "agy-quota");
+    let journal = serde_json::to_string(&events).unwrap();
+
+    let started = events
+        .iter()
+        .filter(|event| event["type"] == "effect/started")
+        .count();
+    assert_eq!(started, 1, "quota refusal must not retry: {journal}");
+
+    let failures: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "effect/failed")
+        .collect();
+    let [failed] = failures[..] else {
+        panic!("expected one effect/failed: {failures:?}");
+    };
+    assert_eq!(failed["payload"]["start_failure"], true, "{failed}");
+    let expected_words = "rate_limit (HTTP 429): agy's result had status ERROR; agy's quota was \
+                          reached; resets in 57h22m16s";
+    assert!(
+        failed["payload"]["error"]
+            .as_str()
+            .unwrap()
+            .contains(expected_words),
+        "{failed}"
+    );
+    let refusal = &failed["payload"]["refused"];
+    assert_eq!(refusal["cause"], "route-unresolved", "{failed}");
+    assert_eq!(refusal["provider"], "agy", "{failed}");
+    assert_eq!(refusal["retry_after_seconds"], 206_536, "{failed}");
+    assert_eq!(refusal["words"], expected_words, "{failed}");
+    assert!(!journal.contains("print_timeout"), "{journal}");
+    assert!(
+        events.iter().any(|event| event["type"] == "run/parked"),
+        "{journal}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "effect/succeeded"),
+        "{journal}"
+    );
+}
+
 fn gate_mode_answer(listed: &[&str], tool: &str) -> String {
     let mut args = vec!["driver", "agy", "--", "--gate"];
     args.extend_from_slice(listed);

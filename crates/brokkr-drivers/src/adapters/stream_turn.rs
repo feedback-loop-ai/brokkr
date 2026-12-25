@@ -209,4 +209,10 @@ impl Observed {
     pub(super) fn any(&self, test: impl Fn(&str) -> bool) -> bool {
         test(&self.raw) || test(&self.stripped)
     }
+
+    /// The first value produced by `read` across the raw and ANSI-stripped
+    /// text.
+    pub(super) fn find<T>(&self, read: impl Fn(&str) -> Option<T>) -> Option<T> {
+        read(&self.raw).or_else(|| read(&self.stripped))
+    }
 }
