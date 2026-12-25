@@ -296,7 +296,8 @@ fn publish(
             });
         address = Some(value);
     }
-    let row = hold.build_launch_row(plan.offered.is_some(), root.as_ref(), address.as_ref());
+    hold.confirm_deferred(&crate::adapters::row::Ident::from_offered(session_id));
+    let row = hold.settle(root, address);
     {
         let bindings = ctx.secrets.current();
         let row_masked = masks(AdapterKind::Vibe, &row, &bindings);
@@ -305,15 +306,7 @@ fn publish(
             return Err(TurnError::MaskedAddress);
         }
     }
-    settle_launch(
-        &mut hold,
-        &mut transcript,
-        root,
-        address,
-        session_id,
-        &mut invocation.session_meta,
-        emit,
-    );
+    settle_launch(&row, &mut transcript, &mut invocation.session_meta, emit);
     invocation.launch = hold.terminal();
     Ok(())
 }

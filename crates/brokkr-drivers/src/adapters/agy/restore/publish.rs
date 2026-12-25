@@ -116,7 +116,7 @@ fn publish_root_session(
         (turn.conversation, hold.harness_version(), eligible_root)
     else {
         if hold.has_refusal() {
-            hold.publish_settled(None, None, emit);
+            emit(&hold.settle(None, None));
         }
         return None;
     };
@@ -129,7 +129,7 @@ fn publish_root_session(
     // rewrite either resumed form (`r4_masked_rejoin_declines_cold_before_lock`).
     if !resumed && row_would_mask_launch(hold, id, version, address.as_ref(), turn.bindings) {
         if hold.has_refusal() {
-            hold.publish_settled(None, None, emit);
+            emit(&hold.settle(None, None));
         }
         return Some(RejoinNotice::ReferenceMasked);
     }
@@ -144,7 +144,7 @@ fn publish_root_session(
         version.to_string(),
         persistent,
     );
-    hold.publish_settled(Some(root), persistent.then_some(address).flatten(), emit);
+    emit(&hold.settle(Some(root), persistent.then_some(address).flatten()));
     notice
 }
 
