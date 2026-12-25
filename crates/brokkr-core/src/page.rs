@@ -4,6 +4,9 @@
 //! holds. A page is read in one order, [`newest_first`], whether its rows
 //! come from the index or from a run read whole.
 
+mod kept;
+pub use kept::{Kept, KEPT_FORMAT};
+
 use std::cmp::Reverse;
 
 use serde::{Deserialize, Serialize};
@@ -182,7 +185,7 @@ pub fn newest_first(place: Place<'_>) -> Reverse<Place<'_>> {
 /// the columns a page selects, each within its bound. A [`Bounded`] value
 /// holds its whole value only once [`Whole`] has been read for the row by
 /// its key; a page reads none.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Row {
     pub run_id: String,
     pub feature_line: String,
@@ -230,7 +233,7 @@ pub struct Row {
 
 /// An acknowledgement's words as its trigger copies them onto the row,
 /// each cut to its bound in characters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Copied {
     pub operator: String,
     pub reason: String,
@@ -240,7 +243,7 @@ pub struct Copied {
 /// What a row keeps whole beyond its bounds, read by its run's key: the
 /// feature, the residual findings, read back into their type, and the
 /// acknowledgement standing at the run's head, its words whole.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Whole {
     pub feature: String,
     pub residuals: Vec<Stated>,

@@ -13,8 +13,8 @@ use serde_json::Value;
 use crate::{import, seat_record, ImportError, StoreError, VerifyError};
 
 use super::{
-    has_wait_event, ClaimLease, ClearAppend, CooldownApply, CoordinationStore, EventLog, PortLock,
-    ProjectionStore,
+    catch_up_runs, has_wait_event, keeping::Keeping, ClaimLease, ClearAppend, CooldownApply,
+    CoordinationStore, EventLog, PortLock, ProjectionStore,
 };
 
 struct PendingWaitAppend {
@@ -76,6 +76,7 @@ pub struct Journal<E, P, C> {
     event_log: E,
     projections: P,
     coordination: C,
+    keeping: Keeping,
 }
 
 impl<E, P, C> Journal<E, P, C> {
@@ -109,6 +110,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             event_log,
             projections,
             coordination,
+            keeping: Keeping::default(),
         })
     }
     /// Admit a new run id, validate its manifest shape, and persist it in the
@@ -368,12 +370,18 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
                 other => ImportError::Store(other),
             })?;
         self.apply_projections(run_id, attested, &events)?;
+        self.keep_row(run_id, &events);
         Ok(events.len() as u64)
     }
 
-    /// Rebuild all read-model projections from the underlying [`EventLog`].
+    /// Rebuild all read-model projections from the underlying [`EventLog`],
+    /// and keep the page row of every run that has none at its head.
     pub fn reindex(&self) -> Result<u64, StoreError> {
-        self.projections.rebuild_from(&self.event_log)
+        let projected = self.projections.rebuild_from(&self.event_log)?;
+        if self.projections.keeps_runs() {
+            catch_up_runs(&self.event_log, &self.projections, &|| false)?;
+        }
+        Ok(projected)
     }
 
     fn append_checked(
@@ -451,7 +459,23 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         }))
     }
 
+    fn keep_row(&self, run_id: &str, appended: &[EventEnvelope]) {
+        let (log, projections) = (&self.event_log, &self.projections);
+        self.keeping.follow(log, projections, run_id, appended);
+    }
+
     fn apply_appended_batch(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.project_appended(run_id, manifest, envelopes)?;
+        self.keep_row(run_id, envelopes);
+        Ok(())
+    }
+
+    fn project_appended(
         &self,
         run_id: &str,
         manifest: &Value,

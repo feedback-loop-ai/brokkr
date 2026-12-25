@@ -26,6 +26,7 @@ mod cooldowns;
 mod endpoint;
 mod events;
 mod http;
+mod kept_runs;
 mod locks;
 mod locks_advisory;
 mod locks_session;

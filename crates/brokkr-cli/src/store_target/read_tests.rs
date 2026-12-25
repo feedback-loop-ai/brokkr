@@ -79,7 +79,7 @@ fn first_shipped_page(target: PortTarget<'_>) -> String {
     String::from_utf8(out).unwrap()
 }
 
-pub(super) fn started_and_completed_events_at(
+pub(crate) fn started_and_completed_events_at(
     run_id: &str,
     feature: &str,
     start_ts: &str,

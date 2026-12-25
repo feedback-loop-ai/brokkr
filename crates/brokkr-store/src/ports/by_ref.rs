@@ -6,13 +6,14 @@ use std::collections::BTreeMap;
 use std::num::NonZeroU32;
 
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::page::Kept;
 use brokkr_core::Held;
 use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::{
     ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply, CoordinationStore, EventLog, Judge,
-    PortLockOutcome, PortStoreIdentity, ProjectionStore, RunMetadata,
+    KeptAsk, ListedRun, PortLockOutcome, PortStoreIdentity, ProjectionStore, RunMetadata,
 };
 use crate::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -152,6 +153,22 @@ macro_rules! forward_projection_store {
 
             fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
                 (**self).list_runs()
+            }
+
+            fn kept_runs(&self, ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
+                (**self).kept_runs(ask)
+            }
+
+            fn catch_up_run(&self, run_id: &str) -> Result<Option<Kept>, StoreError> {
+                (**self).catch_up_run(run_id)
+            }
+
+            fn keeps_runs(&self) -> bool {
+                (**self).keeps_runs()
+            }
+
+            fn keep_run(&self, kept: &Kept) -> Result<(), StoreError> {
+                (**self).keep_run(kept)
             }
 
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {

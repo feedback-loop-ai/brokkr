@@ -27,7 +27,7 @@ pub(crate) mod read;
 #[cfg(test)]
 mod read_parity_tests;
 #[cfg(test)]
-mod read_tests;
+pub(crate) mod read_tests;
 #[cfg(test)]
 mod tests;
 

@@ -462,6 +462,13 @@ address are refused fail-closed before dialing. TLS-requiring or remote/public
 servers need a local TLS tunnel or proxy, or serve the store over authenticated
 HTTPS with `brokkr serve` (decision 0156; [remote journal guide](remote-journal.md)).
 
+On PostgreSQL `brokkr runs` reads one kept row per run and not its events
+(decision 0089 proposed addendum): a run's writer keeps its row, `brokkr
+serve` keeps the rows of the journal it serves, and `brokkr journal reindex`
+keeps the row of every run without one. Run it once on a journal an older
+binary wrote; until then those runs are read from their events, which is
+slow and lists the same.
+
 For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,
 decision 0131) and `brokkr queue add`, `list`, `cooldowns` and `repin`

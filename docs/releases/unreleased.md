@@ -100,6 +100,14 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Changed
 
+- **`brokkr runs` over PostgreSQL and HTTPS reads one row per run, not every
+  event of every run** (decision 0089 proposed addendum). On a journal of
+  5,334 runs and 2.9 million events the listing took 92 seconds and now
+  takes under one, with the same rows. The rows live in a new additive
+  table, `brokkr_kept_runs`; the schema version does not change, so older
+  binaries still open the journal. A writer keeps its run's row, and
+  `brokkr serve` fills in the rest in the background. Without a server, run
+  `brokkr journal reindex --store postgres://…` once after the update.
 - **Queue entry commands name the store or SQLite journal they changed, and
   backend listings warn that their entry ids are not accepted by SQLite-only
   commands** (#1531, decision 0131 R5 proposed addendum). `brokkr queue hold`,
