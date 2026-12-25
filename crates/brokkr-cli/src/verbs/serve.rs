@@ -128,13 +128,8 @@ pub(crate) fn serve(args: ServeArgs) -> Result<ExitCode> {
     let server = server?;
     let listener = TcpListener::bind(args.listen)?;
     writeln!(io::stdout(), "listening on {}", listener.local_addr()?)?;
-    serve_and_keep(
-        &server,
-        &listener,
-        tls.as_ref(),
-        postgres.as_ref(),
-        &stop.flag,
-    )?;
+    let (tls, postgres) = (tls.as_ref(), postgres.as_ref());
+    serve_and_keep(&server, &listener, tls, postgres, &stop.flag)?;
     Ok(Exit::Completed.into())
 }
 
