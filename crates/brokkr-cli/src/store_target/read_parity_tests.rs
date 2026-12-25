@@ -895,6 +895,8 @@ fn pg_list_propagates_backend_io_error_instead_of_quarantining() {
         },
     );
     assert_list_fails_after("SELECT r.run_id, k.kept_json FROM brokkr_runs r", |_| {});
+    // The kept rows' own listing fails too, after the look for their table.
+    assert_list_fails_after("SELECT column_name", |_| {});
 }
 
 /// The listing of one run whose store `prepare` made ready, the query after
