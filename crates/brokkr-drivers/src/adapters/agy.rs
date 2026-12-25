@@ -99,11 +99,13 @@ const SIGN_IN_WITHHELD: &str =
     "agy wrote its sign-in request on stderr, which brokkr does not keep: it holds a link made \
      for one attempt (#1200)\n";
 
-/// One agy launch: the command spawned and the id it pins.
+/// One agy launch: the command spawned, the model id it pins, and any effort
+/// it passes with `--effort`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Launch {
     pub(crate) command: Vec<String>,
     pub(super) pin: String,
+    pub(super) effort: Option<String>,
 }
 
 /// The value of each of [`CONTROLS`] `extra` writes, in their order. A
@@ -160,6 +162,7 @@ fn launch(bin: &str, extra: &[String], hands: Hands<'_>) -> Result<Launch, Launc
     Ok(Launch {
         command,
         pin: pin.clone(),
+        effort: effort.cloned(),
     })
 }
 
@@ -511,7 +514,12 @@ fn invoke_with(
     let mut lease = planned.lock;
     let command = planned.plan.command.clone();
     let mut hold = LaunchHold::new("agy", planned.plan);
-    let mut fold = AgyFold::new(&prepared.launch.pin, &prepared.admitted, bindings);
+    let mut fold = AgyFold::new(
+        &prepared.launch.pin,
+        prepared.launch.effort.as_deref(),
+        &prepared.admitted,
+        bindings,
+    );
     // Workspace admission is the last check before spawn, after restore.
     home::unconfigured(&prepared.workdir)?;
     let fed = spawn_fed_in(&command, &line, (&prepared.workdir, &owned), bindings)?;

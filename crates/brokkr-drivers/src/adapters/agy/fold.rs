@@ -154,6 +154,7 @@ enum Fault {
 /// Agy's rows read for the model they served and the turn's end.
 pub(super) struct AgyFold<'a> {
     pin: String,
+    effort: Option<String>,
     /// The tool names the turn's gate hook admitted, computed once at launch
     /// preparation (`gate::listed`).
     admitted: &'a [&'static str],
@@ -183,11 +184,13 @@ pub(super) struct AgyFold<'a> {
 impl<'a> AgyFold<'a> {
     pub(super) fn new(
         pin: &str,
+        effort: Option<&str>,
         admitted: &'a [&'static str],
         bindings: &'a [secret::BoundSecret],
     ) -> AgyFold<'a> {
         AgyFold {
             pin: pin.to_string(),
+            effort: effort.map(str::to_string),
             admitted,
             bindings,
             served: Served::Awaited,
@@ -536,9 +539,10 @@ impl<'a> AgyFold<'a> {
     /// known row a refused option; otherwise a failure naming the exit.
     fn exited(&self, code: i32, seen: Seen) -> Verdict {
         match code {
-            1 if !self.pinned() => Verdict::Refused(launch_refused(
-                "agy exited 1 before any turn: it does not serve the model or the effort the seat \
-                 named",
+            1 if !self.pinned() => Verdict::Refused(unserved(
+                &self.pin,
+                self.effort.as_deref(),
+                self.bindings,
                 &seen,
             )),
             2 if !self.rows => Verdict::Refused(launch_refused(
@@ -634,6 +638,28 @@ pub(super) fn signed_out(seen: &Seen) -> PreSessionRefusal {
         "run `agy` and sign in; antigravity-oauth-token or antigravity-oauth-token-unified",
         seen,
     )
+}
+
+/// The refusal of a seat agy exited 1 before any turn for: names the pinned
+/// model (and effort, when the seat named one), each [`masked`] whole through
+/// `bindings` before `REFUSAL_TEXT_LIMIT` reads the refusal (#1563, #1200 Z1).
+fn unserved(
+    pin: &str,
+    effort: Option<&str>,
+    bindings: &[secret::BoundSecret],
+    seen: &Seen,
+) -> PreSessionRefusal {
+    let pin = masked(pin, bindings, usize::MAX);
+    let words = match effort {
+        Some(effort) => {
+            let effort = masked(effort, bindings, usize::MAX);
+            format!(
+                "agy exited 1 before any turn: it does not serve \"{pin}\" with effort \"{effort}\""
+            )
+        }
+        None => format!("agy exited 1 before any turn: it does not serve \"{pin}\""),
+    };
+    launch_refused(&words, seen)
 }
 
 pub(super) fn launch_refused(words: &str, seen: &Seen) -> PreSessionRefusal {
