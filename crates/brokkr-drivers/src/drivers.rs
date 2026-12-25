@@ -148,6 +148,8 @@ pub(crate) enum DriverError {
     LaunchComposition(String),
     #[error("{0}")]
     ServingCheck(String),
+    #[error(transparent)]
+    DshPromptTooLarge(#[from] dsh::DshPromptTooLarge),
     #[error("{0}")]
     ExecCommand(String),
     #[error(transparent)]

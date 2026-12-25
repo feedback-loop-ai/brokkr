@@ -1153,7 +1153,7 @@ fn invoke_hands(
     command.push("the task".to_string());
     let result = super::super::dsh_launch::invoke_dsh_launch_observed(
         launch,
-        command,
+        super::super::dsh_launch::DshCommand::argv_only(command),
         bindings,
         &mut crate::adapters::probe::ProbeAnswer::new(probe),
         &mut |_| {},
@@ -1910,7 +1910,7 @@ fn a_boxed_dsh_hands_launch_is_served_from_the_engine_only_home() {
     let mut observer = |_: &crate::adapters::DshObservation| {};
     invoke_dsh_launch_observed(
         launch,
-        command,
+        super::super::dsh_launch::DshCommand::argv_only(command),
         &[],
         &mut crate::adapters::probe::ProbeAnswer::new(false),
         &mut emit,

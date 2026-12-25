@@ -890,7 +890,7 @@ fn run_qualified_probe(
     let deadline = began + std::time::Duration::from_secs(5);
     let invocation = super::dsh_launch::invoke_dsh_launch_observed(
         launch,
-        command,
+        super::dsh_launch::DshCommand::argv_only(command),
         &[],
         &mut ProbeAnswer::new(requested),
         &mut |_| {},
@@ -1046,6 +1046,7 @@ fn review_qualified_probe_stdout_noise_does_not_delay_transcript_answer() {
     let mut malformed_seen = 0usize;
     let mut probe_stopped = false;
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let command = super::dsh_launch::DshCommand::argv_only(command);
     let run = super::dsh_launch::invoke_dsh_stream_json_with(
         super::dsh_launch::DshStreamCall {
             command: &command,

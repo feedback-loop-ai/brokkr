@@ -24,7 +24,7 @@ fn dsh_shipped_recipe_launch_argv_is_byte_identical_cold_stream_and_rejoin() {
             "headless",
             "--patch",
             "/tmp/seat.yml",
-            "prompt",
+            DSH_STDIN_PROMPT,
         ])
     );
     assert_eq!(
@@ -169,21 +169,8 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
     let extra = strings(&["--model", "dashscope/qwen3.8-max"]);
     let seat = SeatArgv::parse_for(AdapterKind::Dsh, &extra);
     let input = json!({"workdir": workdir});
-    let ctx = LaunchContext {
-        bin: &bin,
-        seat: &seat,
-        prompt: "hi",
-        workdir,
-        input: &input,
-        session: None,
-        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-        idempotency_key: None,
-    };
-    let mut probe = ProbeAnswer::new(false);
-    let mut emit = |_: &crate::adapters::step::Emitted| {};
-    let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
-    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
-    let invocation = Driver::of(AdapterKind::Dsh).invoke(&ctx, &mut run).unwrap();
+    let ctx = dsh_test_ctx(&bin, &seat, "hi", workdir, &input);
+    let invocation = run_dsh_invoke(&ctx, false).unwrap();
     assert_eq!(invocation.exit_code, 2);
     assert!(
         invocation.stderr.contains(
@@ -215,25 +202,10 @@ fn dsh_driver_executes_and_names_pinned_route_on_nonzero_exit() {
         "#!/bin/sh\nprintf '{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"session-1\"}\n'\nexit 0\n",
     );
     let stream_seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
-    let stream_ctx = LaunchContext {
-        bin: &stream_bin,
-        seat: &stream_seat,
-        prompt: "hi",
-        workdir,
-        input: &input,
-        session: None,
-        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-        idempotency_key: None,
-    };
+    let stream_ctx = dsh_test_ctx(&stream_bin, &stream_seat, "hi", workdir, &input);
     let mut plan = DshDriver.plan_launch(&stream_ctx, false).unwrap();
     plan.launch.stream_mode = Some(crate::adapter_data::DshStreamMode::LegacyPlugin);
-    let mut stream_probe = ProbeAnswer::new(false);
-    let mut stream_emit = |_: &crate::adapters::step::Emitted| {};
-    let mut stream_stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
-    let mut stream_run = DriverRun::new(&mut stream_probe, &mut stream_emit, &mut stream_stage);
-    let stream_inv = DshDriver
-        .execute(plan, &stream_ctx, &mut stream_run)
-        .unwrap();
+    let stream_inv = run_dsh_execute(plan, &stream_ctx).unwrap();
     assert_eq!(stream_inv.exit_code, 0);
 }
 
@@ -299,4 +271,275 @@ fn the_dsh_model_and_patch_splitters_refuse_their_malformed_shapes() {
     let parsed_patch = SeatArgv::parse_for(AdapterKind::Dsh, &strings(&["--patch", "a.yml", "b"]));
     assert_eq!(parsed_patch.patch.as_deref(), Some("a.yml"));
     assert_eq!(parsed_patch.passthrough, strings(&["b"]));
+}
+
+#[test]
+fn dsh_prompt_delivery_selects_stdin_except_legacy_plugin_and_refuses_legacy_over_limit() {
+    use crate::adapter_data::{DshRejoinStanding, DshStreamMode};
+
+    let huge = "p".repeat(DSH_MAX_ARG_STRLEN + 65_536);
+    for stream in [
+        None,
+        Some(DshStreamMode::NativeJson(DshRejoinStanding::HeadlessWork)),
+        Some(DshStreamMode::NativeJson(
+            DshRejoinStanding::HeadlessBoxedNamespace,
+        )),
+    ] {
+        assert!(dsh_uses_stdin_prompt(stream), "{stream:?}");
+        assert_eq!(dsh_argv_prompt(stream, &huge), Ok(DSH_STDIN_PROMPT));
+        assert_eq!(dsh_stdin_prompt(stream, &huge), Some(huge.as_str()));
+    }
+
+    let legacy = Some(DshStreamMode::LegacyPlugin);
+    assert!(!dsh_uses_stdin_prompt(legacy));
+    let fits = "a".repeat(DSH_MAX_ARG_STRLEN - 1);
+    assert_eq!(dsh_argv_prompt(legacy, &fits), Ok(fits.as_str()));
+    assert_eq!(dsh_stdin_prompt(legacy, &fits), None);
+
+    let at_limit = "b".repeat(DSH_MAX_ARG_STRLEN);
+    let err = dsh_argv_prompt(legacy, &at_limit).unwrap_err();
+    assert_eq!(
+        err,
+        DshPromptTooLarge {
+            bytes: DSH_MAX_ARG_STRLEN,
+            limit: DSH_MAX_ARG_STRLEN,
+        }
+    );
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "dsh driver: prompt is {DSH_MAX_ARG_STRLEN} bytes, reaching or exceeding the \
+             {DSH_MAX_ARG_STRLEN}-byte per-argument limit (MAX_ARG_STRLEN) on the legacy \
+             plugin route, which reads its prompt only from argv"
+        )
+    );
+    assert_eq!(DriverError::from(err).to_string(), err.to_string());
+}
+
+fn dsh_test_ctx<'a>(
+    bin: &'a str,
+    seat: &'a SeatArgv,
+    prompt: &'a str,
+    workdir: &'a str,
+    input: &'a serde_json::Value,
+) -> LaunchContext<'a> {
+    LaunchContext {
+        bin,
+        seat,
+        prompt,
+        workdir,
+        input,
+        session: None,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+        idempotency_key: None,
+    }
+}
+
+fn run_dsh_invoke(
+    ctx: &LaunchContext<'_>,
+    probe_requested: bool,
+) -> Result<crate::adapters::Invocation, DriverError> {
+    let mut probe = ProbeAnswer::new(probe_requested);
+    let mut emit = |_: &crate::adapters::step::Emitted| {};
+    let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
+    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+    Driver::of(AdapterKind::Dsh).invoke(ctx, &mut run)
+}
+
+fn run_dsh_execute(
+    plan: DshPlan,
+    ctx: &LaunchContext<'_>,
+) -> Result<crate::adapters::Invocation, DriverError> {
+    let mut probe = ProbeAnswer::new(false);
+    let mut emit = |_: &crate::adapters::step::Emitted| {};
+    let mut stage = |_: &str| Err(PromptStageError::Create(std::io::Error::other("unused")));
+    let mut run = DriverRun::new(&mut probe, &mut emit, &mut stage);
+    DshDriver.execute(plan, ctx, &mut run)
+}
+
+#[test]
+fn dsh_legacy_plugin_plan_refuses_oversized_prompt_with_typed_error() {
+    let (_env, dir) = dsh_temp_home();
+    let workdir = dir.path().to_str().unwrap();
+    let input = json!({"workdir": workdir});
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
+    let prompt = "z".repeat(DSH_MAX_ARG_STRLEN);
+    let ctx = dsh_test_ctx("/nonexistent/dsh", &seat, &prompt, workdir, &input);
+    let mut launch = dsh_launch_for_driver(&ctx, false).unwrap();
+    launch.stream_mode = Some(DshStreamMode::LegacyPlugin);
+    let checked_err =
+        dsh_launch_command("/nonexistent/dsh", &launch, &[], &prompt, workdir, &input).unwrap_err();
+    let err = plan_dsh_command(launch, &ctx)
+        .err()
+        .expect("oversized legacy-plugin prompt must refuse at plan time");
+    assert_eq!(checked_err, err.to_string());
+    assert!(
+        matches!(
+            err,
+            DriverError::DshPromptTooLarge(DshPromptTooLarge {
+                bytes,
+                limit,
+            }) if bytes == DSH_MAX_ARG_STRLEN && limit == DSH_MAX_ARG_STRLEN
+        ),
+        "unexpected error: {err}"
+    );
+
+    // Also exercise the non-stdin (LegacyPlugin) spawn-failure arm and helper refusal.
+    let mut missing = dsh_launch_for_driver(&ctx, false).unwrap();
+    missing.stream_mode = Some(DshStreamMode::LegacyPlugin);
+    let spawn_err = invoke_dsh_launch_observed(
+        missing,
+        DshCommand::argv_only(vec!["/nonexistent/dsh".into()]),
+        &[],
+        &mut ProbeAnswer::new(false),
+        &mut |_| {},
+        |_| panic!("missing binary cannot reach wait"),
+        &mut |_| {},
+    )
+    .err()
+    .expect("missing legacy-plugin binary must fail spawn");
+    assert!(
+        spawn_err.starts_with("could not invoke the agent CLI: "),
+        "{spawn_err}"
+    );
+}
+
+fn dsh_temp_home() -> (crate::env_guard::EnvGuard, tempfile::TempDir) {
+    let mut env = crate::env_guard::EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    env.set("DSH_HOME", dir.path());
+    (env, dir)
+}
+
+#[cfg(unix)]
+#[test]
+fn dsh_cold_and_native_json_deliver_over_128kib_prompt_on_stdin_without_e2big_or_deadlock() {
+    use crate::adapter_data::DshRejoinStanding;
+
+    let (_env, dir) = dsh_temp_home();
+    let workdir = dir.path().to_str().unwrap();
+    let input = json!({"workdir": workdir});
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
+
+    // 192 KiB prompt — strictly above Linux's 128 KiB MAX_ARG_STRLEN limit,
+    // so passing it on argv fails immediately with E2BIG (os error 7).
+    let huge_prompt = format!("HEAD-{}TAIL", "x".repeat(DSH_MAX_ARG_STRLEN + 65_536));
+
+    // 1. Cold headless route (stream_mode: None).
+    let cold_stdin = dir.path().join("cold.stdin");
+    let cold_bin = executable(
+        dir.path(),
+        "dsh-cold-stdin",
+        &format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             [ \"$#\" -eq 5 ]\n\
+             [ \"$5\" = '-' ]\n\
+             cat > '{stdin}'\n\
+             root=$(awk -F\"'\" '/^    root: /{{print $2}}' \"$4\")\n\
+             d=\"$root/--w--/s1\"; mkdir -p \"$d\"\n\
+             printf '{{\"type\":\"session\",\"version\":4,\"id\":\"session-1\"}}\\n' > \"$d/session.v4.jsonl\"\n\
+             printf '{{\"type\":\"assistant/message\",\"seq\":1,\"data\":{{\"turn\":1,\"step\":1}}}}\\n' >> \"$d/session.v4.jsonl\"\n",
+            stdin = cold_stdin.display(),
+        ),
+    );
+    let cold_ctx = dsh_test_ctx(&cold_bin, &seat, &huge_prompt, workdir, &input);
+    let cold_inv =
+        run_dsh_invoke(&cold_ctx, false).expect("192 KiB cold DSH prompt must succeed on stdin");
+    assert_eq!(cold_inv.exit_code, 0);
+    assert_eq!(std::fs::read_to_string(&cold_stdin).unwrap(), huge_prompt);
+
+    // 2. NativeJson (--json) route: emit >128 KiB of stdout BEFORE reading the
+    //    192 KiB stdin so any synchronous stdin write would deadlock on pipe buffers.
+    let stream_stdin = dir.path().join("stream.stdin");
+    let stream_bin = executable(
+        dir.path(),
+        "dsh-native-stdin",
+        &format!(
+            "#!/bin/sh\n\
+             set -eu\n\
+             last=\"\"\n\
+             for a in \"$@\"; do last=\"$a\"; done\n\
+             [ \"$last\" = '-' ]\n\
+             i=0\n\
+             pad='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'\n\
+             while [ \"$i\" -lt 2200 ]; do\n\
+               printf '{{\"type\":\"noise\",\"p\":\"%s\"}}\\n' \"$pad\"\n\
+               i=$((i + 1))\n\
+             done\n\
+             cat > '{stdin}'\n\
+             printf '{{\"type\":\"session\",\"sessionId\":\"session-1\",\"cwd\":\".\"}}\\n'\n\
+             printf '{{\"type\":\"final\",\"sessionId\":\"session-1\",\"reason\":\"end\",\"text\":\"OK\"}}\\n'\n",
+            stdin = stream_stdin.display(),
+        ),
+    );
+    let stream_ctx = LaunchContext {
+        bin: &stream_bin,
+        ..cold_ctx
+    };
+    let mut plan = DshDriver.plan_launch(&stream_ctx, false).unwrap();
+    let overlay = plan.launch.overlay.path().to_string_lossy().into_owned();
+    let mode = Some(DshStreamMode::NativeJson(DshRejoinStanding::HeadlessWork));
+    plan.launch.stream_mode = mode;
+    plan.command = dsh_command(&stream_bin, &overlay, mode, None);
+    plan.command.push(DSH_STDIN_PROMPT.to_string());
+    let stream_inv = run_dsh_execute(plan, &stream_ctx)
+        .expect("192 KiB NativeJson DSH prompt must succeed concurrently with heavy stdout");
+    assert_eq!(stream_inv.exit_code, 0);
+    assert_eq!(std::fs::read_to_string(&stream_stdin).unwrap(), huge_prompt);
+}
+
+#[cfg(unix)]
+#[test]
+fn dsh_cold_prompt_broken_pipe_refuses_empty_exit_zero_and_absorbs_nonzero_or_probe_stop() {
+    let (_env, dir) = dsh_temp_home();
+    let workdir = dir.path().to_str().unwrap();
+    let input = json!({"workdir": workdir});
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, &[]);
+    // 256 KiB exceeds the kernel pipe buffer so closing stdin unread triggers EPIPE.
+    let huge_prompt = "q".repeat(262_144);
+
+    let run_with = |bin: &str, requested: bool| {
+        let ctx = dsh_test_ctx(bin, &seat, &huge_prompt, workdir, &input);
+        run_dsh_invoke(&ctx, requested)
+    };
+
+    // 1. Empty exit 0 with closed stdin refuses with prompt write error.
+    let empty_bin = executable(
+        dir.path(),
+        "dsh-epipe-empty",
+        "#!/bin/sh\nexec 0<&-\nexit 0\n",
+    );
+    let err = run_with(&empty_bin, false)
+        .err()
+        .expect("empty EPIPE refuses");
+    assert!(
+        matches!(&err, DriverError::LaunchComposition(msg) if msg.starts_with("could not write the prompt: ")),
+        "unexpected error: {err}"
+    );
+
+    // 2. Non-zero exit with closed stdin absorbs EPIPE and keeps exit code + stderr.
+    let fail_bin = executable(
+        dir.path(),
+        "dsh-epipe-fail",
+        "#!/bin/sh\nexec 0<&-\necho 'boom' >&2\nexit 2\n",
+    );
+    let fail_inv = run_with(&fail_bin, false).expect("non-zero absorbs EPIPE");
+    assert_eq!(fail_inv.exit_code, 2);
+    assert!(fail_inv.stderr.contains("boom"), "{}", fail_inv.stderr);
+
+    // 3. Probe stop with closed stdin absorbs EPIPE and returns the probe answer.
+    let probe_bin = executable(
+        dir.path(),
+        "dsh-epipe-probe",
+        "#!/bin/sh\n\
+         exec 0<&-\n\
+         root=$(awk -F\"'\" '/^    root: /{{print $2}}' \"$4\")\n\
+         d=\"$root/--w--/s1\"; mkdir -p \"$d\"\n\
+         printf '{\"type\":\"session\",\"version\":4,\"id\":\"session-1\"}\\n' > \"$d/session.v4.jsonl\"\n\
+         printf '{\"type\":\"assistant/message\",\"seq\":1,\"data\":{\"turn\":1,\"step\":1}}\\n' >> \"$d/session.v4.jsonl\"\n\
+         sleep 30\n",
+    );
+    let probe_inv = run_with(&probe_bin, true).expect("probe stop absorbs EPIPE");
+    assert!(probe_inv.answer.is_some());
 }

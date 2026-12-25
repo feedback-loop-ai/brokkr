@@ -131,7 +131,9 @@ pub use crate::drivers::dsh::dsh_cold_command;
 use crate::drivers::dsh::DSH_SHAPE;
 use crate::drivers::dsh::{dsh_argv, dsh_command};
 #[cfg(test)]
-use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
+use crate::drivers::dsh::{
+    dsh_argv_prompt, dsh_control_conflict, dsh_launch_command, dsh_stdin_prompt,
+};
 #[cfg(test)]
 use crate::drivers::exec::resolve_exec_part;
 use crate::drivers::secret_mask::AttemptSecrets;
@@ -176,13 +178,13 @@ use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
 use row::{FoldInput, Ident, Row};
 pub(crate) use serving::serving_command;
-use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
+use spawn::{spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::run_seat_unread;
 #[cfg(test)]
 use start::serve_io;
 use start::{start_prompt, Confine, SeatStart};
-use stderr::{CapturedStderr, StderrCapture};
+use stderr::CapturedStderr;
 
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MODEL_NOT_REPORTED: &str = "not reported";
@@ -697,15 +699,6 @@ fn spawn_piped(
 pub(crate) fn stop_harness(child: &mut Spawned) -> std::io::Result<std::process::ExitStatus> {
     let _ = child.kill();
     child.wait()
-}
-
-/// [`stop_harness`] at a text boundary: a stopped route converts its typed
-/// wait failure with the one prefix, [`stream_turn::UNCONCLUDED`], here or,
-/// for a route that stops through `stream_turn` (agy), in its typed
-/// `Unconcluded`, so the operator's words have one home (#430 L3;
-/// decision 0071 rulings 5 and 8).
-fn conclude_harness(child: &mut Spawned) -> Result<std::process::ExitStatus, String> {
-    io_context(stop_harness(child), stream_turn::UNCONCLUDED)
 }
 
 pub(crate) fn run_cli(
@@ -1947,17 +1940,17 @@ const DSH_POLL_IDLE: std::time::Duration = std::time::Duration::from_millis(25);
 /// case the harness is stopped at once and the answer's exit code stands
 /// (decision 0103 ruling 4(a)); no later pass can admit a second.
 fn poll_until_exit(
-    child: &mut Spawned,
+    child: &mut spawn::FedChild,
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
     mut drain: impl FnMut() -> bool,
-) -> Result<i32, String> {
+) -> Result<Option<i32>, String> {
     loop {
-        let finished = io_context(wait(child), stream_turn::UNCONCLUDED)?;
+        let finished = io_context(child.poll_exit(&mut wait), stream_turn::UNCONCLUDED)?;
         if drain() {
-            return Ok(lost::exit_code(conclude_harness(child)?));
+            return Ok(None);
         }
         if let Some(code) = finished {
-            return Ok(code);
+            return Ok(Some(code));
         }
         std::thread::sleep(DSH_POLL_IDLE);
     }
@@ -2998,13 +2991,15 @@ fn invoke_dsh_launch(
     emit: &mut impl FnMut(&Emitted),
     wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
 ) -> Result<Invocation, String> {
+    let argv_prompt = dsh_argv_prompt(launch.stream_mode, prompt).expect("test prompt fits");
     let mut command = launch.command.clone();
-    command.push(prompt.to_string());
+    command.push(argv_prompt.to_string());
+    let stdin = dsh_stdin_prompt(launch.stream_mode, prompt).map(str::to_owned);
     let mut probe = ProbeAnswer::new(false);
     launch.workdir = workdir.to_string();
     dsh_launch::invoke_dsh_launch_observed(
         launch,
-        command,
+        dsh_launch::DshCommand::new(command, stdin),
         bindings,
         &mut probe,
         emit,
@@ -3018,7 +3013,7 @@ fn invoke_dsh_launch(
 /// and the surviving signal is the JSONL transcript the persistence
 /// plugin appends as the session runs.
 fn invoke_dsh_shipped(
-    command: &[String],
+    command: &dsh_launch::DshCommand,
     launch: &DshLaunch,
     bindings: &[secret::BoundSecret],
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
@@ -3026,13 +3021,12 @@ fn invoke_dsh_shipped(
     session_meta: &mut Map<String, Value>,
     emit: &mut impl FnMut(&Emitted),
 ) -> Result<DshRun, String> {
-    let (mut child, stderr_thread) =
-        spawn_dsh(command, &launch.workdir, Stdio::null(), launch, bindings)?;
+    let mut fed = spawn_dsh(command, &launch.workdir, Stdio::null(), launch, bindings)?;
     let mut turns = 0u64;
     let mut tail = DshTail::default();
     let mut refusal = None;
-    let exit_code = poll_until_exit(
-        &mut child,
+    let end = poll_until_exit(
+        &mut fed,
         |child| wait(child),
         || {
             let read = dsh_launch::DshFoldState {
@@ -3046,8 +3040,17 @@ fn invoke_dsh_shipped(
             probe.answered()
         },
     )?;
-    let stopped = probe.answered();
-    let captured = stderr_thread.take(stopped);
+    let (exit_code, captured) = match end {
+        None => {
+            let (status, stderr) = fed.conclude(spawn::FoldDisposition::Stopped)?;
+            (lost::exit_code(status), stderr.take(true))
+        }
+        Some(code) => {
+            let observed = turns > 0 || refusal.is_some();
+            let stderr = fed.finish_exited(code, spawn::FoldDisposition::of(false, observed))?;
+            (code, stderr.take(false))
+        }
+    };
     finish_dsh(
         session_meta,
         exit_code,

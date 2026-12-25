@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::adapter_data::{DshRejoinStanding, DshStreamMode, ACCESS};
 use crate::adapters::dsh_hands::Selection;
-use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+use crate::adapters::dsh_launch::{invoke_dsh_launch_observed, DshCommand};
 use crate::adapters::dsh_watch::{DshDisposition, DshRootWatch, DshStreamLine};
 use crate::adapters::mcp::tests::reach;
 use crate::adapters::mcp::DshIsolation;
@@ -339,7 +339,7 @@ fn invoke_native_with_probe(
     cmd.push("follow up".into());
     invoke_dsh_launch_observed(
         launch,
-        cmd,
+        DshCommand::argv_only(cmd),
         &[],
         &mut ProbeAnswer::new(probe),
         emit,
@@ -864,7 +864,7 @@ fn native_check_final_parity_holds_for_unboxed_and_boxed_launches() {
         .unwrap();
         assert!(checked.contains(&"--json".into()));
         assert!(!checked.contains(&"--permission-mode".into()));
-        assert_eq!(checked.last().map(String::as_str), Some("do work"));
+        assert_eq!(checked.last().map(String::as_str), Some("-"));
     }
 }
 
@@ -1473,7 +1473,7 @@ fn native_cold_probe_can_read_an_answer_after_the_child_exits() {
     let mut reaped = false;
     let inv = invoke_dsh_launch_observed(
         launch,
-        command,
+        DshCommand::argv_only(command),
         &[],
         &mut ProbeAnswer::new(true),
         &mut |_| {},
