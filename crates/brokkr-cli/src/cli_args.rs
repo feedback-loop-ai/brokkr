@@ -699,6 +699,7 @@ pub(super) enum GroupedCmd {
     Orders(OrdersCmd),
     Completions(crate::completion::CompletionsArgs),
     Split(crate::verbs::split::SplitCmd),
+    ReapSessions(crate::verbs::reap_sessions::ReapSessionsArgs),
 }
 
 /// The MCP capability broker's one verb (decision 0077), and its private
