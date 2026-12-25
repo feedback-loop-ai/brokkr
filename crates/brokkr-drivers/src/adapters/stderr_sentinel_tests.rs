@@ -287,7 +287,11 @@ fn terminal(stdout: &[&str]) -> (Value, Value) {
 fn no_adapter_puts_its_harness_stderr_on_the_wire() {
     for &kind in AdapterKind::ALL {
         for code in [0, 3] {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = if kind == AdapterKind::Agy {
+                crate::adapters::agy::tests::workspace_tempdir()
+            } else {
+                tempfile::tempdir().unwrap()
+            };
             let shim = executable(dir.path(), "harness", &harness(dir.path(), code));
             let mut child = driver(kind);
             let extra = staged(kind, &mut child, dir.path(), &shim);

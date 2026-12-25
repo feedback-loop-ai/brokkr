@@ -104,6 +104,18 @@ pub(crate) enum LaunchError {
         .1
     )]
     Unread(PathBuf, #[source] std::io::Error),
+    /// A directory from the working directory to the filesystem root, or an
+    /// `.agents` entry in one, is not a directory owned by the operator or
+    /// root and writable by nobody else: another user could plant agy's
+    /// configuration between the launch check and agy's start (#1217).
+    #[error(
+        "refusing to invoke the agent CLI: {} in the agy seat's workspace chain is not a \
+         directory owned by the operator or root and writable by nobody else, so another user \
+         could plant agy configuration before agy starts; tighten its permissions or run the seat \
+         elsewhere (#1217)",
+        .0.display()
+    )]
+    Unprotected(PathBuf),
     /// A root read from the driver's environment (`HOME` or the temporary
     /// directory) is relative. Nothing of the path is named: an environment
     /// value may not be UTF-8, and lossy rendering would carry a bound value

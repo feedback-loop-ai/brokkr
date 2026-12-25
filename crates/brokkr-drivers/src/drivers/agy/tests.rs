@@ -28,7 +28,7 @@ pub(crate) fn agy_work_env() -> (
     std::path::PathBuf,
     crate::env_guard::EnvGuard,
 ) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::adapters::agy::tests::workspace_tempdir();
     let op_home = operator_home(dir.path());
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
@@ -120,7 +120,7 @@ fn agy_driver_masks_bound_secrets_in_launch_errors_and_executes_clean_turn() {
 
 #[test]
 fn agy_driver_execute_masks_bound_secrets_in_turn_error_text() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::adapters::agy::tests::workspace_tempdir();
     let op_home = operator_home(dir.path());
     // Put the bound secret in the workdir path and plant `.agents/hooks.json`:
     // `plan_launch` succeeds, then `AgyDriver::execute` -> `agy::invoke_prepared`

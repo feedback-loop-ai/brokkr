@@ -64,7 +64,7 @@ fn an_empty_working_directory_is_the_drivers_own_resolved() {
         runs_in(&mut world, json!(""), &own);
         return;
     }
-    let cwd = tempfile::tempdir().unwrap();
+    let cwd = workspace_tempdir();
     // The rerun inherits this process's environment, so it is read under
     // the guard: no concurrent test's `PATH`, which the fake agy needs to
     // find `cat`, reaches it.

@@ -1675,7 +1675,7 @@ fn legacy_qoder_binds_uniform_epipe_disposition() {
 #[test]
 fn legacy_agy_binds_uniform_epipe_disposition() {
     let mut env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::adapters::agy::tests::workspace_tempdir();
     let workdir = dir.path().to_str().unwrap();
     let large_prompt = "P".repeat(262_144);
 
