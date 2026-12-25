@@ -14,6 +14,7 @@ pub(super) enum Shape {
     Bool,
     Uint,
     Array(Box<Shape>),
+    Map(Box<Shape>),
     Object(BTreeMap<String, (bool, Shape)>),
     OneOf(BTreeSet<Shape>),
     JsonStr(Box<Shape>),
@@ -172,6 +173,7 @@ pub(super) fn schema_to_shape(schema: Schema) -> Shape {
         Schema::Bool => Shape::Bool,
         Schema::Uint => Shape::Uint,
         Schema::Array(item) => Shape::Array(Box::new(schema_to_shape(*item))),
+        Schema::Map(value) => Shape::Map(Box::new(schema_to_shape(*value))),
         Schema::Object(fields) => fields_to_shape(fields),
         Schema::OneOf(options) => {
             Shape::OneOf(options.iter().map(|s| schema_to_shape(**s)).collect())

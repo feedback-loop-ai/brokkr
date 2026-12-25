@@ -51,6 +51,7 @@ pub(super) enum Schema {
     Bool,
     Uint,
     Array(&'static Schema),
+    Map(&'static Schema),
     Object(&'static [FieldSchema]),
     OneOf(&'static [&'static Schema]),
     Tagged {
@@ -80,6 +81,7 @@ impl Schema {
             Self::Bool => check_scalar::<bool>(raw),
             Self::Uint => check_scalar::<u64>(raw),
             Self::Array(item) => check_array(raw, *item),
+            Self::Map(value) => check_map(raw, *value),
             Self::Object(fields) => Object::read(raw)?.check(fields),
             Self::OneOf(options) => check_one_of(raw, options),
             Self::Tagged { tag, variants } => check_tagged(raw, tag, variants),
@@ -96,6 +98,14 @@ fn check_array(raw: &str, item: Schema) -> Result<(), Error> {
     let items: Vec<&RawValue> = serde_json::from_str(raw)?;
     for elem in items {
         item.check(elem.get())?;
+    }
+    Ok(())
+}
+
+fn check_map(raw: &str, value: Schema) -> Result<(), Error> {
+    let entries = Object::read(raw)?;
+    for (_, raw_val) in entries.0 {
+        value.check(raw_val.get())?;
     }
     Ok(())
 }

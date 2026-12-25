@@ -82,6 +82,10 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
             }),
         ),
         ("list_dir", json!({"target_directory": "."})),
+        (
+            "todo_write",
+            json!({"todos": [{"id": "1", "content": "test", "status": "pending"}], "merge": true}),
+        ),
     ];
     let mut sampled: Vec<&str> = native_samples.iter().map(|(tool, _)| *tool).collect();
     sampled.dedup();
@@ -108,7 +112,6 @@ fn gate_denies_unadmitted_tools_by_name_and_judges_any_command_field_as_shell() 
     for tool in [
         "glob",
         "write_file",
-        "todo_write",
         "get_command_or_subagent_output",
         "kill_command_or_subagent",
         "monitor",

@@ -770,7 +770,11 @@ impl StreamObs {
                 .or_default()
                 .feed_json_str(val["arguments"].as_str().unwrap());
             if let Some(res) = val.get("result") {
-                let ks: Vec<String> = res.as_object().unwrap().keys().cloned().collect();
+                let mut ks: Vec<String> = res.as_object().unwrap().keys().cloned().collect();
+                if let Some(err_obj) = res.get("error").and_then(Value::as_object) {
+                    let sub: Vec<&str> = err_obj.keys().map(String::as_str).collect();
+                    ks.push(format!("error:{}", sub.join(",")));
+                }
                 self.fn_results.entry((name, ks)).or_default().feed(res);
             }
         } else {
@@ -779,17 +783,84 @@ impl StreamObs {
     }
 }
 
+fn single_error_shape(shape: &Shape) -> Option<&Shape> {
+    let Shape::Object(map) = shape else {
+        return None;
+    };
+    (map.len() == 1)
+        .then(|| map.get("error").filter(|(req, _)| *req).map(|(_, s)| s))
+        .flatten()
+}
+
 fn with_result_variants(shape: Shape, variants: &[&Obs]) -> Shape {
     let Shape::Object(mut map) = shape else {
         panic!("expected object");
     };
-    let res_shape = if variants.len() == 1 {
-        variants[0].to_shape()
+    let mut non_error = Vec::new();
+    let mut error_shapes = BTreeSet::new();
+    for o in variants {
+        let s = o.to_shape();
+        let Some(err_shape) = single_error_shape(&s) else {
+            non_error.push(s);
+            continue;
+        };
+        match err_shape {
+            Shape::OneOf(inner) => error_shapes.extend(inner.iter().cloned()),
+            other => {
+                error_shapes.insert(other.clone());
+            }
+        }
+    }
+    if !error_shapes.is_empty() {
+        let err_val = if error_shapes.len() == 1 {
+            error_shapes.into_iter().next().unwrap()
+        } else {
+            Shape::OneOf(error_shapes)
+        };
+        let mut m = BTreeMap::new();
+        m.insert("error".into(), (true, err_val));
+        non_error.push(Shape::Object(m));
+    }
+    let res_shape = if non_error.len() == 1 {
+        non_error.into_iter().next().unwrap()
     } else {
-        Shape::OneOf(variants.iter().map(|o| o.to_shape()).collect())
+        Shape::OneOf(non_error.into_iter().collect())
     };
     map.insert("result".into(), (true, res_shape));
     Shape::Object(map)
+}
+
+fn normalize_todo_state_map(shape: Shape) -> Shape {
+    let Shape::Object(mut body) = shape else {
+        return shape;
+    };
+    if let Some((_, Shape::OneOf(variants))) = body.get_mut("result") {
+        let mapped = std::mem::take(variants)
+            .into_iter()
+            .map(normalize_todo_success_variant)
+            .collect();
+        *variants = mapped;
+    }
+    Shape::Object(body)
+}
+
+fn normalize_todo_success_variant(variant: Shape) -> Shape {
+    let Shape::Object(mut res) = variant else {
+        return variant;
+    };
+    let Some((_, Shape::Object(mut succ))) = res.remove("success") else {
+        return Shape::Object(res);
+    };
+    if let Some((_, Shape::Object(updated))) = succ.get_mut("TodosUpdated") {
+        if let Some((_, Shape::Object(state))) = updated.get_mut("state") {
+            if let Some((_, Shape::Object(todos_map))) = state.get_mut("todos") {
+                let first_val = todos_map.values().next().unwrap().1.clone();
+                state.insert("todos".into(), (true, Shape::Map(Box::new(first_val))));
+            }
+        }
+    }
+    res.insert("success".into(), (true, Shape::Object(succ)));
+    Shape::Object(res)
 }
 
 fn with_json_args(shape: Shape, args_shape: Shape) -> Shape {
@@ -1063,13 +1134,16 @@ fn assert_admitted_tool_specs(obs: &StreamObs) {
                     .filter(|((n, _), _)| n == tool.name)
                     .map(|(_, o)| o)
                     .collect();
-                let obs_completed = with_json_args(
+                let mut obs_completed = with_json_args(
                     with_result_variants(
                         obs.fn_wrap[&(tool.name.to_owned(), "completed".into())].to_shape(),
                         &res_refs,
                     ),
                     args_shape,
                 );
+                if tool.name == "todo_write" {
+                    obs_completed = normalize_todo_state_map(obs_completed);
+                }
                 assert_eq!(completed, obs_completed, "{}", tool.name);
             }
         }
@@ -1121,7 +1195,7 @@ fn check_gate_recordings(dir: &Path, stream_files: &[&str], obs_admitted: &BTree
     for tool in ["write", "search_replace"] {
         assert_eq!(by_tool[tool].to_shape(), fn_args[tool].to_shape(), "{tool}");
     }
-    for tool in ["grep", "list_dir"] {
+    for tool in ["grep", "list_dir", "todo_write"] {
         let uncaptured = by_tool.insert(tool.into(), fn_args.remove(tool).unwrap());
         assert!(uncaptured.is_none(), "{tool} now has a hook capture");
     }
@@ -1363,7 +1437,7 @@ fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
         .collect();
     assert_eq!(gate_admitted, decoder_admitted);
     assert_eq!(decoder_admitted, table_names);
-    assert!(!gate_admitted.contains("todo_write"));
+    assert!(gate_admitted.contains("todo_write"));
     assert!(!gate_admitted.contains("web_fetch"));
 
     // D4: use_tool tool_input.command and unadmitted tool names (web_fetch) in chat_history.jsonl refuse.
@@ -1719,6 +1793,7 @@ fn grok_f1_argv_equality_and_seat_admitted_tools() {
             "search_replace",
             "grep",
             "list_dir",
+            "todo_write",
         ])
     );
     assert!(rows::admitted_tool("exit_plan_mode").is_none());
@@ -1741,6 +1816,7 @@ fn grok_f2_two_column_hook_and_stream_args() {
         ),
         ("grep", json!({"pattern": "a"})),
         ("list_dir", json!({"target_directory": "."})),
+        ("todo_write", json!({"todos": [{"id": "1"}]})),
     ]);
     let mut stream_samples = hook_samples.clone();
     stream_samples.insert(gate::READ_TOOL, json!({"path": "seed.txt"}));

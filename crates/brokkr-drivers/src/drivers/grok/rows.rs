@@ -48,6 +48,16 @@ pub(super) const GREP_ARGS: &[FieldSchema] = &[
     opt!("multiline", &Schema::Bool),
 ];
 pub(super) const LIST_DIR_ARGS: &[FieldSchema] = &[req!("target_directory", &Schema::Str)];
+const TODO_WRITE_ITEM_SCHEMA: Schema = Schema::Object(&[
+    req!("id", &Schema::Str),
+    opt!("content", &NULLABLE_STR),
+    opt!("status", &NULLABLE_STR),
+]);
+const TODO_WRITE_ITEMS_SCHEMA: Schema = Schema::Array(&TODO_WRITE_ITEM_SCHEMA);
+pub(super) const TODO_WRITE_ARGS: &[FieldSchema] = &[
+    req!("todos", &TODO_WRITE_ITEMS_SCHEMA),
+    opt!("merge", &Schema::Bool),
+];
 
 const TEXT_CONTENT: Schema =
     Schema::Object(&[req!("type", &Schema::Str), req!("text", &Schema::Str)]);
@@ -164,6 +174,51 @@ const TOOL_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
     "error",
     &Schema::OneOf(&[&TOOL_ERROR_DETAIL, &Schema::Str, &TOOL_ERROR_BLOCKS])
 )]);
+/// Live 1.0.106 per-tool error payloads (decision 0172 addendum).
+const TOOL_EXEC_ERROR: Schema =
+    Schema::Object(&[req!("error", &Schema::Str), req!("message", &Schema::Str)]);
+const WRITE_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
+    "error",
+    &Schema::OneOf(&[
+        &TOOL_ERROR_DETAIL,
+        &Schema::Str,
+        &TOOL_ERROR_BLOCKS,
+        &TOOL_EXEC_ERROR,
+    ])
+)]);
+const LIST_DIR_NOT_FOUND_ERROR: Schema =
+    Schema::Object(&[req!("type", &Schema::Str), req!("NotFound", &Schema::Str)]);
+const LIST_DIR_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
+    "error",
+    &Schema::OneOf(&[
+        &TOOL_ERROR_DETAIL,
+        &Schema::Str,
+        &TOOL_ERROR_BLOCKS,
+        &LIST_DIR_NOT_FOUND_ERROR,
+    ])
+)]);
+const SEARCH_REPLACE_NO_MATCHES_DETAIL: Schema = Schema::Object(&[
+    req!("message", &Schema::Str),
+    req!("file_path", &Schema::Str),
+]);
+const SEARCH_REPLACE_INVALID_INPUT_ERROR: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("InvalidInput", &Schema::Str),
+]);
+const SEARCH_REPLACE_NO_MATCHES_ERROR: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("NoMatchesFound", &SEARCH_REPLACE_NO_MATCHES_DETAIL),
+]);
+const SEARCH_REPLACE_ERROR_OUTCOME: Schema = Schema::Object(&[req!(
+    "error",
+    &Schema::OneOf(&[
+        &TOOL_ERROR_DETAIL,
+        &Schema::Str,
+        &TOOL_ERROR_BLOCKS,
+        &SEARCH_REPLACE_INVALID_INPUT_ERROR,
+        &SEARCH_REPLACE_NO_MATCHES_ERROR,
+    ])
+)]);
 
 /// `stdout` is absent when the command printed nothing (live 1.0.106).
 const SHELL_SUCCESS_SCHEMA: Schema = Schema::Object(&[
@@ -219,7 +274,9 @@ const EDITS_APPLIED_SUCCESS: Schema = Schema::Object(&[
 ]);
 
 const EDITS_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &EDITS_APPLIED_SUCCESS)]);
-const EDITS_RESULT_SCHEMA: Schema = Schema::OneOf(&[&EDITS_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
+const WRITE_RESULT_SCHEMA: Schema = Schema::OneOf(&[&EDITS_SUCCESS_OUTCOME, &WRITE_ERROR_OUTCOME]);
+const SEARCH_REPLACE_RESULT_SCHEMA: Schema =
+    Schema::OneOf(&[&EDITS_SUCCESS_OUTCOME, &SEARCH_REPLACE_ERROR_OUTCOME]);
 
 const BYTES: Schema = Schema::Array(&Schema::Uint);
 /// The one live row matched nothing, so it shows no `file_matches` entry.
@@ -245,7 +302,26 @@ const LIST_DIR_SUCCESS_SCHEMA: Schema = Schema::Object(&[
 const LIST_DIR_SUCCESS_OUTCOME: Schema =
     Schema::Object(&[req!("success", &LIST_DIR_SUCCESS_SCHEMA)]);
 const LIST_DIR_RESULT_SCHEMA: Schema =
-    Schema::OneOf(&[&LIST_DIR_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
+    Schema::OneOf(&[&LIST_DIR_SUCCESS_OUTCOME, &LIST_DIR_ERROR_OUTCOME]);
+
+const TODO_UPDATED_ITEM_SCHEMA: Schema = Schema::Object(&[
+    req!("content", &Schema::Str),
+    opt!("priority", &Schema::Str),
+    req!("status", &Schema::Str),
+]);
+const TODO_STATE_SCHEMA: Schema =
+    Schema::Object(&[req!("todos", &Schema::Map(&TODO_UPDATED_ITEM_SCHEMA))]);
+const TODO_UPDATED_SCHEMA: Schema = Schema::Object(&[
+    req!("summary_for_prompt", &Schema::Str),
+    req!("todos", &Schema::Array(&TODO_UPDATED_ITEM_SCHEMA)),
+    req!("state", &TODO_STATE_SCHEMA),
+]);
+const TODO_SUCCESS_SCHEMA: Schema = Schema::Object(&[
+    req!("type", &Schema::Str),
+    req!("TodosUpdated", &TODO_UPDATED_SCHEMA),
+]);
+const TODO_SUCCESS_OUTCOME: Schema = Schema::Object(&[req!("success", &TODO_SUCCESS_SCHEMA)]);
+const TODO_RESULT_SCHEMA: Schema = Schema::OneOf(&[&TODO_SUCCESS_OUTCOME, &TOOL_ERROR_OUTCOME]);
 
 const UNADMITTED_STARTED_FIELDS: &[FieldSchema] =
     &[req!("name", &Schema::Str), req!("arguments", &Schema::Str)];
@@ -266,6 +342,7 @@ pub(super) enum ToolKind {
     SearchReplace,
     Grep,
     ListDir,
+    TodoWrite,
 }
 
 pub(super) struct AdmittedTool {
@@ -307,7 +384,7 @@ pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
         hook_args: WRITE_ARGS,
         stream_args: WRITE_ARGS,
         wire: WireForm::Function,
-        result: EDITS_RESULT_SCHEMA,
+        result: WRITE_RESULT_SCHEMA,
     },
     AdmittedTool {
         name: "search_replace",
@@ -315,7 +392,7 @@ pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
         hook_args: SEARCH_REPLACE_ARGS,
         stream_args: SEARCH_REPLACE_ARGS,
         wire: WireForm::Function,
-        result: EDITS_RESULT_SCHEMA,
+        result: SEARCH_REPLACE_RESULT_SCHEMA,
     },
     AdmittedTool {
         name: "grep",
@@ -332,6 +409,14 @@ pub(super) const ADMITTED_TOOLS: &[AdmittedTool] = &[
         stream_args: LIST_DIR_ARGS,
         wire: WireForm::Function,
         result: LIST_DIR_RESULT_SCHEMA,
+    },
+    AdmittedTool {
+        name: "todo_write",
+        kind: ToolKind::TodoWrite,
+        hook_args: TODO_WRITE_ARGS,
+        stream_args: TODO_WRITE_ARGS,
+        wire: WireForm::Function,
+        result: TODO_RESULT_SCHEMA,
     },
 ];
 
@@ -367,6 +452,15 @@ impl GrepArgs {
     }
 }
 
+#[derive(serde::Deserialize, PartialEq, Eq)]
+pub(super) struct TodoItem {
+    id: String,
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
+
 #[derive(PartialEq, Eq)]
 pub(super) enum ToolArgs {
     Shell {
@@ -390,6 +484,10 @@ pub(super) enum ToolArgs {
     Grep(GrepArgs),
     ListDir {
         target_directory: String,
+    },
+    TodoWrite {
+        todos: Vec<TodoItem>,
+        merge: Option<bool>,
     },
 }
 
@@ -443,6 +541,10 @@ impl ToolArgs {
             ToolKind::Grep => Self::Grep(GrepArgs::from_checked(object)),
             ToolKind::ListDir => Self::ListDir {
                 target_directory: object.read_opt("target_directory").unwrap_or_default(),
+            },
+            ToolKind::TodoWrite => Self::TodoWrite {
+                todos: object.read_opt("todos").unwrap_or_default(),
+                merge: object.read_opt("merge"),
             },
         }
     }
