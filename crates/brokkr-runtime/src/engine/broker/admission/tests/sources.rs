@@ -1755,6 +1755,19 @@ fn a_boxed_writers_reach_of_an_unopened_root_that_cannot_be_proved_is_refused() 
     assert_eq!(keep(&open(&work, ["run-w", "w2"]), &records), Ok(()));
 }
 
+/// Admit `seat`'s `work` body under `observed`, returning whether admission succeeded.
+fn admit_work_seat(
+    seat: &mut Engine,
+    observed: &crate::engine::broker::observation::Observed,
+) -> bool {
+    let body = seat.bundle.seats["work"].clone();
+    let (body, _) = body.body.selected(None).unwrap();
+    let timed = (Instant::now(), Duration::from_secs(30));
+    let ids = ["effect", "attempt", "work"];
+    seat.admit(ids, (body, false), &Selection::new(), timed, observed)
+        .unwrap()
+}
+
 /// U9b1a's final review, L1: where the host names no HOME, `Engine::admit`
 /// has only an empty root to compare, and a boxed writer is refused by that
 /// cause, journaled and holding no lease; the mount table is not blamed.
@@ -1769,12 +1782,7 @@ fn a_boxed_writer_is_refused_by_its_own_cause_where_the_host_names_no_home() {
         home: None,
         open: |_| None,
     };
-    let body = seat.bundle.seats["work"].clone();
-    let (body, _) = body.body.selected(None).unwrap();
-    let timed = (Instant::now(), Duration::from_secs(30));
-    let ids = ["effect", "attempt", "work"];
-    let admitted = seat.admit(ids, (body, false), &Selection::new(), timed, &observed);
-    assert!(!admitted.unwrap());
+    assert!(!admit_work_seat(&mut seat, &observed));
     let (event, payload) = last(&seat);
     assert_eq!(event, EventType::EffectFailed, "{payload}");
     assert_eq!(
@@ -1786,6 +1794,53 @@ fn a_boxed_writer_is_refused_by_its_own_cause_where_the_host_names_no_home() {
         )
     );
     assert_eq!(seat.held, None);
+}
+
+/// Regression for #1771: when `HOME` is set and valid, a failure to resolve
+/// the running executable for MCP server bootstrapping (`Unprovisioned::Bootstrap`,
+/// e.g. binary replaced during an earlier phase) must not clear `observed.home`
+/// or cause `Engine::admit` to falsely refuse a boxed writer with
+/// `Unknown::Homeless`; a boxed writer kept apart from the coordination root is
+/// admitted, while one that reaches the coordination root is still refused by
+/// `Unknown::Serving`.
+#[test]
+fn a_boxed_writer_is_admitted_when_home_is_set_and_bootstrap_binary_is_gone() {
+    let host = Host::new();
+    let canonical_home = std::fs::canonicalize(&host.home).unwrap();
+    let beside = host.worktree("beside");
+    let deleted = host.dir.path().join("brokkr (deleted)");
+    let env = vec![(
+        std::ffi::OsString::from("HOME"),
+        host.home.as_os_str().to_os_string(),
+    )];
+    let mut observed = crate::engine::broker::observation::observed_under(
+        crate::engine::broker::Host::home(env),
+        Ok(deleted),
+        &mut crate::engine::broker::terminal::legacy_tiocsti,
+    );
+    assert_eq!(observed.home.as_deref(), Some(canonical_home.as_path()));
+    assert_eq!(
+        observed.host,
+        Err(crate::engine::broker::Unprovisioned::Bootstrap)
+    );
+    // Exercise the unopened coordination path that previously turned `home = None`
+    // into a relative `.local/state/brokkr/capabilities` and `Unknown::Homeless`.
+    observed.open = |_| None;
+    let (_dir, mut apart, _) = seat_binding(&[&beside]);
+    assert!(admit_work_seat(&mut apart, &observed));
+    assert_eq!(apart.held, None);
+
+    let (_dir, mut reaching, _) = seat_binding(&[&canonical_home]);
+    assert!(!admit_work_seat(&mut reaching, &observed));
+    let (event, payload) = last(&reaching);
+    assert_eq!(event, EventType::EffectFailed, "{payload}");
+    let refused = Unadmitted::from(exposing(
+        "work",
+        &reaching.run_id,
+        &coordination(&canonical_home),
+    ));
+    assert_eq!(payload["error"], refused.to_string());
+    assert_eq!(reaching.held, None);
 }
 
 /// H3's transition, each step's outcome exact. The walk not protected, the

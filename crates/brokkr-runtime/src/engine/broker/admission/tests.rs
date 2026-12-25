@@ -115,7 +115,7 @@ pub(in crate::engine) fn observed() -> Option<Observed> {
     let (host, survey): (Result<Hosting, Unprovisioned>, Surveyor<'static>) = match provisioning {
         Some((host, survey)) => (Ok(host), survey),
         None => (
-            Hosting::of(std::env::vars_os(), std::env::current_exe()),
+            Hosting::of(Hosting::home(std::env::vars_os()), std::env::current_exe()),
             &surveyed,
         ),
     };
