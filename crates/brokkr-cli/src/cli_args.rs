@@ -572,7 +572,13 @@ pub(super) struct ImportArgs {
 #[group(skip)]
 pub(super) struct VerifyRunArgs {
     /// The exported `<run>.ndjson` journal to verify.
-    pub(super) file: PathBuf,
+    #[arg(conflicts_with = "db", required_unless_present = "db")]
+    pub(super) file: Option<PathBuf>,
+    /// Verify a standalone SQLite journal (such as a copy salvaged with
+    /// SQLite `.recover`) read-only: SQLite `PRAGMA integrity_check`, every
+    /// run's envelopes, hash chain, SQL row identity, and projections.
+    #[arg(long, conflicts_with = "file", required_unless_present = "file")]
+    pub(super) db: Option<PathBuf>,
 }
 
 #[derive(clap::Args)]

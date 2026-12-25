@@ -181,8 +181,20 @@ fn adopted(adoption: &Adoption) -> Adopted<'_> {
     }
 }
 
-/// `brokkr journal verify`: an exported journal's chain, envelopes and fold.
-pub(crate) fn verify_run(VerifyRunArgs { file }: VerifyRunArgs) -> Result<ExitCode> {
+/// `brokkr journal verify`: verify an exported `<run>.ndjson` journal's
+/// chain, envelopes and fold, or with `--db` verify a standalone SQLite
+/// journal read-only (SQLite `PRAGMA integrity_check`, every run's envelopes,
+/// hash chain, SQL row identity, and projections; #1000).
+pub(crate) fn verify_run(VerifyRunArgs { file, db }: VerifyRunArgs) -> Result<ExitCode> {
+    if let Some(db) = db {
+        let (runs, events) = brokkr_store::backup::verify_journal_file(&db)?;
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&verified_journal(&db, runs, events))?
+        );
+        return Ok(Exit::Completed.into());
+    }
+    let file = file.expect("clap requires either <file> or --db");
     let ndjson = std::fs::read_to_string(&file).context(format!("reading {}", file.display()))?;
     let (events, state) = brokkr_store::verified_events(&ndjson)?;
     println!(
@@ -204,6 +216,29 @@ fn verified(state: &RunState, events: &[EventEnvelope]) -> Verified {
     Verified {
         chain: "verified",
         state: summarize(state, events),
+    }
+}
+
+/// `brokkr journal verify --db`'s document: SQLite integrity, every run's
+/// chain and projections verified, and the counts read from the file.
+#[derive(Serialize)]
+struct VerifiedJournal {
+    chains: &'static str,
+    events: u64,
+    integrity: &'static str,
+    journal: String,
+    projections: &'static str,
+    runs: u64,
+}
+
+fn verified_journal(db: &Path, runs: u64, events: u64) -> VerifiedJournal {
+    VerifiedJournal {
+        chains: "verified",
+        events,
+        integrity: "ok",
+        journal: db.display().to_string(),
+        projections: "verified",
+        runs,
     }
 }
 

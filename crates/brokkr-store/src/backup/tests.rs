@@ -862,10 +862,114 @@ fn restore_refuses_an_owned_envelope_that_is_not_json() {
                 .unwrap();
         });
     });
+    let BackupError::Store(crate::StoreError::Damaged { journal, damage }) = refused else {
+        panic!("an owned envelope that is not JSON is refused as damage: {refused:?}");
+    };
+    assert_eq!(journal, backup.to.join(SNAPSHOT_FILE));
+    assert_eq!(
+        damage,
+        crate::Damage::Envelope {
+            run_id: "alpha".into(),
+            seq: 1,
+        }
+    );
+}
+
+#[test]
+fn restore_refuses_an_owned_envelope_that_is_json_but_not_an_envelope() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, backup) = completed(dir.path());
+    let refused = refused_edited_restore(dir.path(), &backup, |connection| {
+        edited_despite_guard(connection, || {
+            connection
+                .execute(
+                    "UPDATE events SET envelope = '{}' WHERE run_id = 'alpha' AND seq = 1",
+                    [],
+                )
+                .unwrap();
+        });
+    });
     let BackupError::Store(crate::StoreError::Json(source)) = refused else {
-        panic!("an owned envelope that is not JSON is refused by name: {refused:?}");
+        panic!("JSON that is not an envelope keeps serde's error: {refused:?}");
     };
     assert_eq!(source.line(), 1, "{source}");
+}
+
+#[test]
+fn verify_journal_file_checks_integrity_envelopes_chains_and_projections() {
+    use crate::test_support::damaged::{
+        damage_table, overwrite, replace_envelope, written, NOT_JSON,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("salvaged.db");
+    written(&db, &["alpha", "beta"]);
+    assert_eq!(verify_journal_file(&db).unwrap(), (2, 4));
+
+    // A non-JSON envelope (the #1000 `.recover` copy) is refused as Damage::Envelope
+    // naming the file, run, and seq — never as a bare JSON error.
+    let bad_env = dir.path().join("bad-envelope.db");
+    written(&bad_env, &["alpha", "beta"]);
+    replace_envelope(&bad_env, "alpha", 2, NOT_JSON);
+    let refused = verify_journal_file(&bad_env).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BackupError::Store(crate::StoreError::Damaged {
+                ref journal,
+                damage: crate::Damage::Envelope { ref run_id, seq: 2 },
+            }) if journal == &bad_env && run_id == "alpha"
+        ),
+        "unexpected error: {refused:?}"
+    );
+
+    // A damaged page fails PRAGMA integrity_check and maps to Damage::Malformed naming the file.
+    let bad_page = dir.path().join("bad-page.db");
+    written(&bad_page, &["alpha", "beta"]);
+    damage_table(&bad_page, "events");
+    let refused = verify_journal_file(&bad_page).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BackupError::Store(crate::StoreError::Damaged {
+                ref journal,
+                damage: crate::Damage::Malformed,
+            }) if journal == &bad_page
+        ),
+        "unexpected error: {refused:?}"
+    );
+
+    // A non-database header is refused on open_read_only as Damage::NotADatabase.
+    let not_db = dir.path().join("not-a-db.db");
+    written(&not_db, &["alpha", "beta"]);
+    overwrite(&not_db, 0, b"not a journal");
+    let refused = verify_journal_file(&not_db).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            BackupError::Store(crate::StoreError::Damaged {
+                ref journal,
+                damage: crate::Damage::NotADatabase,
+            }) if journal == &not_db
+        ),
+        "unexpected error: {refused:?}"
+    );
+
+    // A projection disagreement is refused by name.
+    let bad_proj = dir.path().join("bad-proj.db");
+    written(&bad_proj, &["alpha", "beta"]);
+    let conn = rusqlite::Connection::open(&bad_proj).unwrap();
+    conn.execute(
+        "UPDATE run_summary SET phase = 'wrong' WHERE run_id = 'alpha'",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let refused = verify_journal_file(&bad_proj).unwrap_err();
+    assert!(
+        matches!(refused, BackupError::ProjectionDisagreement { .. }),
+        "unexpected error: {refused:?}"
+    );
 }
 
 #[test]

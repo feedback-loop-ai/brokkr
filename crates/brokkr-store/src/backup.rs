@@ -249,7 +249,7 @@ fn backup_through(
     let temporary = vacuum_into(store, &scratch)?;
     sync_file(&temporary)?;
     let snapshot_store = Store::open_read_only(&temporary)?;
-    let boundary = boundary_of(&snapshot_store, options.now)?;
+    let boundary = boundary_of(&snapshot_store, store.path(), options.now)?;
     let schemas = schemas_of(&snapshot_store, store.path(), options.projection)?;
     drop(snapshot_store);
     let snapshot = Snapshot {
@@ -335,13 +335,14 @@ fn verify_with(
 ) -> Result<(Backup, Vec<u8>), BackupError> {
     let from = &crate::literal::literal(from)?;
     let (inventory, raw_inventory) = inventory::read_inventory(from)?;
-    let file = open_snapshot(&from.join(SNAPSHOT_FILE))?;
+    let source = from.join(SNAPSHOT_FILE);
+    let file = open_snapshot(&source)?;
     let private_dir = PrivateVerifyDir::create()?;
     let copy_path = private_dir.snapshot_path();
     let reader = file.take(inventory.snapshot.bytes.saturating_add(1));
     let (found, sha256) = copy_and_hash(reader, &copy_path, true)?;
     inspect_stage(&copy_path);
-    verify_copied_snapshot(&copy_path, found, sha256, &inventory)?;
+    verify_copied_snapshot(&source, &copy_path, found, sha256, &inventory)?;
     Ok((
         Backup {
             to: from.to_path_buf(),
@@ -429,7 +430,7 @@ fn restore_parsed_inventory(
     // past the inventory is refused immediately before hashing unbounded bytes.
     let reader = file.take(inventory.snapshot.bytes.saturating_add(1));
     let (copied, sha256) = copy_and_hash(reader, temporary.path(), false)?;
-    verify_copied_snapshot(temporary.path(), copied, sha256, inventory)?;
+    verify_copied_snapshot(source, temporary.path(), copied, sha256, inventory)?;
     after_verify();
     refuse_sidecars(to)?;
     let published_id = file_identity(temporary.path())?;
@@ -485,10 +486,40 @@ fn refuse_existing(to: &Path) -> Result<(), BackupError> {
     refuse_sidecars(to)
 }
 
+/// Workspace-internal offline verification of one standalone SQLite journal
+/// (such as a copy salvaged with SQLite `.recover`, #1000): opens the file
+/// read-only, runs `PRAGMA integrity_check`, refuses unowned events, verifies
+/// every run's envelopes, hash chain, SQL row identity, and projections, and
+/// never writes or repairs the file.
+#[doc(hidden)]
+pub fn verify_journal_file(path: &Path) -> Result<(u64, u64), BackupError> {
+    let store = Store::open_read_only(path)?;
+    if integrity_of(&store).is_err() {
+        return Err(StoreError::Damaged {
+            journal: path.to_path_buf(),
+            damage: crate::Damage::Malformed,
+        }
+        .into());
+    }
+    let boundary = boundary_of(&store, path, "")?;
+    check_projections(&store)?;
+    Ok((boundary.runs, boundary.events))
+}
+
+fn check_projections(store: &Store) -> Result<(), BackupError> {
+    match store.summary_disagreements()?.into_iter().next() {
+        Some(first) => Err(BackupError::ProjectionDisagreement {
+            first: first.to_string(),
+        }),
+        None => Ok(()),
+    }
+}
+
 /// The checks a copied snapshot must pass before it may be accepted: exact
 /// byte length, SHA-256 digest, SQLite's own integrity, `schemas.orders`,
 /// every chain with its boundary head, whole-table counts, and projections.
 fn verify_copied_snapshot(
+    source: &Path,
     path: &Path,
     found_bytes: u64,
     found_sha256: String,
@@ -509,14 +540,9 @@ fn verify_copied_snapshot(
     let store = Store::open_read_only(path)?;
     integrity_of(&store)?;
     consistency::verify_orders_schema(&store, &inventory.schemas.orders)?;
-    let boundary = boundary_of(&store, &inventory.boundary.taken_at)?;
+    let boundary = boundary_of(&store, source, &inventory.boundary.taken_at)?;
     compared_boundary(&boundary, &inventory.boundary)?;
-    match store.summary_disagreements()?.into_iter().next() {
-        Some(first) => Err(BackupError::ProjectionDisagreement {
-            first: first.to_string(),
-        }),
-        None => Ok(()),
-    }
+    check_projections(&store)
 }
 
 /// SQLite's `PRAGMA integrity_check`, which must answer exactly `ok`. A
@@ -549,7 +575,7 @@ fn integrity_of(store: &Store) -> Result<(), BackupError> {
 /// chain verified and its head taken from the chain's last event. The
 /// counts are the whole tables', never the sum of what a reader loaded, so
 /// an event no run owns is counted and then refused by name.
-fn boundary_of(store: &Store, taken_at: &str) -> Result<Boundary, BackupError> {
+fn boundary_of(store: &Store, journal: &Path, taken_at: &str) -> Result<Boundary, BackupError> {
     let (runs, events): (u64, u64) = store.conn.query_row(
         "SELECT (SELECT count(*) FROM runs), (SELECT count(*) FROM events)",
         [],
@@ -564,7 +590,7 @@ fn boundary_of(store: &Store, taken_at: &str) -> Result<Boundary, BackupError> {
         .collect::<Result<Vec<_>, _>>()?;
     let mut heads = Vec::with_capacity(runs as usize);
     for run_id in run_ids {
-        let chain = consistency::chain(store, &run_id)?;
+        let chain = consistency::chain(store, journal, &run_id)?;
         let (seq, chain_head) = chain
             .last()
             .map(|event| (event.seq, event.event_hash.clone()))

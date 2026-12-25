@@ -128,6 +128,10 @@ fn an_envelope_that_is_not_json_is_named_by_run_and_seq() {
     let after = store.load_after("r1", 1, &first.event_hash).unwrap_err();
     assert_eq!(damaged(after), expected);
     assert_eq!(damaged(store.last_event("r1", 2).unwrap_err()), expected);
+    assert_eq!(
+        damaged(store.envelopes_at("r1", &[2]).unwrap_err()),
+        expected
+    );
 }
 
 /// Text whose start fits no envelope is still not JSON when the rest does
