@@ -1707,11 +1707,53 @@ fn pi_driver_transcript_is_read_from_its_recorded_store_only() {
     assert_eq!(read()["unavailable"], "unsafe-path");
 }
 
-#[test]
-fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
-    let dir = tempfile::tempdir().unwrap();
-    let home = dir.path().join("home");
-    let db = dir.path().join("forge.db");
+fn seed_reap_run(db: &Path, run_id: &str, reference: &brokkr_view::Transcript, complete: bool) {
+    let mut store = Store::open(db).unwrap();
+    let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
+    store.create_run(run_id, "feat", "self", &manifest).unwrap();
+    let mut events = vec![
+        (
+            EventType::RunStarted,
+            json!({"feature": "feat", "manifest": manifest}),
+        ),
+        (EventType::PhaseEntered, json!({"phase": "implement"})),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "eff1", "attempt_id": "att1"}),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "eff1",
+                "attempt_id": "att1",
+                "checkpoint": {"step": "session-finished", "transcript": reference}
+            }),
+        ),
+    ];
+    if complete {
+        events.push((EventType::RunCompleted, json!({"outcome": "shipped"})));
+    }
+    for (event_type, payload) in events {
+        store
+            .append_next(run_id, event_type, payload, None, None)
+            .unwrap();
+    }
+}
+
+fn seed_reap_e2e_sessions(
+    home: &Path,
+    db: &Path,
+) -> (
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    brokkr_view::Transcript,
+    brokkr_view::Transcript,
+) {
     let dsh_home = home.join(".local/state/brokkr/dsh-homes/engine-home-e2e");
     let agy_root = home.join(".local/state/brokkr/agy-conversations");
     let agy_uuid = "66666666-6666-4666-8666-666666666666";
@@ -1747,42 +1789,89 @@ fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
         locator: agy_uuid.to_string(),
         home: agy_root.to_str().unwrap().to_string(),
     };
-    let mut store = Store::open(&db).unwrap();
-    for (run_id, reference) in [("run-dsh-e2e", &dsh_ref), ("run-agy-e2e", &agy_ref)] {
-        let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
-        store.create_run(run_id, "feat", "self", &manifest).unwrap();
-        for (event_type, payload) in [
-            (
-                EventType::RunStarted,
-                json!({"feature": "feat", "manifest": manifest}),
-            ),
-            (EventType::PhaseEntered, json!({"phase": "implement"})),
-            (
-                EventType::EffectRequested,
-                json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
-            ),
-            (
-                EventType::EffectStarted,
-                json!({"effect_id": "eff1", "attempt_id": "att1"}),
-            ),
-            (
-                EventType::EffectCheckpointed,
-                json!({
-                    "effect_id": "eff1",
-                    "attempt_id": "att1",
-                    "checkpoint": {"step": "session-finished", "transcript": reference}
-                }),
-            ),
-            (EventType::RunCompleted, json!({"outcome": "shipped"})),
-        ] {
-            store
-                .append_next(run_id, event_type, payload, None, None)
-                .unwrap();
-        }
-    }
-    drop(store);
+    seed_reap_run(db, "run-dsh-e2e", &dsh_ref, true);
+    seed_reap_run(db, "run-agy-e2e", &agy_ref, true);
+    (dsh_home, agy_dir, orphan_dsh, dsh_ref, agy_ref)
+}
 
-    // 1. Dry-run lists both ended sessions and keeps the orphan; removes nothing.
+fn assert_reaped_cli_and_ui(db: &Path, home: &Path, run_id: &str) {
+    let out = built::brokkr(["runs", "transcript", "--db"])
+        .arg(db)
+        .args(["--run", run_id, "--seat", "implement", "--json"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with(
+            "transcript reaped: the kept session files for this transcript were reaped at "
+        ),
+        "unexpected stderr: {stderr}"
+    );
+    assert!(!stderr.contains("transcript unavailable"), "{stderr}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["unavailable"], json!("reaped"));
+    assert!(doc["notices"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+
+    let pres = brokkr_cli::handle(db, &format!("/api/presentation/{run_id}/eff1"));
+    assert_eq!(pres.status, "200 OK");
+    let pres_doc: Value = serde_json::from_str(&pres.body).unwrap();
+    assert_eq!(pres_doc["admitted"], json!(false));
+    assert_eq!(pres_doc["reason"], json!("reaped"));
+    assert!(pres_doc["explanation"]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+
+    let tr = brokkr_cli::handle(db, &format!("/api/transcript/{run_id}/eff1"));
+    assert_eq!(tr.status, "404 Not Found");
+    let tr_doc: Value = serde_json::from_str(&tr.body).unwrap();
+    assert_eq!(tr_doc["unavailable"], json!("reaped"));
+    assert!(tr_doc["notices"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+}
+
+fn assert_reaped_local_and_tui(db: &Path, run_id: &str, reference: brokkr_view::Transcript) {
+    let subject = brokkr_view::Subject {
+        run: run_id.to_string(),
+        key: "eff1".to_string(),
+        reference: Some(reference),
+        provenance: LegacyProvenance::Absent,
+        legacy_id: None,
+        tab: 0,
+        realm: None,
+        working: false,
+    };
+    let read = brokkr_cli::read_local(&subject, None);
+    assert_eq!(
+        read.unavailable,
+        Some(brokkr_view::transcript::Unavailable::Reaped)
+    );
+    let tui_read = brokkr_cli::tui_transcript_for_test(db, run_id, &subject).unwrap();
+    assert_eq!(
+        tui_read.unavailable,
+        Some(brokkr_view::transcript::Unavailable::Reaped)
+    );
+    assert!(tui_read
+        .explanation
+        .as_deref()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+}
+
+#[test]
+fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let db = dir.path().join("forge.db");
+    let (dsh_home, agy_dir, orphan_dsh, dsh_ref, agy_ref) = seed_reap_e2e_sessions(&home, &db);
+
     let dry = built::brokkr(["system", "reap-sessions", "--dry-run", "--json", "--db"])
         .arg(&db)
         .env("HOME", &home)
@@ -1800,7 +1889,6 @@ fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
     assert_eq!(dry_doc["kept"][0]["reason"]["kind"], json!("orphan"));
     assert!(dsh_home.exists() && agy_dir.exists() && orphan_dsh.exists());
 
-    // 2. Real reap removes both ended sessions and keeps the orphan.
     let real = built::brokkr(["system", "reap-sessions", "--db"])
         .arg(&db)
         .env("HOME", &home)
@@ -1817,7 +1905,6 @@ fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
     assert!(!dsh_home.exists() && !agy_dir.exists());
     assert!(orphan_dsh.exists());
 
-    // 3. Explicit --orphans removes the orphan.
     let orph = built::brokkr(["system", "reap-sessions", "--orphans", "--db"])
         .arg(&db)
         .env("HOME", &home)
@@ -1830,78 +1917,12 @@ fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
     );
     assert!(!orphan_dsh.exists());
 
-    // 4. `brokkr runs transcript` and browser UI report typed `reaped`, not `unavailable`.
     let _guard = EnvGuard::lock();
     for run_id in ["run-dsh-e2e", "run-agy-e2e"] {
-        let out = built::brokkr(["runs", "transcript", "--db"])
-            .arg(&db)
-            .args(["--run", run_id, "--seat", "implement", "--json"])
-            .env("HOME", &home)
-            .output()
-            .unwrap();
-        assert!(!out.status.success());
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.starts_with(
-                "transcript reaped: the kept session files for this transcript were reaped at "
-            ),
-            "unexpected stderr: {stderr}"
-        );
-        assert!(!stderr.contains("transcript unavailable"), "{stderr}");
-        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-        assert_eq!(doc["unavailable"], json!("reaped"));
-        assert!(doc["notices"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("the kept session files for this transcript were reaped at "));
-
-        let pres = brokkr_cli::handle(&db, &format!("/api/presentation/{run_id}/eff1"));
-        assert_eq!(pres.status, "200 OK");
-        let pres_doc: Value = serde_json::from_str(&pres.body).unwrap();
-        assert_eq!(pres_doc["admitted"], json!(false));
-        assert_eq!(pres_doc["reason"], json!("reaped"));
-        assert!(pres_doc["explanation"]
-            .as_str()
-            .unwrap()
-            .starts_with("the kept session files for this transcript were reaped at "));
-
-        let tr = brokkr_cli::handle(&db, &format!("/api/transcript/{run_id}/eff1"));
-        assert_eq!(tr.status, "404 Not Found");
-        let tr_doc: Value = serde_json::from_str(&tr.body).unwrap();
-        assert_eq!(tr_doc["unavailable"], json!("reaped"));
-        assert!(tr_doc["notices"][0]
-            .as_str()
-            .unwrap()
-            .starts_with("the kept session files for this transcript were reaped at "));
+        assert_reaped_cli_and_ui(&db, &home, run_id);
     }
-
-    // 5. Direct `read_local` and TUI surface show typed `reaped` status; non-reaped stays `not-found`.
     for (run_id, reference) in [("run-dsh-e2e", dsh_ref), ("run-agy-e2e", agy_ref)] {
-        let subject = brokkr_view::Subject {
-            run: run_id.to_string(),
-            key: "eff1".to_string(),
-            reference: Some(reference),
-            provenance: LegacyProvenance::Absent,
-            legacy_id: None,
-            tab: 0,
-            realm: None,
-            working: false,
-        };
-        let read = brokkr_cli::read_local(&subject, None);
-        assert_eq!(
-            read.unavailable,
-            Some(brokkr_view::transcript::Unavailable::Reaped)
-        );
-        let tui_read = brokkr_cli::tui_transcript_for_test(&db, run_id, &subject).unwrap();
-        assert_eq!(
-            tui_read.unavailable,
-            Some(brokkr_view::transcript::Unavailable::Reaped)
-        );
-        assert!(tui_read
-            .explanation
-            .as_deref()
-            .unwrap()
-            .starts_with("the kept session files for this transcript were reaped at "));
+        assert_reaped_local_and_tui(&db, run_id, reference);
     }
     let never_subject = brokkr_view::Subject {
         run: "run-never".to_string(),
@@ -1944,7 +1965,6 @@ fn reap_sessions_protects_live_runs_locked_agy_and_unexpected_entries() {
     let lock_path = agy_locked.join(".rejoin.lock");
     std::fs::write(&lock_path, "").unwrap();
 
-    // Hold an exclusive advisory flock on agy_locked/.rejoin.lock in this process.
     let lock_file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -1956,49 +1976,13 @@ fn reap_sessions_protects_live_runs_locked_agy_and_unexpected_entries() {
     )
     .unwrap();
 
-    // Live run references dsh_live.
-    let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("run-live-e2e", "feat", "self", &manifest)
-        .unwrap();
-    for (event_type, payload) in [
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": manifest}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "implement"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({
-                "effect_id": "eff1",
-                "attempt_id": "att1",
-                "checkpoint": {
-                    "step": "seat-turn",
-                    "transcript": {
-                        "kind": "dsh-session",
-                        "locator": "sessions/brokkr/seat-1",
-                        "home": dsh_live.to_str().unwrap()
-                    }
-                }
-            }),
-        ),
-    ] {
-        store
-            .append_next("run-live-e2e", event_type, payload, None, None)
-            .unwrap();
-    }
-    drop(store);
+    let live_ref = brokkr_view::Transcript {
+        kind: "dsh-session".to_string(),
+        locator: "sessions/brokkr/seat-1".to_string(),
+        home: dsh_live.to_str().unwrap().to_string(),
+    };
+    seed_reap_run(&db, "run-live-e2e", &live_ref, false);
 
-    // Even with --orphans, live run, locked agy, and unexpected entry all stay.
     let out = built::brokkr(["system", "reap-sessions", "--orphans", "--json", "--db"])
         .arg(&db)
         .env("HOME", &home)
@@ -2014,7 +1998,6 @@ fn reap_sessions_protects_live_runs_locked_agy_and_unexpected_entries() {
     assert_eq!(doc["kept"].as_array().unwrap().len(), 3);
     assert!(dsh_live.exists() && dsh_unexpected.exists() && agy_locked.exists());
 
-    // Missing required --db fails closed.
     let missing = built::brokkr(["system", "reap-sessions", "--orphans", "--db"])
         .arg(dir.path().join("does-not-exist.db"))
         .env("HOME", &home)
@@ -2022,7 +2005,6 @@ fn reap_sessions_protects_live_runs_locked_agy_and_unexpected_entries() {
         .unwrap();
     assert!(!missing.status.success());
 
-    // After unlocking agy_locked, --orphans removes it while live & unexpected still stay.
     drop(lock_file);
     let after = built::brokkr(["system", "reap-sessions", "--orphans", "--json", "--db"])
         .arg(&db)

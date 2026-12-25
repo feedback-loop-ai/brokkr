@@ -14,16 +14,7 @@ use rustix::fs::{fstat, mkdirat, openat, renameat, FileType, Mode, OFlags, CWD};
 use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 
-/// The subdirectory under `<HOME>/.local/state/brokkr/` holding engine-only
-/// DSH homes (`engine-home-*`).
-pub const DSH_HOMES_DIR: &str = "dsh-homes";
-
-/// The entry-name prefix every engine-only DSH home carries.
-pub const DSH_ENTRY_PREFIX: &str = "engine-home-";
-
-/// The subdirectory under `<HOME>/.local/state/brokkr/` holding kept
-/// Antigravity CLI conversations (`<uuid>/`).
-pub const AGY_CONVERSATIONS_DIR: &str = "agy-conversations";
+pub use brokkr_protocol::adapter_data::{AGY_CONVERSATIONS_DIR, DSH_ENTRY_PREFIX, DSH_HOMES_DIR};
 
 /// The sibling subdirectory under `<HOME>/.local/state/brokkr/` holding
 /// reaped-session tombstones.

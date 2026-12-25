@@ -100,6 +100,10 @@ fn append_run(
         RunEnding::Running => {}
         RunEnding::Parked => {
             events.push((
+                EventType::EffectFailed,
+                json!({"effect_id": "eff1", "attempt_id": "att1", "reason": "exhausted"}),
+            ));
+            events.push((
                 EventType::RunParked,
                 json!({"reason": "waiting", "phase": "implement"}),
             ));
@@ -136,25 +140,40 @@ fn agy_ref(home: &Path, uuid: &str) -> Value {
     })
 }
 
-#[test]
-fn live_terminal_and_cross_journal_ownership() {
-    let tmp = tempfile::tempdir().unwrap();
-    let real_home = tmp.path().join("real-home");
-    let link_home = tmp.path().join("link-home");
+struct CrossJournalFixture {
+    real_home: PathBuf,
+    link_home: PathBuf,
+    empty_home: PathBuf,
+    kept_paths: [PathBuf; 4],
+    done_paths: [PathBuf; 4],
+    journals: [JournalSource; 2],
+}
+
+fn seed_cross_journal_fixture(root: &Path) -> CrossJournalFixture {
+    let real_home = root.join("real-home");
+    let link_home = root.join("link-home");
+    let foreign_dsh = root.join("foreign-dsh");
+    let empty_home = root.join("empty-home");
     fs::create_dir_all(&real_home).unwrap();
+    fs::create_dir_all(&foreign_dsh).unwrap();
+    fs::create_dir_all(&empty_home).unwrap();
     symlink(&real_home, &link_home).unwrap();
 
-    let dsh_live = make_dsh_home(&real_home, "engine-home-live");
-    let dsh_parked = make_dsh_home(&real_home, "engine-home-parked");
-    let dsh_done = make_dsh_home(&real_home, "engine-home-done");
-    let dsh_shared = make_dsh_home(&real_home, "engine-home-shared");
-    let agy_live = make_agy_conv(&real_home, UUID_1);
-    let agy_done = make_agy_conv(&real_home, UUID_2);
-    let agy_nested = make_agy_conv(&real_home, UUID_3);
-    let agy_result = make_agy_conv(&real_home, UUID_4);
+    let kept_paths = [
+        make_dsh_home(&real_home, "engine-home-live"),
+        make_dsh_home(&real_home, "engine-home-parked"),
+        make_dsh_home(&real_home, "engine-home-shared"),
+        make_agy_conv(&real_home, UUID_1),
+    ];
+    let done_paths = [
+        make_dsh_home(&real_home, "engine-home-done"),
+        make_agy_conv(&real_home, UUID_2),
+        make_agy_conv(&real_home, UUID_3),
+        make_agy_conv(&real_home, UUID_4),
+    ];
 
-    let db_a = tmp.path().join("a.db");
-    let db_b = tmp.path().join("b.db");
+    let db_a = root.join("a.db");
+    let db_b = root.join("b.db");
     let mut store_a = Store::open(&db_a).unwrap();
     let mut store_b = Store::open(&db_b).unwrap();
 
@@ -164,9 +183,11 @@ fn live_terminal_and_cross_journal_ownership() {
         &[
             json!({"step": "seat-turn", "transcript": dsh_ref(&real_home, "engine-home-live")}),
             json!({"step": "seat-turn", "root_session": {"kind": "agy-conversation", "id": UUID_1, "harness_version": "0.1.0", "persistent": true}}),
+            json!({"step": "seat-turn", "root_session": {"kind": "agy-conversation", "id": "not-a-uuid", "harness_version": "0.1.0", "persistent": true}}),
             json!({"step": "seat-turn", "root_session": {"kind": "claude-session", "id": "abc123", "harness_version": "1.0.0", "persistent": true}}),
             json!({"step": "seat-turn", "transcript": {"kind": "claude-session", "locator": "abc", "home": "/tmp/claude"}}),
             json!({"step": "seat-turn", "transcript": {"kind": "dsh-session", "locator": "s", "home": "/tmp/other-dsh/engine-home-x"}}),
+            json!({"step": "seat-turn", "transcript": {"kind": "dsh-session", "locator": "s", "home": foreign_dsh.join("engine-home-foreign").to_str().unwrap()}}),
             json!({"step": "seat-turn", "transcript": {"kind": "agy-conversation", "locator": UUID_5, "home": "/tmp/other-agy"}}),
         ],
         None,
@@ -204,21 +225,60 @@ fn live_terminal_and_cross_journal_ownership() {
         None,
         RunEnding::Running,
     );
+    CrossJournalFixture {
+        real_home,
+        link_home,
+        empty_home,
+        kept_paths,
+        done_paths,
+        journals: [
+            JournalSource {
+                path: db_a,
+                required: true,
+            },
+            JournalSource {
+                path: db_b,
+                required: true,
+            },
+        ],
+    }
+}
 
-    let journals = [
-        JournalSource {
-            path: db_a.clone(),
-            required: true,
-        },
-        JournalSource {
-            path: db_b.clone(),
-            required: true,
-        },
-    ];
+#[test]
+fn live_terminal_and_cross_journal_ownership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fx = seed_cross_journal_fixture(tmp.path());
+    let (real_home, link_home, empty_home, journals) =
+        (&fx.real_home, &fx.link_home, &fx.empty_home, &fx.journals);
+    let [dsh_live, dsh_parked, dsh_shared, agy_live] = &fx.kept_paths;
+    let [dsh_done, agy_done, agy_nested, agy_result] = &fx.done_paths;
+
+    // Scanning against a home whose kept roots do not yet exist yields an empty report.
+    let absent_home_dry = reap(&ReapOptions {
+        home: empty_home,
+        journals,
+        dry_run: true,
+        include_orphans: false,
+        now: NOW,
+    })
+    .unwrap();
+    assert!(absent_home_dry.removed.is_empty() && absent_home_dry.kept.is_empty());
+
+    // Symlinked $HOME matches both raw and canonical journal paths identically.
+    let link_dry = reap(&ReapOptions {
+        home: link_home,
+        journals,
+        dry_run: true,
+        include_orphans: false,
+        now: NOW,
+    })
+    .unwrap();
+    assert_eq!(link_dry.removed.len(), 4);
+    assert_eq!(link_dry.kept.len(), 4);
 
     let dry = reap(&ReapOptions {
-        home: &real_home,
-        journals: &journals,
+        home: real_home,
+        journals,
         dry_run: true,
         include_orphans: false,
         now: NOW,
@@ -233,7 +293,7 @@ fn live_terminal_and_cross_journal_ownership() {
     assert!(dsh_done.exists() && agy_done.exists() && agy_nested.exists() && agy_result.exists());
     assert_eq!(
         read_tombstone(
-            &state_dir(&real_home),
+            &state_dir(real_home),
             KeptKind::DshSession,
             "engine-home-done"
         ),
@@ -241,8 +301,8 @@ fn live_terminal_and_cross_journal_ownership() {
     );
 
     let real = reap(&ReapOptions {
-        home: &real_home,
-        journals: &journals,
+        home: real_home,
+        journals,
         dry_run: false,
         include_orphans: false,
         now: NOW,
@@ -281,6 +341,10 @@ fn live_terminal_and_cross_journal_ownership() {
         done_removed.reason,
         RemovalReason::TerminalRuns(vec!["run-done".to_string()])
     );
+    assert_reaped_tombstones(real_home, dsh_done);
+}
+
+fn assert_reaped_tombstones(real_home: &Path, dsh_done: &Path) {
     assert_eq!(
         tombstone_for_reference(
             KeptKind::DshSession,
@@ -297,7 +361,7 @@ fn live_terminal_and_cross_journal_ownership() {
     assert_eq!(
         tombstone_for_reference(
             KeptKind::AgyConversation,
-            state_dir(&real_home)
+            state_dir(real_home)
                 .join(AGY_CONVERSATIONS_DIR)
                 .to_str()
                 .unwrap(),
@@ -451,67 +515,37 @@ fn locked_agy_conversation_is_kept() {
     assert_eq!(second.removed[0].entry, UUID_1);
 }
 
+fn reap_one(home: &Path, path: PathBuf, required: bool) -> Result<super::ReapReport, ReapError> {
+    reap(&ReapOptions {
+        home,
+        journals: &[JournalSource { path, required }],
+        dry_run: false,
+        include_orphans: false,
+        now: NOW,
+    })
+}
+
 #[test]
 fn fail_closed_journal_and_root_errors() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path().join("home");
     fs::create_dir_all(&home).unwrap();
 
-    let ok = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: tmp.path().join("absent.db"),
-            required: false,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap();
+    let ok = reap_one(&home, tmp.path().join("absent.db"), false).unwrap();
     assert_eq!(ok.journals_scanned, 0);
     assert!(ok.removed.is_empty() && ok.kept.is_empty() && ok.failed.is_empty());
 
-    let err = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: tmp.path().join("missing.db"),
-            required: true,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap_err();
+    let err = reap_one(&home, tmp.path().join("missing.db"), true).unwrap_err();
     assert!(matches!(err, ReapError::MissingJournal(_)));
 
     let blocker = tmp.path().join("blocker");
     fs::write(&blocker, "x").unwrap();
-    let err = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: blocker.join("forge.db"),
-            required: false,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap_err();
+    let err = reap_one(&home, blocker.join("forge.db"), false).unwrap_err();
     assert!(matches!(err, ReapError::JournalStat { .. }));
 
     let corrupt = tmp.path().join("corrupt.db");
     fs::write(&corrupt, "not sqlite").unwrap();
-    let err = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: corrupt,
-            required: true,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap_err();
+    let err = reap_one(&home, corrupt, true).unwrap_err();
     assert!(matches!(err, ReapError::Journal { .. }));
 
     let broken_db = tmp.path().join("broken.db");
@@ -519,25 +553,17 @@ fn fail_closed_journal_and_root_errors() {
         let mut store = Store::open(&broken_db).unwrap();
         append_run(&mut store, "r-broken", &[], None, RunEnding::Completed);
         drop(store);
-        let conn = rusqlite::Connection::open(&broken_db).unwrap();
-        conn.execute(
-            "UPDATE events SET payload = '{\"tampered\":true}' WHERE seq = 1",
-            [],
-        )
-        .unwrap();
+        brokkr_store::test_support::damaged::replace_envelope(
+            &broken_db,
+            "r-broken",
+            1,
+            "{\"tampered\":true}",
+        );
     }
-    let err = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: broken_db,
-            required: true,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap_err();
-    assert!(matches!(err, ReapError::RunLoad { .. }));
+    assert!(matches!(
+        reap_one(&home, broken_db, true).unwrap_err(),
+        ReapError::RunLoad { .. }
+    ));
 
     let unfoldable_db = tmp.path().join("unfoldable.db");
     {
@@ -555,44 +581,29 @@ fn fail_closed_journal_and_root_errors() {
             )
             .unwrap();
     }
-    let err = reap(&ReapOptions {
-        home: &home,
-        journals: &[JournalSource {
-            path: unfoldable_db,
-            required: true,
-        }],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    })
-    .unwrap_err();
-    assert!(matches!(err, ReapError::RunFold { .. }));
+    assert!(matches!(
+        reap_one(&home, unfoldable_db, true).unwrap_err(),
+        ReapError::RunFold { .. }
+    ));
 
     let real_target = tmp.path().join("target-dir");
     fs::create_dir_all(&real_target).unwrap();
     fs::create_dir_all(state_dir(&home)).unwrap();
     let dsh_root = state_dir(&home).join(DSH_HOMES_DIR);
     symlink(&real_target, &dsh_root).unwrap();
-    let err = reap(&ReapOptions {
+    let opts = ReapOptions {
         home: &home,
         journals: &[],
         dry_run: false,
         include_orphans: false,
         now: NOW,
-    })
-    .unwrap_err();
-    assert!(matches!(err, ReapError::UnsafeRoot(_)));
+    };
+    assert!(matches!(reap(&opts).unwrap_err(), ReapError::UnsafeRoot(_)));
     fs::remove_file(&dsh_root).unwrap();
 
     fs::create_dir_all(&dsh_root).unwrap();
     fs::set_permissions(&dsh_root, fs::Permissions::from_mode(0o000)).unwrap();
-    let root_io = reap(&ReapOptions {
-        home: &home,
-        journals: &[],
-        dry_run: false,
-        include_orphans: false,
-        now: NOW,
-    });
+    let root_io = reap(&opts);
     fs::set_permissions(&dsh_root, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(matches!(root_io, Err(ReapError::RootIo { .. })));
 }
@@ -674,6 +685,41 @@ fn closure_seams_and_report_formatting() {
     assert!(lines.contains("it was already gone"));
     assert!(lines.contains("could not record reaped-session tombstone: disk full"));
     assert!(lines.contains("freed 100 bytes (scanned 0 journal(s))"));
+
+    assert_reason_display_and_kept_lines(&home);
+}
+
+fn assert_reason_display_and_kept_lines(home: &Path) {
+    assert_eq!(
+        RemovalReason::TerminalRuns(vec!["r1".into(), "r2".into()]).to_string(),
+        "referenced only by ended run(s): r1, r2"
+    );
+    assert_eq!(
+        KeptReason::Orphan.to_string(),
+        "no known journal names this session; pass --orphans to remove"
+    );
+    assert_eq!(
+        KeptReason::LockHeld.to_string(),
+        "another turn holds the conversation lock"
+    );
+    assert_eq!(
+        KeptReason::UnexpectedEntry.to_string(),
+        "not an engine-owned kept session directory"
+    );
+    let kept_only = reap(&ReapOptions {
+        home,
+        journals: &[],
+        dry_run: true,
+        include_orphans: false,
+        now: NOW,
+    })
+    .unwrap();
+    let kept_lines = kept_only.lines_with(|s| s.to_string());
+    assert!(kept_lines.contains("reap-sessions: kept "), "{kept_lines}");
+    assert!(
+        kept_lines.contains("pass --orphans to remove"),
+        "{kept_lines}"
+    );
 }
 
 #[test]
@@ -764,4 +810,11 @@ fn tombstone_validation_and_rejection_edges() {
     fs::create_dir_all(&blocked).unwrap();
     fs::write(blocked.join(REAPED_SESSIONS_DIR), "file").unwrap();
     assert!(write_tombstone(&blocked, KeptKind::DshSession, "engine-home-1", NOW).is_err());
+
+    let ro_state = tmp.path().join("ro-state");
+    fs::create_dir_all(&ro_state).unwrap();
+    fs::set_permissions(&ro_state, fs::Permissions::from_mode(0o555)).unwrap();
+    let ro_err = write_tombstone(&ro_state, KeptKind::DshSession, "engine-home-1", NOW);
+    fs::set_permissions(&ro_state, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(ro_err.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
 }

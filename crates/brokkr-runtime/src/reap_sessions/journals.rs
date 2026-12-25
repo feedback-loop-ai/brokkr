@@ -11,12 +11,13 @@ use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{fold, Run};
 use brokkr_core::seat::{transcript_of, Transcript, AGY_TRANSCRIPT_KIND};
 use brokkr_hands::protected::STATE;
+use brokkr_protocol::adapter_data::TranscriptKind;
 use brokkr_store::Store;
 
 use super::tombstone::{KeptKind, AGY_CONVERSATIONS_DIR, DSH_HOMES_DIR};
 use super::ReapError;
 
-const DSH_TRANSCRIPT_KIND: &str = "dsh-session";
+const DSH_TRANSCRIPT_KIND: &str = TranscriptKind::DshSession.label();
 
 /// One journal path handed to the kept-session reaper.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,7 +65,10 @@ impl KeptRoots {
     }
 
     fn matches_dir(candidate: &Path, raw: &Path, canon: Option<&Path>) -> bool {
-        candidate == raw || canon.is_some_and(|resolved| candidate == resolved)
+        candidate == raw
+            || canon.is_some_and(|resolved| {
+                std::fs::canonicalize(candidate).is_ok_and(|cand_canon| cand_canon == resolved)
+            })
     }
 
     /// Map a recorded transcript or root-session reference to the host-wide

@@ -20,7 +20,7 @@ use crate::{hearths_of, now_rfc3339, Exit};
 pub(crate) struct ReapSessionsArgs {
     /// List what a pass would remove or keep, with sizes, and write nothing.
     #[arg(long = "dry-run")]
-    pub(crate) dry_run: bool,
+    pub(crate) dry: bool,
     /// Also remove kept sessions that no known journal names. Without this
     /// flag, unreferenced sessions are listed and kept.
     #[arg(long)]
@@ -64,7 +64,7 @@ pub(crate) fn run_in(
     let report = reaper::reap(&ReapOptions {
         home,
         journals: &journals,
-        dry_run: args.dry_run,
+        dry_run: args.dry,
         include_orphans: args.orphans,
         now,
     })?;

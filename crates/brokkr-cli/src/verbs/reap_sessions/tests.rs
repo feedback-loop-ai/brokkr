@@ -110,7 +110,7 @@ fn parses_system_reap_sessions_cli_args() {
     let Cmd::Grouped(GroupedCmd::ReapSessions(args)) = parsed.command else {
         panic!("expected GroupedCmd::ReapSessions");
     };
-    assert!(args.dry_run);
+    assert!(args.dry);
     assert!(args.orphans);
     assert!(args.json);
     assert_eq!(
@@ -132,7 +132,7 @@ fn dry_run_and_reap_report_json_and_text() {
     let code = run_in(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: true,
+            dry: true,
             orphans: false,
             json: true,
             realms: None,
@@ -155,7 +155,7 @@ fn dry_run_and_reap_report_json_and_text() {
     let code = run_in(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: false,
+            dry: false,
             orphans: false,
             json: false,
             realms: None,
@@ -213,7 +213,7 @@ fn reaped_sessions_show_typed_reaped_notice_across_surfaces() {
     let code = run_in(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: false,
+            dry: false,
             orphans: false,
             json: false,
             realms: None,
@@ -280,11 +280,34 @@ fn workspace_hearths_and_env_home_and_failed_exit_code() {
     let (agy_dir, _) = create_agy_session(&home, AGY_UUID);
     fs::create_dir(agy_dir.join(".rejoin.lock")).unwrap();
 
+    // Outside any workspace (no `.brokkr/` and no `--db`/`--realms`), the verb
+    // fails closed under decision 0083 instead of scanning zero journals.
+    let mut err_out = Vec::new();
+    let uninit = run_in(
+        tmp.path(),
+        ReapSessionsArgs {
+            dry: true,
+            orphans: false,
+            json: false,
+            realms: None,
+            db: Vec::new(),
+        },
+        &home,
+        NOW,
+        &mut err_out,
+    );
+    assert!(
+        uninit.unwrap_err().to_string().contains("brokkr init"),
+        "expected decision 0083 workspace refusal"
+    );
+
+    fs::create_dir_all(tmp.path().join(".brokkr")).unwrap();
+
     let mut out = Vec::new();
     let code = run_in(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: false,
+            dry: false,
             orphans: true,
             json: false,
             realms: None,
@@ -304,7 +327,7 @@ fn workspace_hearths_and_env_home_and_failed_exit_code() {
     let res_set = run(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: true,
+            dry: true,
             orphans: false,
             json: false,
             realms: None,
@@ -317,7 +340,7 @@ fn workspace_hearths_and_env_home_and_failed_exit_code() {
     let res_unset = run(
         tmp.path(),
         ReapSessionsArgs {
-            dry_run: true,
+            dry: true,
             orphans: false,
             json: false,
             realms: None,

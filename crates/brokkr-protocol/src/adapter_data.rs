@@ -45,7 +45,10 @@ pub use route_credential::{
     ROUTE_CREDENTIAL,
 };
 pub use serving_shape::ServingShape;
-pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
+pub use transcript_kind::{
+    driver_kind, driver_kinds, Kind as TranscriptKind, AGY_CONVERSATIONS_DIR, DSH_ENTRY_PREFIX,
+    DSH_HOMES_DIR,
+};
 pub use version::{
     assess_harness_versions, compare_harness_version, parse_observed_version, recordable_version,
     ObservedVersionReader, VersionCompatibility,

@@ -3,6 +3,17 @@
 
 use super::AdapterKind;
 
+/// Subdirectory under `<HOME>/.local/state/brokkr/` holding staged engine-only
+/// DSH homes (`engine-home-*`, decision 0180).
+pub const DSH_HOMES_DIR: &str = "dsh-homes";
+
+/// Entry-name prefix every engine-only DSH home carries (decision 0180).
+pub const DSH_ENTRY_PREFIX: &str = "engine-home-";
+
+/// Subdirectory under `<HOME>/.local/state/brokkr/` holding kept Antigravity
+/// CLI conversations (`<uuid>/`, #1227, decision 0180).
+pub const AGY_CONVERSATIONS_DIR: &str = "agy-conversations";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     ClaudeSession,
