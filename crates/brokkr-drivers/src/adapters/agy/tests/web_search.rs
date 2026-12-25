@@ -460,7 +460,7 @@ fn rejoined_recording_continues_step_index_without_replaying_prior_calls() {
 
     // Fold the rejoined recording with a rejoin hold (offering CID).
     let fold_rejoin = |stdout: &str, admitted: &'static [&'static str]| -> Vec<Value> {
-        let mut fold = AgyFold::new(FLASH, admitted, &[]);
+        let mut fold = AgyFold::new(FLASH, None, admitted, &[]);
         let mut plan = crate::adapters::LaunchPlan::cold(Vec::new(), "agy-conversation", None);
         plan.rejoining = Some(CID.to_string());
         plan.harness_version = Some("1.5.18".to_string());

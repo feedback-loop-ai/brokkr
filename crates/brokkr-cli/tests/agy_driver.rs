@@ -20,6 +20,8 @@ use serde_json::{json, Value};
 use crate::qoder_driver::env_guard::EnvGuard;
 use crate::qoder_driver::{checkpoints, patch, write, write_mode};
 
+mod launch_refused;
+
 /// Whether `dir` and every directory above it is owned by this user or root,
 /// writable by nobody else (sticky does not exempt), and carries no agy
 /// workspace configuration (#1217).
@@ -360,6 +362,17 @@ fn an_engine_run_of_an_agy_seat_answers_on_its_pin_under_an_engine_home() {
     assert!(succeeded, "the seat's effect succeeded");
 }
 
+fn only_effect_failed(events: &[Value]) -> &Value {
+    let failures: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "effect/failed")
+        .collect();
+    let [failed] = failures[..] else {
+        panic!("not one failed effect: {failures:?}");
+    };
+    failed
+}
+
 #[test]
 fn an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn() {
     let test = "agy_driver::an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn";
@@ -370,12 +383,7 @@ fn an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn() {
     // The driver stops the stream at its init, so the fake delivers nothing.
     let events = engine_run(&root, TOOL_LESS, false);
     assert_eq!(checkpoints(&events), Vec::<&Value>::new());
-    let failures: Vec<&Value> = (events.iter())
-        .filter(|event| event["type"] == "effect/failed")
-        .collect();
-    let [failed] = failures[..] else {
-        panic!("not one failed effect: {failures:?}");
-    };
+    let failed = only_effect_failed(&events);
     let error = failed["payload"]["error"].as_str().unwrap();
     let words = "model_substituted: the seat pinned \"gemini-4-neon\" and agy served \
                  \"gemini-3.8-flash-low\"";

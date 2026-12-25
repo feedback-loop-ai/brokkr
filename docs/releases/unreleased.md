@@ -130,6 +130,15 @@ Changes merged since v0.20.0 that the next release's notes carry.
 
 ## Fixed
 
+- **An Antigravity CLI exit-1 launch refusal names the refused model and
+  effort.** When `agy` exits 1 before any turn (for example on a retired slug
+  such as `gemini-4-argon` or an unsupported `--effort`), `brokkr driver agy`
+  now names the seat's pinned model (and `--effort`, when named) in its
+  `launch_refused` words, masked through the seat's secret bindings before
+  truncation, instead of reporting only "the model or the effort the seat
+  named" (#1563). The 1.5.23 catalogue-removal, Argon-refusal, orchestrator,
+  Opus and Hydrogen effort measurements are recorded in the agy evidence
+  record ([thirteenth measurement](../evidence/adapters/agy-cli-1-5.md#follow-up-on-1523-catalogue-removals-argon-refusals-opus-hydrogen-and-orchestrator-2026-12-04-1563)).
 - **A kept Qoder CLI seat, boxed or not, starts signed in.** Qoder CLI 1.1.92
   keeps its browser login in `~/.qoder/.auth/user` and
   `~/.qoder/.auth/machine_id`, which the driver did not stage, so the seat
