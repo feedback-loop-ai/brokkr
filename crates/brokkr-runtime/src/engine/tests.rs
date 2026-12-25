@@ -3308,6 +3308,28 @@ fn ship_journal_is_a_runtime_read_only_bind_not_a_digested_input() {
 }
 
 #[test]
+fn external_run_state_results_dir_receives_rw_runtime_bind() {
+    use brokkr_hands::hands::{BindMode, HandsSpec};
+
+    let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    set_site_hands(&mut engine.bundle, "work", HandsSpec::default());
+
+    // Default in-workdir state (.forge/results) adds no extra bind.
+    assert!(engine.runtime_hands("work").unwrap().binds.is_empty());
+
+    // Dispatched external per-run state (outside workdir) adds a single Rw bind
+    // for `<state>/results` even before ensure_results_dir creates the directory.
+    let external_state = dir.path().join("external-state/runs/run-42");
+    engine.state = Some(external_state.clone());
+    let expected_results = external_state.join("results");
+
+    let hands = engine.runtime_hands("work").unwrap();
+    assert_eq!(hands.binds.len(), 1);
+    assert_eq!(hands.binds[0].mode, BindMode::Rw);
+    assert_eq!(Path::new(&hands.binds[0].path), expected_results.as_path());
+}
+
+#[test]
 fn chained_ship_receives_journal_bind_while_standalone_custom_ship_does_not() {
     use brokkr_core::chain::{ChainManifestRecord, ChainStageRecord, RecipeOutline};
     use brokkr_hands::hands::{BindMode, HandsSpec};

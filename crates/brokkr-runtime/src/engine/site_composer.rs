@@ -206,8 +206,14 @@ impl SiteComposer {
             .and_then(|expected| {
                 let site = (link, facts);
                 let boxed = (&ctx.bundle.executable, &*ctx.workdir, &*artifacts, reach);
-                let served =
-                    isolation::served(spawn, site, ctx.boundary, boxed, brokers, ctx.container);
+                let served = isolation::served(
+                    spawn,
+                    site,
+                    ctx.boundary,
+                    boxed,
+                    (brokers, hands),
+                    ctx.container,
+                );
                 let serving = served.map_err(|unsealed| unsealed.to_string())?;
                 spawn
                     .seal(expected)

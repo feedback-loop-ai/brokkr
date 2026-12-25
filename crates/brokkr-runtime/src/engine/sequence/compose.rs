@@ -42,7 +42,7 @@ impl Engine {
         } = at;
         let link = selection.get(site);
         self.marks().site(label, gate, link, &mut input);
-        let hands = self.hands_for(label);
+        let hands = self.runtime_hands(label);
         let mut spawn = self.compose_at(
             Some(label),
             crate::engine::AttemptIds::new(effect_id, attempt_id),
