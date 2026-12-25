@@ -1258,62 +1258,41 @@ fn eof_response_upstream_timeout_fails_after_egress() {
     let _ = hang_srv.join();
 }
 
-#[test]
-fn upstream_write_failure_and_deadline_before_first_byte_are_distinguished() {
-    let policy = up_policy();
-
-    // 1. Upstream drops connection during large outbound POST body write -> `UpstreamFailedAfterEgress`.
-    let drop_listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let drop_addr = drop_listener.local_addr().unwrap();
-    let drop_handle = thread::spawn(move || {
-        let (mut stream, _) = drop_listener.accept().unwrap();
-        stream.read_exact(&mut [0]).unwrap();
-    });
-    let routes_w = routes_to("up.example.test", 80, drop_addr);
-    let proxy_w = plain_proxy(policy.clone(), vec![], ProxyConfig::default(), routes_w);
-    let w_addr = loopback_addr(&proxy_w);
-    let big_body = "x".repeat(2 * 1024 * 1024);
-    let big_req = format!(
-        "POST http://up.example.test/big HTTP/1.1\r\nContent-Length: {}\r\n\r\n{big_body}",
-        big_body.len()
-    );
-    let w_resp = send_tcp(w_addr, big_req.as_bytes());
-    assert!(
-        w_resp.starts_with("HTTP/1.1 502 Bad Gateway\r\n"),
-        "{w_resp}"
-    );
-    let _ = drop_handle.join();
-    let w_summary = proxy_w.shutdown();
-    assert_eq!(
-        w_summary.decisions,
-        vec![EgressDecision::UpstreamFailedAfterEgress {
-            target: up_target(),
-            method: HttpMethod::Post,
-            reason: EgressDenyReason::UpstreamProtocolError,
-        }]
-    );
+struct ShutdownAfterBytes<'a> {
+    stream: &'a mut super::tls::UpstreamStream,
+    ctrl: &'a TcpStream,
+    remaining: usize,
 }
 
-fn assert_pre_egress_write_failure(upstream: &mut super::tls::UpstreamStream) {
+impl Write for ShutdownAfterBytes<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.remaining == 0 {
+            return self.stream.write(buf);
+        }
+        let limit = buf.len().min(self.remaining);
+        let written = self.stream.write(&buf[..limit])?;
+        self.remaining -= written;
+        if self.remaining == 0 {
+            self.ctrl.shutdown(Shutdown::Write)?;
+        }
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.stream.flush()
+    }
+}
+
+fn run_client_expecting_502(
+    forward: impl FnOnce(&mut DeadlinedClient, &ProxyState),
+) -> Vec<EgressDecision> {
     let (cl_tcp, mut cl_peer) = tcp_pair();
     let mut fresh_client = DeadlinedClient::new(
         ProxySocket::Tcp(cl_tcp),
         ConnectionDeadline::start(&ProxyConfig::default()),
     );
     let state = test_state(up_policy(), vec![], UpstreamConnector::direct());
-    super::http::forward_connected_upstream(
-        &mut fresh_client,
-        upstream,
-        &state,
-        super::http::OutboundRequest {
-            target: up_target(),
-            method: HttpMethod::Get,
-            head: zeroize::Zeroizing::new(
-                b"GET / HTTP/1.1\r\nHost: up.example.test\r\n\r\n".to_vec(),
-            ),
-            body: zeroize::Zeroizing::new(Vec::new()),
-        },
-    );
+    forward(&mut fresh_client, &state);
     drop(fresh_client);
     let mut cl_seen = Vec::new();
     let _ = cl_peer.read_to_end(&mut cl_seen);
@@ -1322,8 +1301,92 @@ fn assert_pre_egress_write_failure(upstream: &mut super::tls::UpstreamStream) {
         "{}",
         String::from_utf8_lossy(&cl_seen)
     );
+    state.snapshot().decisions
+}
+
+#[test]
+fn upstream_write_failure_and_deadline_before_first_byte_are_distinguished() {
+    // Upstream write fails deterministically after the request head crosses
+    // the egress boundary (`wrote_upstream_bytes() == true`). A valid 200 OK
+    // response is pre-buffered on the peer so falling through to
+    // `relay_response` would return 200 / `Allowed` instead of taking the
+    // post-egress write-failure branch (`502` / `UpstreamFailedAfterEgress`).
+    let (up_tcp, mut up_peer) = tcp_pair();
+    let up_ctrl = up_tcp.try_clone().unwrap();
+    let buffered_response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    up_peer.write_all(buffered_response).unwrap();
+
+    let deadline = ConnectionDeadline::start(&ProxyConfig::default());
+    let mut upstream =
+        super::tls::UpstreamStream::Plain(super::tls::DeadlineTcpStream::new(up_tcp, deadline));
+    assert!(!upstream.wrote_upstream_bytes());
+
+    let head_bytes = b"POST /big HTTP/1.1\r\nHost: up.example.test\r\nContent-Length: 4\r\n\r\n";
+    let body_bytes = b"body";
+    let mut write_err_kind = None;
+    let decisions = run_client_expecting_502(|client, state| {
+        super::http::forward_connected_upstream_with(
+            client,
+            &mut upstream,
+            state,
+            super::http::OutboundRequest {
+                target: up_target(),
+                method: HttpMethod::Post,
+                head: zeroize::Zeroizing::new(head_bytes.to_vec()),
+                body: zeroize::Zeroizing::new(body_bytes.to_vec()),
+            },
+            |stream, head, body| {
+                let mut failing = ShutdownAfterBytes {
+                    stream,
+                    ctrl: &up_ctrl,
+                    remaining: head.len(),
+                };
+                let res = super::http::write_upstream_request(&mut failing, head, body);
+                write_err_kind = res.as_ref().err().map(io::Error::kind);
+                res
+            },
+        );
+    });
+
+    assert_eq!(write_err_kind, Some(io::ErrorKind::BrokenPipe));
+    assert!(upstream.wrote_upstream_bytes());
     assert_eq!(
-        state.snapshot().decisions,
+        decisions,
+        vec![EgressDecision::UpstreamFailedAfterEgress {
+            target: up_target(),
+            method: HttpMethod::Post,
+            reason: EgressDenyReason::UpstreamProtocolError,
+        }]
+    );
+
+    let mut up_seen = Vec::new();
+    up_peer.read_to_end(&mut up_seen).unwrap();
+    assert_eq!(up_seen, head_bytes);
+
+    drop(up_peer);
+    let mut unread_response = Vec::new();
+    upstream.read_to_end(&mut unread_response).unwrap();
+    assert_eq!(unread_response, buffered_response);
+}
+
+fn assert_pre_egress_write_failure(upstream: &mut super::tls::UpstreamStream) {
+    let decisions = run_client_expecting_502(|client, state| {
+        super::http::forward_connected_upstream(
+            client,
+            upstream,
+            state,
+            super::http::OutboundRequest {
+                target: up_target(),
+                method: HttpMethod::Get,
+                head: zeroize::Zeroizing::new(
+                    b"GET / HTTP/1.1\r\nHost: up.example.test\r\n\r\n".to_vec(),
+                ),
+                body: zeroize::Zeroizing::new(Vec::new()),
+            },
+        );
+    });
+    assert_eq!(
+        decisions,
         vec![EgressDecision::Denied {
             target: Some(up_target()),
             reason: EgressDenyReason::UpstreamProtocolError,

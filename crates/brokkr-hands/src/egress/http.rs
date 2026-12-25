@@ -227,13 +227,23 @@ pub(super) fn forward_connected_upstream(
     state: &ProxyState,
     outbound: OutboundRequest,
 ) {
+    forward_connected_upstream_with(client, upstream, state, outbound, write_upstream_request);
+}
+
+pub(super) fn forward_connected_upstream_with(
+    client: &mut DeadlinedClient,
+    upstream: &mut UpstreamStream,
+    state: &ProxyState,
+    outbound: OutboundRequest,
+    write_request: impl FnOnce(&mut UpstreamStream, &[u8], &[u8]) -> io::Result<()>,
+) {
     let OutboundRequest {
         target,
         method,
         head,
         body,
     } = outbound;
-    let send_res = write_upstream_request(upstream, &head, &body);
+    let send_res = write_request(upstream, &head, &body);
     drop(head);
     drop(body);
     if send_res.is_err() {
@@ -691,8 +701,8 @@ pub(super) fn has_bare_ctl(line: &str) -> bool {
     line.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
 }
 
-fn write_upstream_request(
-    upstream: &mut UpstreamStream,
+pub(super) fn write_upstream_request<W: Write + ?Sized>(
+    upstream: &mut W,
     out_head: &[u8],
     body: &[u8],
 ) -> io::Result<()> {
