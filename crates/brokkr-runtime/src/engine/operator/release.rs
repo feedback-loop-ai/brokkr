@@ -45,7 +45,6 @@ pub(super) fn released(
 /// command), concluded (folds and already terminal, so the command alone is
 /// the record), or quarantined (does not fold, so the command alone is the
 /// record and the read-back verifies the chain without folding; #897).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Reading {
     Live,
     Concluded,
@@ -120,8 +119,9 @@ fn journaled(
         Err(StoreError::HeadMoved { .. }) => return Err(moved()),
         written => written?,
     };
-    if read != Reading::Live {
-        return Ok(read);
+    match read {
+        Reading::Live => {}
+        Reading::Concluded | Reading::Quarantined => return Ok(read),
     }
     let (head, cause) = (Head::of(&commanded), commanded.event_id.as_str());
     let payload =

@@ -421,7 +421,7 @@ fn released_in_journal(
                 (&command_id, OperatorCommand::Release, operator, &ts),
                 args,
             );
-            let batch = match read {
+            let batch = match &read {
                 super::release::Reading::Live => {
                     let accepted = seal_disposition(
                         run_id,
@@ -450,8 +450,11 @@ fn released_in_journal(
     );
     attested?;
     let back = journal.load_verified(run_id)?;
-    if read != super::release::Reading::Quarantined {
-        let _ = fold(&back)?;
+    match read {
+        super::release::Reading::Live | super::release::Reading::Concluded => {
+            let _ = fold(&back)?;
+        }
+        super::release::Reading::Quarantined => {}
     }
     let (head_seq, head_hash) = final_head.expect("attested_with ran attest");
     Ok(FencedCommandOutcome::Accepted {
