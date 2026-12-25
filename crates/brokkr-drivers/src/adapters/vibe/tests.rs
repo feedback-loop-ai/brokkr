@@ -344,13 +344,13 @@ fn export_verification_pins_schema_version_session_exit_usage_and_model() {
         Err(TurnError::SchemaVersion(2))
     ));
     let mut wrong_version = value.clone();
-    wrong_version["vibe_version"] = json!("3.2.8");
+    wrong_version["vibe_version"] = json!("4.0.0");
     assert!(matches!(
         export_from(&wrong_version),
         Err(TurnError::Version {
             ref found,
             measured
-        }) if found == "3.2.8" && measured == "3.2.7"
+        }) if found == "4.0.0" && measured == "3.2.7"
     ));
     assert!(matches!(
         export_from(&json!({"x": 1})),
@@ -1564,19 +1564,69 @@ fn kept_rejoin_version_drift_declines_cold_and_refuses_the_discordant_export() {
     let fixture = KeptFixture::new();
     let (session, kept_home) = fixture.cold_and_clear_result();
     let mut export = valid_export();
-    export["vibe_version"] = json!("3.2.8");
+    export["vibe_version"] = json!("4.0.0");
     write_template(&fixture.case, &export);
     let rejoin = fixture.rejoin_input(&session, &kept_home);
-    let (result, _) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.8"));
+    let (result, _) = fixture.invoke_turn(&rejoin, Some(&session), Some("4.0.0"));
     assert!(matches!(
         result,
         Err(TurnError::Version { found, measured })
-            if found == "3.2.8" && measured == "3.2.7"
+            if found == "4.0.0" && measured == "3.2.7"
     ));
     assert_ne!(
         fs::read_to_string(fixture.case.root.join("seen-session")).unwrap(),
         session
     );
+}
+
+#[test]
+fn kept_rejoin_same_major_patch_declines_to_cold_and_accepts_schema_v1_export() {
+    let fixture = KeptFixture::new();
+    let (session, kept_home) = fixture.cold_and_clear_result();
+    let mut export = valid_export();
+    export["vibe_version"] = json!("3.2.9");
+    write_template(&fixture.case, &export);
+    let rejoin = fixture.rejoin_input(&session, &kept_home);
+    let (result, _) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
+    let invocation = result.expect("same-major 3.2.9 cold fallback should accept schema 1 export");
+    assert_eq!(invocation.exit_code, 0);
+    assert_ne!(
+        fs::read_to_string(fixture.case.root.join("seen-session")).unwrap(),
+        session
+    );
+}
+
+#[test]
+fn export_version_accepts_same_major_newer_and_refuses_incompatible() {
+    let base = valid_export();
+    for accepted in ["3.2.7", "3.2.9", "3.3.0"] {
+        let mut export = base.clone();
+        export["vibe_version"] = json!(accepted);
+        assert_eq!(export_from(&export).unwrap().vibe_version, accepted);
+    }
+    for rejected in [
+        "3.2.6",
+        "2.9.9",
+        "4.0.0",
+        "3.2.9-rc.1",
+        "3",
+        "3.2",
+        "3.2.",
+        "3.2.9.0",
+        "a.2.7",
+        "3.2.99999999999999999999999999",
+    ] {
+        let mut export = base.clone();
+        export["vibe_version"] = json!(rejected);
+        assert!(matches!(
+            export_from(&export),
+            Err(TurnError::Version {
+                ref found,
+                measured
+            }) if found == rejected && measured == "3.2.7"
+        ));
+    }
+    assert!(!super::export::export_version_compatible("3.2.7", "bad"));
 }
 
 #[test]
