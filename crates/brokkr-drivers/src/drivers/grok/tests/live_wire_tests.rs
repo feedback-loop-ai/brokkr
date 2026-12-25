@@ -66,6 +66,30 @@ pub(super) fn ruled_tool_rows(row: &Value) -> Vec<Value> {
             ruled.push(row);
         }
     }
+    if row["tool_call"]["function"]["name"] == "todo_write" {
+        for arguments in [
+            json!({"todos": [{"id": "1"}]}),
+            json!({"todos": [{"id": "1", "content": null, "status": null}], "merge": false}),
+        ] {
+            let mut row = row.clone();
+            row["tool_call"]["function"]["arguments"] = json!(arguments.to_string());
+            ruled.push(row);
+        }
+        if row["subtype"] == "completed" {
+            let mut without_priority = row.clone();
+            let updated =
+                &mut without_priority["tool_call"]["function"]["result"]["success"]["TodosUpdated"];
+            updated["todos"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("priority");
+            updated["state"]["todos"]["1"]
+                .as_object_mut()
+                .unwrap()
+                .remove("priority");
+            ruled.push(without_priority);
+        }
+    }
     if row["type"] == "tool_call" && row["subtype"] == "completed" {
         ruled.extend(ruled_results(row));
     }
@@ -149,6 +173,12 @@ fn grok_live_tool_rows_answer_and_page_arguments_bind_the_history() {
             (Step::ItemCompleted, "run_terminal_command"),
             (Step::ItemStarted, "grep"),
             (Step::ItemCompleted, "grep"),
+            (Step::ItemStarted, "todo_write"),
+            (Step::ItemCompleted, "todo_write"),
+            (Step::ItemCompleted, "list_dir"),
+            (Step::ItemCompleted, "search_replace"),
+            (Step::ItemCompleted, "search_replace"),
+            (Step::ItemCompleted, "write"),
         ]
     );
 
@@ -210,6 +240,7 @@ fn grok_every_admitted_tool_may_end_in_an_error_and_the_turn_goes_on() {
         ("seat-hook-gate.ndjson", 11, "shellToolCall"),
         ("seat-hook-gate.ndjson", 31, "function"),
         ("live-tool-rows.ndjson", 5, "function"),
+        ("live-tool-rows.ndjson", 7, "function"),
         ("l1-perm-acceptedits.ndjson", 11, "function"),
     ] {
         let text = String::from_utf8(record(name)).unwrap();
@@ -372,7 +403,7 @@ fn grok_grep_that_matched_answers_and_every_other_result_shape_is_refused() {
 
 #[test]
 fn grok_unrecorded_function_tools_stay_refused_at_their_start() {
-    for name in ["glob", "write_file", "todo_write", "web_fetch"] {
+    for name in ["glob", "write_file", "monitor", "web_fetch"] {
         let mut rows = live_grep_rows();
         for row in &mut rows {
             row["tool_call"]["function"]["name"] = json!(name);
