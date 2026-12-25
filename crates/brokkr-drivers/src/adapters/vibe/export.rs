@@ -12,12 +12,36 @@ use crate::drivers::vibe::VERSION;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
+pub(super) fn export_version_compatible(found: &str, measured: &str) -> bool {
+    let Some((f_maj, f_min, f_pat)) = parse_release_semver(found) else {
+        return false;
+    };
+    let Some((m_maj, m_min, m_pat)) = parse_release_semver(measured) else {
+        return false;
+    };
+    f_maj == m_maj && (f_min, f_pat) >= (m_min, m_pat)
+}
+
+fn parse_release_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.split('.');
+    let major = parse_numeric_part(parts.next()?)?;
+    let minor = parse_numeric_part(parts.next()?)?;
+    let patch = parse_numeric_part(parts.next()?)?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn parse_numeric_part(part: &str) -> Option<u64> {
+    (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| part.parse().ok())
+        .flatten()
+}
+
 pub(super) fn read_export(bytes: &[u8]) -> Result<Export, TurnError> {
     let export = parse_export(bytes).map_err(|_| TurnError::Export)?;
     if export.schema_version != 1 {
         return Err(TurnError::SchemaVersion(export.schema_version));
     }
-    if export.vibe_version != VERSION {
+    if !export_version_compatible(&export.vibe_version, VERSION) {
         return Err(TurnError::Version {
             found: export.vibe_version.clone(),
             measured: VERSION,
