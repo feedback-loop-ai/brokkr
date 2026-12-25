@@ -236,15 +236,24 @@ pub fn pass_in(
 ) -> Result<Swept, SweepError> {
     // #1091 ar14, L1: a seat tree is removed only from its admitted root's
     // held descriptor, its chain reached following no link.
-    pass_with(store, held, same_device, hands::remove_seat_tree, state)
+    pass_with(
+        store,
+        held,
+        hands_tmp(),
+        same_device,
+        hands::remove_seat_tree,
+        state,
+    )
 }
 
-/// [`pass_in`], with the walk and the device check a test drives: the seams
-/// 5c1's removal walk has, so a foreign device and a partial removal are
-/// provable on one host.
+/// [`pass_in`], with the temporary directory, the walk and the device check
+/// a test drives: the seams 5c1's removal walk and the hands reaper have, so
+/// a foreign device, a partial removal and any `TMPDIR` are provable on one
+/// host without mutating the process environment.
 fn pass_with(
     store: &mut Store,
     held: &Dispatcher,
+    tmp: Result<PathBuf, KeptReason>,
     device_of: impl Fn(&Path, u64) -> u64,
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
     state: Option<Workspace<'_>>,
@@ -270,7 +279,7 @@ fn pass_with(
     // The reaper removes every tree it finds before the pass can record
     // one, so a pass that has already refused a record does not start it.
     if refusal.is_none() {
-        pass_hands(store, held, state, (&mut swept, &mut refusal));
+        pass_hands(store, held, tmp, state, (&mut swept, &mut refusal));
     }
     match refusal {
         Some(cause) => Err(SweepError::Record {
@@ -416,13 +425,14 @@ fn record_removal(
 fn pass_hands(
     store: &mut Store,
     held: &Dispatcher,
+    tmp: Result<PathBuf, KeptReason>,
     state: Option<Workspace<'_>>,
     (swept, refusal): (&mut Swept, &mut Option<String>),
 ) {
     // #1091 ar12, H3: the temporary directory is admitted by the reaper;
     // ar15, H1: one at an old layout position is never reaped.
-    let tmp = match hands_tmp() {
-        Ok(_) => Some(hands::reap_dead_sessions()),
+    let tmp = match tmp {
+        Ok(tmp) => Some(hands::reap_dead_sessions_under(&tmp)),
         Err(reason) => {
             swept.hands = Some(reason);
             None
@@ -661,7 +671,13 @@ fn plan_hands_with(listed: impl Iterator<Item = hands::Listed>, swept: &mut Swep
 /// process's own directory, and a non-UTF-8 one cannot be a seat tree the
 /// journal names. Unset or empty is the platform's `/tmp`.
 fn hands_tmp() -> Result<PathBuf, KeptReason> {
-    let value = match std::env::var_os("TMPDIR").filter(|value| !value.is_empty()) {
+    hands_tmp_from(std::env::var_os("TMPDIR"))
+}
+
+/// [`hands_tmp`] over a supplied `TMPDIR` value, so tests exercise every
+/// refusal and default without mutating the process environment.
+fn hands_tmp_from(value: Option<std::ffi::OsString>) -> Result<PathBuf, KeptReason> {
+    let value = match value.filter(|value| !value.is_empty()) {
         Some(value) => value,
         None => return Ok(PathBuf::from("/tmp")),
     };

@@ -25,8 +25,6 @@ use brokkr_store::{Store, Swept as Closed};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use crate::env_guard::EnvGuard;
-
 use super::*;
 use crate::engine::{Cause, Named};
 use crate::envelope_builder::EnvelopeBuilder;
@@ -37,20 +35,6 @@ const RUN2: &str = "run-sweep-two";
 const EFFECT: &str = "effect-sweep";
 const ATTEMPT: &str = "11111111-1111-4111-8111-111111111111";
 const ATTEMPT2: &str = "22222222-2222-4222-8222-222222222222";
-
-/// A machine of the test's own: the environment held for the test's whole
-/// body, with `TMPDIR` at a directory the test owns, so the hands half
-/// reads and reaps nothing of the host's.
-fn own_temp() -> (EnvGuard, PathBuf) {
-    let mut env = EnvGuard::lock();
-    // Kept, not deleted: another test's `tempfile::tempdir()` can stand
-    // inside this one while the guard holds `TMPDIR`, and deleting it
-    // would take that test's journal with it.
-    let tmp = tempfile::tempdir().unwrap().keep();
-    let tmp = std::fs::canonicalize(&tmp).unwrap();
-    env.set("TMPDIR", &tmp);
-    (env, tmp)
-}
 
 fn journal(dir: &Path) -> Store {
     Store::open(&dir.join("forge.db")).unwrap()
@@ -270,12 +254,50 @@ fn seat(store: &mut Store, run: &str, effect: &str, attempt: &str, root: &Path) 
     store.record_seat_tree(run, effect, attempt, root).unwrap();
 }
 
-/// Take the journal as the pass's dispatcher, run one pass, and hand back
-/// the generation the holder row recorded.
-fn pass_one(store: &mut Store) -> (Swept, i64) {
-    let held = crate::dispatch::take_dispatch(store).unwrap().unwrap();
+/// [`pass_in`] with an explicit temporary directory, so tests never mutate
+/// the process's `TMPDIR`.
+fn pass_in_tmp(
+    store: &mut Store,
+    held: &Dispatcher,
+    tmp: Result<PathBuf, KeptReason>,
+    state: Option<Workspace<'_>>,
+) -> Result<Swept, SweepError> {
+    pass_with(
+        store,
+        held,
+        tmp,
+        super::same_device,
+        hands::remove_seat_tree,
+        state,
+    )
+}
+
+/// [`plan`] with an explicit temporary directory, so tests never mutate the
+/// process's `TMPDIR`.
+fn plan_in_tmp(
+    store: &Store,
+    tmp: Result<PathBuf, KeptReason>,
+    state: Option<Workspace<'_>>,
+) -> Result<Swept, SweepError> {
+    plan_with(
+        store,
+        tmp,
+        super::same_device,
+        hands::count_seat_tree,
+        state,
+    )
+}
+
+/// Take the journal as the pass's dispatcher, run one pass against the
+/// fixture's own temporary directory, and hand back the generation the
+/// holder row recorded.
+fn pass_one(fixture: &mut Fixture) -> (Swept, i64) {
+    let held = held(fixture);
     let generation = held.generation.0;
-    (pass_in(store, &held, None).unwrap(), generation)
+    (
+        pass_in_tmp(&mut fixture.store, &held, Ok(fixture.tmp.clone()), None).unwrap(),
+        generation,
+    )
 }
 
 /// The bytes `tree` holds, counted before a pass removes it.
@@ -318,7 +340,15 @@ fn walk(
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
 ) -> Swept {
     let held = held(fixture);
-    pass_with(&mut fixture.store, &held, device_of, remove, None).unwrap()
+    pass_with(
+        &mut fixture.store,
+        &held,
+        Ok(fixture.tmp.clone()),
+        device_of,
+        remove,
+        None,
+    )
+    .unwrap()
 }
 
 /// The one reason a pass kept a tree.
@@ -338,7 +368,7 @@ fn kept_reasons(swept: &Swept) -> Vec<KeptReason> {
 
 /// Run a pass and hand back the one reason it kept the tree for.
 fn kept_after_pass(fixture: &mut Fixture) -> KeptReason {
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(fixture);
     kept_reason(&swept).clone()
 }
 
@@ -353,7 +383,7 @@ fn kept(fixture: &mut Fixture, tree: &Path, reason: KeptReason) {
 /// recorded no sweep.
 fn kept_saying(fixture: &mut Fixture, tree: &Path, reason: KeptReason, words: &str) {
     assert!(tree.exists());
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(fixture);
     assert_eq!(kept_reason(&swept), &reason);
     assert_eq!(swept.kept()[0].reason(), words);
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
@@ -362,7 +392,7 @@ fn kept_saying(fixture: &mut Fixture, tree: &Path, reason: KeptReason, words: &s
 /// Run a pass under the journal's own dispatcher and hand back its refusal.
 fn pass_refusal(fixture: &mut Fixture) -> SweepError {
     let held = held(fixture);
-    pass_in(&mut fixture.store, &held, None).unwrap_err()
+    pass_in_tmp(&mut fixture.store, &held, Ok(fixture.tmp.clone()), None).unwrap_err()
 }
 
 /// Make every `tree_sweeps` insert fail, so a complete removal's record
@@ -433,20 +463,27 @@ struct Fixture {
     tmp: PathBuf,
     store: Store,
     root: PathBuf,
-    _env: EnvGuard,
+    _dir: tempfile::TempDir,
 }
 
 impl Fixture {
     fn new() -> Fixture {
-        let (env, tmp) = own_temp();
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = std::fs::canonicalize(dir.path()).unwrap();
         let store = journal(&tmp);
         let root = scratch(&tmp.join("run"));
         Fixture {
             tmp,
             store,
             root,
-            _env: env,
+            _dir: dir,
         }
+    }
+
+    /// Dry-run plan against this fixture's own temporary directory, never the
+    /// process's `TMPDIR`.
+    fn plan(&self, state: Option<Workspace<'_>>) -> Result<Swept, SweepError> {
+        plan_in_tmp(&self.store, Ok(self.tmp.clone()), state)
     }
 
     fn opened(&mut self, run: &str) {
@@ -486,7 +523,7 @@ fn a_closed_effects_tree_goes_with_its_bytes_and_the_generation() {
     let mut fixture = Fixture::new();
     let (tree, freed) = fixture.closed(ATTEMPT);
 
-    let (swept, generation) = pass_one(&mut fixture.store);
+    let (swept, generation) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     let removal = removed(&swept);
@@ -603,7 +640,7 @@ fn two_roots_in_one_run_keep_both_trees() {
     let first = fixture.seated(RUN, ATTEMPT, &one);
     let second = fixture.seated(RUN, ATTEMPT2, &two);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(first.exists());
     assert!(second.exists());
@@ -620,13 +657,13 @@ fn a_later_row_naming_another_root_keeps_the_runs_first_tree() {
     failed_then_succeeded(&mut fixture);
     let one = scratch(&fixture.tmp.join("one"));
     let first = fixture.seated(RUN, ATTEMPT2, &one);
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
     assert!(!first.exists(), "the succeeded attempt's first row goes");
     assert_eq!(swept.removed().len(), 1);
 
     let two = scratch(&fixture.tmp.join("two"));
     let second = fixture.seated(RUN, ATTEMPT, &two);
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(second.exists());
     assert_eq!(
@@ -828,7 +865,7 @@ fn an_absent_path_closes_with_bytes_null() {
     let mut fixture = Fixture::new();
     gone_succeeded_on_completed(&mut fixture);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert_eq!(swept.freed(), 0);
     let seq = fixture.store.seat_trees(RUN).unwrap()[0].seq;
@@ -848,7 +885,7 @@ fn a_failed_attempt_whose_tree_is_gone_closes_its_row_as_gone() {
     failed_on_completed(&mut fixture.store, RUN, ATTEMPT);
     seat(&mut fixture.store, RUN, EFFECT, ATTEMPT, &fixture.root);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(swept.kept().is_empty());
     closed_gone(&fixture, &swept);
@@ -864,7 +901,7 @@ fn an_absent_tree_of_an_unended_attempt_is_kept() {
     completed(&mut fixture.store, RUN);
     seat(&mut fixture.store, RUN, EFFECT, ATTEMPT, &fixture.root);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(swept.removed().is_empty());
     assert_eq!(kept_reason(&swept), &KeptReason::NoTerminalEvent);
@@ -882,7 +919,7 @@ fn a_pass_over_a_completed_run_appends_no_event() {
     let tree = fixture.here(RUN, ATTEMPT);
     let before = fixture.store.load(RUN).unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     assert_eq!(swept.removed().len(), 1);
@@ -900,7 +937,7 @@ fn a_hands_tree_whose_owner_lives_is_kept() {
     let tree = hands_tree(&fixture.tmp, std::process::id(), "live");
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(tree.exists());
     assert!(swept.removed().is_empty());
@@ -914,7 +951,7 @@ fn a_dead_owners_free_hands_tree_is_recorded_as_hands() {
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     let freed = bytes(&tree);
 
-    let (swept, generation) = pass_one(&mut fixture.store);
+    let (swept, generation) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     let removal = removed(&swept);
@@ -932,7 +969,7 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
     let mut fixture = Fixture::new();
     let tree = hands_tree(&fixture.tmp, exited_pid(), "lockless");
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(tree.exists());
     assert_eq!(swept.kept().len(), 1);
@@ -945,13 +982,15 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
-/// A dead owner's free tree in `sessions`, `TMPDIR` naming it, and one pass
-/// of the dispatcher's sweep: the tree, and what the pass did.
+/// A dead owner's free tree in `sessions`, the temporary directory naming
+/// it, and one pass of the dispatcher's sweep: the tree, and what the pass
+/// did.
 fn swept_from_tmpdir(fixture: &mut Fixture, sessions: &Path) -> (PathBuf, Swept) {
     let tree = hands_tree(sessions, exited_pid(), "dead");
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
-    fixture._env.set("TMPDIR", sessions);
-    (tree, pass_one(&mut fixture.store).0)
+    let held = held(fixture);
+    let swept = pass_in_tmp(&mut fixture.store, &held, Ok(sessions.to_path_buf()), None).unwrap();
+    (tree, swept)
 }
 
 /// #1091 ar15, H1: the dispatcher's sweep never reaps a `TMPDIR` at an old
@@ -998,14 +1037,14 @@ fn a_dry_run_and_a_pass_name_a_kept_lockless_hands_tree_alike() {
         tree.display()
     );
 
-    let planned = plan(&fixture.store, None).unwrap();
+    let planned = fixture.plan(None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(
         planned.lines_with(safe, true),
         format!("{line}sweep: would free 0 bytes\n")
     );
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
     assert!(tree.exists());
     assert_eq!(swept.kept(), planned.kept());
     assert_eq!(
@@ -1025,7 +1064,7 @@ fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let freed = bytes(&tree);
     seat(&mut fixture.store, RUN2, EFFECT, ATTEMPT2, &fixture.root);
 
-    let plan = plan(&fixture.store, None).unwrap();
+    let plan = fixture.plan(None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed().len(), 2);
@@ -1042,7 +1081,7 @@ fn a_dry_run_lists_a_dead_hands_tree_with_its_size() {
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     let freed = bytes(&tree);
 
-    let plan = plan(&fixture.store, None).unwrap();
+    let plan = fixture.plan(None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed()[0].path, tree);
@@ -1086,7 +1125,8 @@ fn a_queue_that_does_not_record_sweeps_refuses_the_removal() {
         .execute_batch("UPDATE meta SET value = '5' WHERE key = 'queue_schema';")
         .unwrap();
 
-    let refused = pass_in(&mut fixture.store, &held, None).unwrap_err();
+    let refused =
+        pass_in_tmp(&mut fixture.store, &held, Ok(fixture.tmp.clone()), None).unwrap_err();
 
     assert!(!tree.exists());
     assert_eq!(record_refusal(&refused).removed()[0].path, tree);
@@ -1161,7 +1201,7 @@ fn a_run_that_does_not_load_keeps_its_row() {
         )
         .unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(tree.exists());
     assert_eq!(swept.kept()[0].reason, KeptReason::RunCannotBeRead);
@@ -1190,7 +1230,7 @@ fn a_run_that_does_not_fold_keeps_its_row() {
     )
     .unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(tree.exists());
     assert_eq!(swept.kept()[0].reason, KeptReason::RunDoesNotFold);
@@ -1239,7 +1279,7 @@ fn a_row_the_checks_should_refuse_is_kept_by_its_shape() {
     }
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(
@@ -1429,7 +1469,7 @@ fn a_conclude_closing_a_live_attempt_keeps_its_tree() {
     };
     crate::engine::conclude(&mut fixture.store, &by, RUN, &named).unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     let killed = child.kill();
     let reaped = child.wait();
@@ -1506,7 +1546,7 @@ fn two_attempts_of_one_effect_sweep_only_the_succeeded_one() {
     let first = fixture.seated(RUN, ATTEMPT, &root);
     let second = fixture.seated(RUN, ATTEMPT2, &root);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(first.exists());
     assert!(!second.exists());
@@ -1529,7 +1569,7 @@ fn a_driver_written_succeeded_in_a_closed_effect_goes_with_its_bytes() {
     let tree = fixture.here(RUN, ATTEMPT);
     let freed = bytes(&tree);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     assert_eq!(swept.removed().len(), 1);
@@ -1552,7 +1592,7 @@ fn an_indeterminate_keeps_its_tree_with_and_without_evidence() {
         trees.push(fixture.here(run, attempt));
     }
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(trees.iter().all(|tree| tree.exists()));
     assert_eq!(swept.kept().len(), 2);
@@ -1572,7 +1612,7 @@ fn a_succeeded_event_names_the_effect_the_fold_read() {
     succeeded(&mut fixture.store, RUN, ATTEMPT);
     let tree = fixture.here(RUN, ATTEMPT);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     assert_eq!(swept.removed().len(), 1);
@@ -1605,7 +1645,7 @@ fn a_relative_root_ending_in_scratch_is_kept() {
     )
     .unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert_eq!(
         kept_reasons(&swept),
@@ -1625,13 +1665,13 @@ fn a_gone_root_keeps_its_row_until_the_root_is_recreated() {
     let tree = fixture.here(RUN, ATTEMPT);
     std::fs::remove_dir_all(&fixture.root).unwrap();
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     kept_root_gone(&swept);
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 
     std::fs::create_dir_all(&fixture.root).unwrap();
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(!tree.exists());
     assert_eq!(swept.removed()[0].bytes, None);
@@ -1643,8 +1683,8 @@ fn a_gone_root_keeps_its_row_until_the_root_is_recreated() {
 }
 
 /// A `TMPDIR` that is relative or not UTF-8 refuses the hands half before
-/// it reads a tree, and says why. A good `TMPDIR` is tested by every hands
-/// case above.
+/// it reads a tree, and says why. Unset or empty `TMPDIR` resolves to `/tmp`,
+/// and an absolute UTF-8 `TMPDIR` is accepted.
 #[test]
 fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
     let dir = tempfile::tempdir().unwrap();
@@ -1660,30 +1700,29 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
         ),
     ];
     for (value, reason) in cases {
-        let mut env = EnvGuard::lock();
-        env.set("TMPDIR", &value);
-        let plan = plan(&store, None).unwrap();
+        let tmp = hands_tmp_from(Some(value));
+        assert_eq!(tmp, Err(reason.clone()));
+        let plan = plan_in_tmp(&store, tmp.clone(), None).unwrap();
         assert_eq!(plan.hands, Some(reason.clone()));
         assert!(plan.removed().is_empty());
         assert!(plan.kept().is_empty());
         let said = plan.lines_with(safe, true);
         assert!(said.contains("sweep: hands trees kept: "), "{said}");
-        if matches!(reason, KeptReason::Tmpdir(TmpdirReason::Relative)) {
-            let held = crate::dispatch::take_dispatch(&mut store).unwrap().unwrap();
-            let swept = pass_in(&mut store, &held, None).unwrap();
-            assert_eq!(
-                swept.hands,
-                Some(KeptReason::Tmpdir(TmpdirReason::Relative))
-            );
-            assert!(swept.removed().is_empty());
-        }
-        drop(env);
+        let held = crate::dispatch::take_dispatch(&mut store).unwrap().unwrap();
+        let swept = pass_in_tmp(&mut store, &held, tmp, None).unwrap();
+        assert_eq!(swept.hands, Some(reason));
+        assert!(swept.removed().is_empty());
+        assert!(swept.kept().is_empty());
     }
-    let mut env = EnvGuard::lock();
-    env.remove("TMPDIR");
-    let plan = plan(&store, None).unwrap();
+    assert_eq!(hands_tmp_from(None), Ok(PathBuf::from("/tmp")));
+    assert_eq!(
+        hands_tmp_from(Some(OsString::new())),
+        Ok(PathBuf::from("/tmp"))
+    );
+    let good = hands_tmp_from(Some(dir.path().as_os_str().to_os_string()));
+    assert_eq!(good, Ok(dir.path().to_path_buf()));
+    let plan = plan_in_tmp(&store, good, None).unwrap();
     assert_eq!(plan.hands, None);
-    drop(env);
 }
 
 /// A record refusal after a complete removal carries the report of every
@@ -1877,8 +1916,6 @@ fn insert_unchecked_seat_tree(store: &Store, run_id: &str, attempt_id: &str, roo
 
 #[test]
 fn dispatched_keyed_roots_discovers_xdg_state_and_canonical_home_dirs() {
-    // Hold the environment guard so sibling tests mutating TMPDIR cannot race with tempdir().
-    let _env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path().join("home");
     let xdg_real = dir.path().join("xdg-real");
