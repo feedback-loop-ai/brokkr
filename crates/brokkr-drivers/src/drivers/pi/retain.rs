@@ -131,16 +131,18 @@ impl Publication {
             .version
             .clone()
             .map(|version| Self::confirmed_root(session, version));
-        let launch = hold.build_launch_row(offered.is_some(), root.as_ref(), Some(&address));
+        let launch = hold.settle(root, Some(address));
+        let transcript_row = transcript.emitted();
         if masks(AdapterKind::Pi, &launch, bindings)
-            || masks(AdapterKind::Pi, &transcript.emitted(), bindings)
+            || masks(AdapterKind::Pi, &transcript_row, bindings)
         {
             return Err(LaunchError::MaskedAddress);
         }
         Ok(Prepared {
             hold,
             transcript,
-            root,
+            transcript_row,
+            launch,
         })
     }
 }
@@ -148,16 +150,14 @@ impl Publication {
 struct Prepared {
     hold: LaunchHold,
     transcript: Transcript,
-    root: Option<RootSession>,
+    transcript_row: Emitted,
+    launch: Emitted,
 }
 
 impl Prepared {
-    fn send(mut self, cold: Option<Session>, emit: &mut dyn FnMut(&Emitted)) -> Published {
-        emit(&self.transcript.emitted());
-        self.hold
-            .publish_settled(self.root, Some(self.transcript.value()), &mut |row| {
-                emit(row)
-            });
+    fn send(self, cold: Option<Session>, emit: &mut dyn FnMut(&Emitted)) -> Published {
+        emit(&self.transcript_row);
+        emit(&self.launch);
         Published {
             cold,
             hold: self.hold,
@@ -165,3 +165,6 @@ impl Prepared {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

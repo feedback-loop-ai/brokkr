@@ -9,7 +9,6 @@ use thiserror::Error;
 use brokkr_protocol::adapter_data::AdapterKind;
 
 use crate::adapters::resume_gate::{resume_gate, standing_markers, ResumeGate};
-use crate::adapters::row::Ident;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::{originating_harness_version, probe, LaunchHold, LaunchPlan, RootSession};
 use crate::secret::BoundSecret;
@@ -207,18 +206,15 @@ pub(crate) fn track_launch<T>(
     (outcome, started)
 }
 
-/// Publish one confirmed launch and its transcript row through the shared
-/// keep boundary, so every kept driver settles the two in one order.
+/// Publish one checked settled launch row and its transcript row through the
+/// shared keep boundary, so every kept driver emits the two in one order
+/// without rebuilding the launch row.
 pub(crate) fn settle_launch(
-    hold: &mut LaunchHold,
+    launch: &Emitted,
     transcript: &mut Transcript,
-    root: Option<RootSession>,
-    address: Option<serde_json::Value>,
-    id: &str,
     session_meta: &mut Map<String, serde_json::Value>,
     emit: &mut dyn FnMut(&Emitted),
 ) {
-    hold.confirm_deferred(&Ident::from_offered(id));
-    hold.publish_settled(root, address, &mut |row| emit(row));
+    emit(launch);
     transcript.finish(session_meta, &mut |row| emit(row));
 }

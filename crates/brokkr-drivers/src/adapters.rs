@@ -978,17 +978,19 @@ impl LaunchHold {
         self.plan.refusal.is_some()
     }
 
-    /// Publish a launch whose `root_session` and `transcript` address were
-    /// settled after the turn finished keeping its state (`agy`, #1227).
-    pub(crate) fn publish_settled(
-        &mut self,
-        root: Option<RootSession>,
-        address: Option<Value>,
-        emit: &mut impl FnMut(&Emitted),
-    ) {
+    /// Settle a launch whose `root_session` and `transcript` address were
+    /// determined after the turn finished keeping its state (`agy`, #1227),
+    /// recording them on the hold and building the `harness-started` row once
+    /// so callers check and emit that very value.
+    pub(crate) fn settle(&mut self, root: Option<RootSession>, address: Option<Value>) -> Emitted {
         self.confirmed = root;
         self.address = address;
-        self.publish(self.outcome == Some(Confirmation::Resumed), emit);
+        self.published = true;
+        self.build_launch_row(
+            self.outcome == Some(Confirmation::Resumed),
+            self.confirmed.as_ref(),
+            self.address.as_ref(),
+        )
     }
 
     /// The harness named its session. This is the ONLY door through
