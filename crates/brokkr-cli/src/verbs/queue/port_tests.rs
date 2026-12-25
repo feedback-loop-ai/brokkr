@@ -96,7 +96,8 @@ fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
 fn unjudged_notice(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
-         `judge`, `move`, `hold`, `release`, `drop` and `merged` act on the SQLite journal only\n"
+         its entry ids are not accepted by `judge`, `move`, `hold`, `release`, `drop` and \
+         `merged`, which act on the SQLite journal only\n"
     )
 }
 
@@ -104,7 +105,8 @@ fn unjudged_notice(label: &str) -> String {
 fn unjudged_notice_pg(label: &str) -> String {
     format!(
         "{label}: admission is not judged over this backend; the queue is shown as stored, and \
-         `judge`, `move`, `hold`, `release` and `drop` act on the SQLite journal only\n"
+         its entry ids are not accepted by `judge`, `move`, `hold`, `release` and `drop`, which \
+         act on the SQLite journal only\n"
     )
 }
 
@@ -587,7 +589,7 @@ fn mapped_host_with_entry() -> (Host, PathBuf, String, PathBuf) {
 fn refused_commands(target: &str) -> impl Iterator<Item = &'static [&'static str]> {
     JOURNAL_COMMANDS
         .into_iter()
-        .chain(target.starts_with("fs:").then_some(MERGE_COMMAND))
+        .chain((!target.starts_with("postgres://")).then_some(MERGE_COMMAND))
 }
 
 fn assert_all_refused_with_flag(ws: &Path, targets: &[(&str, String)]) {
@@ -658,7 +660,23 @@ fn queue_merged_records_on_the_selected_postgres_store() {
         .unwrap();
 
     let args = [MERGE_COMMAND, &["--store", &target]].concat();
-    assert_eq!(queue_of(ws, &args).unwrap(), ExitCode::SUCCESS);
+    let QueueCmd::Merged(merged_args) = parsed(&args) else {
+        unreachable!("parsed as merged")
+    };
+    let mut stderr = Vec::new();
+    assert_eq!(
+        change(ws, merged_args, QueueCommand::Merged, &mut stderr).unwrap(),
+        ExitCode::SUCCESS
+    );
+    let said = String::from_utf8(stderr).unwrap();
+    let cfg = srv.config();
+    let redacted = cfg.redacted_url();
+    let pw = cfg.password.as_deref().expect("mock pg password");
+    assert!(!pw.is_empty() && !said.contains(pw), "{said}");
+    assert_eq!(
+        said,
+        format!("recorded queue entry 1 merged in {redacted}\n")
+    );
     assert_eq!(
         pg.queue_entry(id).unwrap().state,
         EntryState::Claimed {
@@ -1304,12 +1322,26 @@ fn repin_releases_latched_entry_over_fs_and_postgres_stores() {
             "port_pass must latch realm drift on {target}"
         );
 
-        let code = queue_of(
-            ws,
-            &["repin", "1", "--reason", "accept drift", "--store", target],
-        )
-        .unwrap();
+        let QueueCmd::Repin(repin_args) =
+            parsed(&["repin", "1", "--reason", "accept drift", "--store", target])
+        else {
+            unreachable!("parsed as repin")
+        };
+        let mut stderr = Vec::new();
+        let code = repin(ws, repin_args, &mut stderr).unwrap();
         assert_eq!(code, Exit::Completed.into());
+        let expected_target = match &port_target {
+            PortTarget::Fs(dir) => format!("fs:{}", dir.display()),
+            PortTarget::Postgres(cfg) => cfg.redacted_url(),
+            PortTarget::Http(_) => unreachable!("only fs and pg cases"),
+        };
+        let said = String::from_utf8(stderr).unwrap();
+        assert!(
+            said.starts_with(&format!(
+                "re-pinned queue entry 1 to the realms map on disk in {expected_target}, accepting: "
+            )),
+            "repin over {target} must name its store target: {said}"
+        );
         let after = journal.coordination().queue_entry(entry).unwrap();
         assert!(
             after.latch.is_none(),
