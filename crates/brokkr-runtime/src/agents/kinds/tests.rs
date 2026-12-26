@@ -1084,7 +1084,7 @@ fn drive_agy_keep_with_secret(secret_value: &str) -> (bool, Vec<Value>) {
     const UUID: &str = "11111111-2222-3333-4444-555555555555";
     const MODEL: &str = "gemini-3.8-flash-low";
 
-    let dir = crate::agy_safe_tempdir();
+    let dir = crate::agy_tempdir::agy_safe_tempdir();
     let op_home = dir.path().join("operator");
     let seat_dir = dir.path().join("seat");
     std::fs::create_dir_all(op_home.join(".gemini/antigravity-cli")).unwrap();
