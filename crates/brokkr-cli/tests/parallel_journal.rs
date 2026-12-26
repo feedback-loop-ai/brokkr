@@ -153,21 +153,12 @@ fn init_repo(dir: &Path) {
     git(&["commit", "--allow-empty", "-q", "-m", "init"]);
 }
 
-fn write_exec_bundle(root: &Path, bundle: &Path) {
-    for sub in ["adapters", "agents"] {
-        std::fs::create_dir_all(root.join(sub)).unwrap();
-    }
-    for sub in ["roles", "scripts"] {
-        std::fs::create_dir_all(bundle.join(sub)).unwrap();
-    }
-    let repo_exec = workspace().join("adapters/exec.json");
-    std::fs::copy(&repo_exec, root.join("adapters/exec.json")).unwrap();
+fn write_json(path: &Path, value: &Value) {
+    std::fs::write(path, serde_json::to_vec_pretty(value).unwrap()).unwrap();
+}
 
-    let seat_sh = bundle.join("scripts/seat.sh");
-    std::fs::write(&seat_sh, SEAT_SCRIPT).unwrap();
-    std::fs::set_permissions(&seat_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
-
-    let mut gate: Value = serde_json::from_slice(&std::fs::read(&repo_exec).unwrap()).unwrap();
+fn write_gate_adapter_and_agent(root: &Path, repo_exec: &Path, seat_sh: &Path) {
+    let mut gate: Value = serde_json::from_slice(&std::fs::read(repo_exec).unwrap()).unwrap();
     gate["provider"] = json!("gate-exec");
     gate["trust_tier"] = json!("trusted");
     gate["models"] = json!({"gate-reviewer": "gate-exec/gate-reviewer"});
@@ -184,36 +175,37 @@ fn write_exec_bundle(root: &Path, bundle: &Path) {
         r#","findings":[]"#,
         "{prompt_file}"
     ]);
-    std::fs::write(
-        root.join("adapters/gate-exec.json"),
-        serde_json::to_vec_pretty(&gate).unwrap(),
-    )
-    .unwrap();
-
-    std::fs::write(
-        root.join("agents/review.md"),
-        "# review
-",
-    )
-    .unwrap();
-    std::fs::write(
-        root.join("agents/gate-reviewer.json"),
-        serde_json::to_vec_pretty(&json!({
+    write_json(&root.join("adapters/gate-exec.json"), &gate);
+    std::fs::write(root.join("agents/review.md"), "# review\n").unwrap();
+    write_json(
+        &root.join("agents/gate-reviewer.json"),
+        &json!({
             "description": "exec review gate",
             "charter": "review.md",
             "models": ["gate-reviewer"],
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+        }),
+    );
+}
+
+fn write_exec_bundle(root: &Path, bundle: &Path) {
+    for sub in ["adapters", "agents"] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+    }
+    for sub in ["roles", "scripts"] {
+        std::fs::create_dir_all(bundle.join(sub)).unwrap();
+    }
+    let repo_exec = workspace().join("adapters/exec.json");
+    std::fs::copy(&repo_exec, root.join("adapters/exec.json")).unwrap();
+
+    let seat_sh = bundle.join("scripts/seat.sh");
+    std::fs::write(&seat_sh, SEAT_SCRIPT).unwrap();
+    std::fs::set_permissions(&seat_sh, std::fs::Permissions::from_mode(0o755)).unwrap();
+    write_gate_adapter_and_agent(root, &repo_exec, &seat_sh);
 
     for role in ["step1", "step2", "step3"] {
         std::fs::write(
             bundle.join(format!("roles/{role}.md")),
-            format!(
-                "# {role}
-"
-            ),
+            format!("# {role}\n"),
         )
         .unwrap();
     }
@@ -230,11 +222,7 @@ fn write_exec_bundle(root: &Path, bundle: &Path) {
             {"id": "REV", "from": "review", "result": "clean", "next": "done", "reason": "review clean"},
         ],
     });
-    std::fs::write(
-        bundle.join("policy.json"),
-        serde_json::to_vec_pretty(&policy).unwrap(),
-    )
-    .unwrap();
+    write_json(&bundle.join("policy.json"), &policy);
 
     let work_seat = |role: &str| {
         json!({

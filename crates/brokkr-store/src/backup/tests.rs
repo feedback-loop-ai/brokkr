@@ -848,20 +848,22 @@ fn a_broken_chain_is_refused_after_the_digest_matches() {
     assert_absent(&destination);
 }
 
+fn refused_envelope_edit(dir: &Path, raw_envelope: &str) -> (Backup, BackupError) {
+    let (_, backup) = completed(dir);
+    let sql =
+        format!("UPDATE events SET envelope = '{raw_envelope}' WHERE run_id = 'alpha' AND seq = 1");
+    let refused = refused_edited_restore(dir, &backup, |connection| {
+        edited_despite_guard(connection, || {
+            connection.execute(&sql, []).unwrap();
+        });
+    });
+    (backup, refused)
+}
+
 #[test]
 fn restore_refuses_an_owned_envelope_that_is_not_json() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, backup) = completed(dir.path());
-    let refused = refused_edited_restore(dir.path(), &backup, |connection| {
-        edited_despite_guard(connection, || {
-            connection
-                .execute(
-                    "UPDATE events SET envelope = '{' WHERE run_id = 'alpha' AND seq = 1",
-                    [],
-                )
-                .unwrap();
-        });
-    });
+    let (backup, refused) = refused_envelope_edit(dir.path(), "{");
     let BackupError::Store(crate::StoreError::Damaged { journal, damage }) = refused else {
         panic!("an owned envelope that is not JSON is refused as damage: {refused:?}");
     };
@@ -878,17 +880,7 @@ fn restore_refuses_an_owned_envelope_that_is_not_json() {
 #[test]
 fn restore_refuses_an_owned_envelope_that_is_json_but_not_an_envelope() {
     let dir = tempfile::tempdir().unwrap();
-    let (_, backup) = completed(dir.path());
-    let refused = refused_edited_restore(dir.path(), &backup, |connection| {
-        edited_despite_guard(connection, || {
-            connection
-                .execute(
-                    "UPDATE events SET envelope = '{}' WHERE run_id = 'alpha' AND seq = 1",
-                    [],
-                )
-                .unwrap();
-        });
-    });
+    let (_, refused) = refused_envelope_edit(dir.path(), "{}");
     let BackupError::Store(crate::StoreError::Json(source)) = refused else {
         panic!("JSON that is not an envelope keeps serde's error: {refused:?}");
     };
