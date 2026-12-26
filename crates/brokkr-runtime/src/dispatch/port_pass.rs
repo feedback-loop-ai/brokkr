@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use brokkr_store::ports::{
     lease_text, ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, DynJournal, Judgement,
 };
-use brokkr_store::{Attribution, Disposal, EntryId, EntryState, Generation, StoreError};
+use brokkr_store::{
+    Attribution, Disposal, EntryId, EntryState, Generation, QueueEntry, StoreError,
+};
 
 use super::lock::{take_port_dispatch, PortDispatcher};
 use crate::admission::capacity::{admit_port_entry, live_run_of, port_live_runs, Live};
@@ -152,8 +154,8 @@ fn reconcile_port(
     journal: &DynJournal,
     dispatcher: &PortDispatcher,
     local_path: Option<&Path>,
+    entries: &[QueueEntry],
 ) -> Result<(Vec<PortStarted>, Vec<EntryId>), LaunchError> {
-    let entries = journal.coordination().list_queue()?;
     let mut adopted = Vec::new();
     let mut reclaimed = Vec::new();
     let (worker, generation) = (dispatcher.worker.as_str(), dispatcher.generation);
@@ -251,8 +253,11 @@ fn reconcile_claimed_entry(
 
 /// Durably latch any unlatched (or moved) realm-map drift on waiting entries
 /// before claiming (decision 0068; `#430`).
-fn latch_port_realm_drift(journal: &DynJournal, worker: &str) -> Result<(), StoreError> {
-    let entries = journal.coordination().list_queue()?;
+fn latch_port_realm_drift(
+    journal: &DynJournal,
+    worker: &str,
+    entries: &[QueueEntry],
+) -> Result<(), StoreError> {
     let by = Attribution {
         operator: worker,
         reason: "realm drift latched during port dispatch",
@@ -264,7 +269,7 @@ fn latch_port_realm_drift(journal: &DynJournal, worker: &str) -> Result<(), Stor
         let Ok(launch) = QueuedLaunch::decode(&entry.payload) else {
             continue;
         };
-        if let Some(finding) = crate::admission::port_realm_latch(&entry, &launch) {
+        if let Some(finding) = crate::admission::port_realm_latch(entry, &launch) {
             let latched = journal
                 .coordination()
                 .queue_latch(entry.id, &finding, entry.seen(), by);
@@ -290,12 +295,13 @@ pub(super) fn latched_or_lost(latched: Result<(), StoreError>) -> Result<(), Sto
 /// on `Capacity::Unmeasured`.
 fn judge_candidate(
     journal: &DynJournal,
-    live: &[Live],
+    live: &mut Option<Vec<Live>>,
+    census_err: &mut Option<EngineError>,
     candidate: &ClaimCandidate<'_>,
     req: &PortPassRequest<'_>,
     tried: &BTreeSet<EntryId>,
 ) -> Judgement {
-    if tried.contains(&candidate.id) {
+    if census_err.is_some() || tried.contains(&candidate.id) {
         return Judgement::Defer;
     }
     for awaited in candidate.waits {
@@ -325,8 +331,22 @@ fn judge_candidate(
         }
         crate::admission::RealmCheck::Unreadable => return Judgement::Defer,
     }
+    let live_slice: &[Live] = if req.host.is_some() {
+        if live.is_none() {
+            match port_live_runs(journal) {
+                Ok(runs) => *live = Some(runs),
+                Err(err) => {
+                    *census_err = Some(err);
+                    return Judgement::Defer;
+                }
+            }
+        }
+        live.as_deref().unwrap_or(&[])
+    } else {
+        &[]
+    };
     if admit_port_entry(
-        live,
+        live_slice,
         &queued,
         candidate.cooling,
         req.host,
@@ -370,7 +390,7 @@ type PortHooks<'a> = (
 );
 
 struct PassAcc {
-    live: Vec<Live>,
+    live: Option<Vec<Live>>,
     started: Vec<PortStarted>,
     adopted: Vec<PortStarted>,
     reclaimed: Vec<PortReclaimed>,
@@ -400,8 +420,8 @@ fn settle_claimed(
                 "linked by port dispatcher",
             );
             linked?;
-            if req.host.is_some() {
-                acc.live.push(live_run_of(journal, run_id.clone())?);
+            if let Some(live) = &mut acc.live {
+                live.push(live_run_of(journal, run_id.clone())?);
             }
             let info = PortStarted {
                 entry: claimed.id,
@@ -428,8 +448,8 @@ fn settle_claimed(
                     "adopted after post-commit start error",
                 );
                 linked?;
-                if req.host.is_some() {
-                    acc.live.push(live_run_of(journal, run_id.clone())?);
+                if let Some(live) = &mut acc.live {
+                    live.push(live_run_of(journal, run_id.clone())?);
                 }
                 acc.adopted.push(PortStarted {
                     entry: claimed.id,
@@ -495,17 +515,13 @@ fn run_port_pass_held(
     req: &PortPassRequest<'_>,
     (open_run_journal, on_started, notice): PortHooks<'_>,
 ) -> Result<PortPassReport, LaunchError> {
+    let entries = journal.coordination().list_queue()?;
     let (adopted, reconciled_reclaimed) =
-        reconcile_port(journal, dispatcher, req.local_path.as_deref())?;
-    latch_port_realm_drift(journal, &dispatcher.worker)?;
+        reconcile_port(journal, dispatcher, req.local_path.as_deref(), &entries)?;
+    latch_port_realm_drift(journal, &dispatcher.worker, &entries)?;
     let _ = journal.sync_pending_cooldowns()?;
-    let live = if req.host.is_some() {
-        port_live_runs(journal)?
-    } else {
-        Vec::new()
-    };
     let mut acc = PassAcc {
-        live,
+        live: None,
         started: Vec::new(),
         adopted,
         reclaimed: Vec::new(),
@@ -519,12 +535,23 @@ fn run_port_pass_held(
             generation: dispatcher.generation,
             now: &now,
         };
+        let mut census_err = None;
         let outcome = {
             let mut judge = |candidate: &ClaimCandidate<'_>| {
-                judge_candidate(journal, &acc.live, candidate, req, &acc.tried)
+                judge_candidate(
+                    journal,
+                    &mut acc.live,
+                    &mut census_err,
+                    candidate,
+                    req,
+                    &acc.tried,
+                )
             };
             journal.coordination().claim_next(&ask, &mut judge)?
         };
+        if let Some(err) = census_err {
+            return Err(err.into());
+        }
         match outcome {
             ClaimOutcome::Empty => break,
             ClaimOutcome::Deferred { judged } => {
@@ -577,4 +604,202 @@ pub fn port_pass(
         on_started,
         notice,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    use brokkr_core::envelope::EventEnvelope;
+    use brokkr_store::ports::{
+        EventLog, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
+    };
+    use brokkr_store::NewEntry;
+    use serde_json::{json, Value};
+
+    use super::*;
+    use crate::admission::capacity::tests::Fixture;
+
+    struct CensusSpyLog {
+        inner: FsEventLog,
+        list_calls: Arc<AtomicUsize>,
+        read_calls: Arc<AtomicUsize>,
+    }
+
+    impl EventLog for CensusSpyLog {
+        fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
+            self.inner.create_run(run_id, manifest)
+        }
+        fn create_run_with_events(
+            &self,
+            run_id: &str,
+            manifest: &Value,
+            envelopes: &[EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .create_run_with_events(run_id, manifest, envelopes)
+        }
+        fn append_envelopes(
+            &self,
+            run_id: &str,
+            expected_head: (u64, &str),
+            envelopes: &[EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner
+                .append_envelopes(run_id, expected_head, envelopes)
+        }
+        fn import_run_stream(
+            &self,
+            run_id: &str,
+            manifest: &Value,
+            envelopes: &[EventEnvelope],
+        ) -> Result<(), StoreError> {
+            self.inner.import_run_stream(run_id, manifest, envelopes)
+        }
+        fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
+            self.inner.head(run_id)
+        }
+        fn read_stream(
+            &self,
+            run_id: &str,
+            from_seq: u64,
+        ) -> Result<Vec<EventEnvelope>, StoreError> {
+            self.read_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.read_stream(run_id, from_seq)
+        }
+        fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
+            self.inner.manifest(run_id)
+        }
+        fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+            self.list_calls.fetch_add(1, Ordering::SeqCst);
+            self.inner.list_run_ids()
+        }
+    }
+
+    fn open_journal(root: &Path, log: Box<dyn EventLog + Send>) -> DynJournal {
+        DynJournal::new(
+            log,
+            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
+            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
+        )
+        .unwrap()
+    }
+
+    fn spy_harness(root: &Path) -> (PathBuf, DynJournal, Arc<AtomicUsize>, Arc<AtomicUsize>) {
+        let store_root = root.join("port-store");
+        let list_calls = Arc::new(AtomicUsize::new(0));
+        let read_calls = Arc::new(AtomicUsize::new(0));
+        let log = CensusSpyLog {
+            inner: FsEventLog::open(store_root.join("runs")).unwrap(),
+            list_calls: Arc::clone(&list_calls),
+            read_calls: Arc::clone(&read_calls),
+        };
+        let journal = open_journal(&store_root, Box::new(log));
+        (store_root, journal, list_calls, read_calls)
+    }
+
+    fn run_census_pass(
+        dir: &Path,
+        store_root: &Path,
+        journal: &DynJournal,
+        runs_ceiling: u32,
+    ) -> PortPassReport {
+        let dispatcher = take_port_dispatch(journal, Some(store_root))
+            .unwrap()
+            .unwrap();
+        let host_file = dir.join("host.json");
+        let body = json!({
+            "schema": "forge.host/v4",
+            "providers": { "alpha": { "ceiling": 4 } },
+            "floors": [{ "place": "temp", "floor_bytes": 1 }],
+            "boxed_builds": { "ceiling": 2 },
+            "runs": { "ceiling": runs_ceiling },
+        });
+        std::fs::write(&host_file, serde_json::to_vec(&body).unwrap()).unwrap();
+        let free_ok = |_: &Path| Ok(1024 * 1024);
+        let host = Host {
+            file: &host_file,
+            temp: dir,
+            free: &free_ok,
+            machine: None,
+        };
+        let req =
+            PortPassRequest::new(Some(store_root.to_path_buf()), OsString::new(), Some(&host));
+        let mut noop = |_: &str| {};
+        port_pass_held(
+            journal,
+            &dispatcher,
+            &req,
+            || {
+                let log = Box::new(FsEventLog::open(store_root.join("runs")).unwrap());
+                Ok(open_journal(store_root, log))
+            },
+            |_, _| Ok(()),
+            &mut noop,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn empty_queue_skips_live_run_census() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store_root, journal, list_calls, read_calls) = spy_harness(dir.path());
+
+        // Seed an existing run in the log so an eager census would list and load it.
+        journal
+            .event_log()
+            .create_run("existing-run", &json!({ "schema": "run-manifest/v14" }))
+            .unwrap();
+
+        let report = run_census_pass(dir.path(), &store_root, &journal, 1);
+        assert!(report.started.is_empty());
+        assert_eq!(report.deferred, 0);
+        assert_eq!(list_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(read_calls.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn queued_candidate_runs_census_once_and_enforces_capacity() {
+        let fixture = Fixture::new();
+        let (store_root, journal, list_calls, _read_calls) = spy_harness(&fixture.root);
+
+        let payload = fixture.launch_in("bundle").encode().unwrap();
+        let e1 = journal
+            .coordination()
+            .enqueue(
+                &NewEntry {
+                    payload: &payload,
+                    priority: 20,
+                    waits: &[],
+                },
+                "2026-12-26T00:00:01Z",
+            )
+            .unwrap();
+        let e2 = journal
+            .coordination()
+            .enqueue(
+                &NewEntry {
+                    payload: &payload,
+                    priority: 10,
+                    waits: &[],
+                },
+                "2026-12-26T00:00:02Z",
+            )
+            .unwrap();
+
+        let report = run_census_pass(&fixture.root, &store_root, &journal, 1);
+        assert_eq!(report.started.len(), 1);
+        assert_eq!(report.started[0].entry, e1);
+        assert_eq!(report.deferred, 1);
+        assert_eq!(list_calls.load(Ordering::SeqCst), 1);
+        assert!(matches!(
+            journal.coordination().queue_entry(e1).unwrap().state,
+            EntryState::Claimed { .. }
+        ));
+        assert_eq!(
+            journal.coordination().queue_entry(e2).unwrap().state,
+            EntryState::Queued
+        );
+    }
 }
