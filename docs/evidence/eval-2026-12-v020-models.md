@@ -100,13 +100,10 @@ Core cases & primary truth findings (eval corpus truth files):
      *(Both went 2/2 R1 PASS on Track C with zero Claude dependency; `agy-neon` achieved `info`-only `c2` and 10+ merged production PRs.)*
    - **`review:positions` *(Codex + Mistral — strictly orthogonal to `agy-neon` implementer)***:
      - `adversarial`: **`codex-astra`** → **`codex-sol`** *(Nov 2026 #1 and #2 reviewers: `astra` 9/9 Mint & 3/4 Restack, `sol` 6/9 Mint & 4/4 Restack)*
-     - `correctness`:
-       - Multi-lane (current): **`codex-terra`** → **`codex-sol`** *(Dec 2026: `terra` 0 FP on `a8`, `a3` A + `a5` A hit)*
-       - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: **`vibe-mistral-5-0-flash`** → **`codex-terra`** → `codex-sol` *(0 FP on `a8`, broad recall on Mistral subscription)*
-   - **`review:chief` *(synthesis — cheapest/fastest models are also the 4/4 winners)***:
-     - Multi-lane (current): `qoder-qwen4-max` → `codex-terra`
-     - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra`
-     *(Both `qoder-qwen4-max` and `codex-terra` scored 4/4; `vibe 3.2.9` `mistral-5-0-flash` scored 3/3 on `b1`/`b3`/`b4`. Never seat `vibe-mistral-5-0-nano` as `chief` after 2/4 Track B.)*
+     - `correctness`: **`vibe-mistral-5-0-flash`** → **`codex-terra`** → `codex-sol` *(0 FP on `a8`, broad recall on Mistral subscription; gated on `#1785` passing fresh review before concurrent multi-lane use)*
+   - **`review:chief` *(synthesis — cheapest/fastest models are also the top scorers)***:
+     **`qoder-qwen4-max`** → **`vibe-mistral-5-0-flash`** → **`codex-terra`**
+     *(Both `qoder-qwen4-max` and `codex-terra` scored 4/4; `vibe 3.2.9` `mistral-5-0-flash` scored 3/3 on `b1`/`b3`/`b4`. Gated on `#1785` passing fresh review before concurrent multi-lane use. Never seat `vibe-mistral-5-0-nano` as `chief` after 2/4 Track B.)*
 2. **Retire `adversarial-grok` as a required seat** in `story-deliver-core-agy-heavy` until upstream `grok` CLI mid-session drops are resolved.
 3. **Hold Mistral Vibe OIDC out of active recipes** (including `story-deliver-core-agy-heavy-boxed-single`) until PR `#1785` passes a fresh review.
 4. **Ship the updated `agents/charters/implementer.md`** (`#1791`, clarifying that missing box-external verify tools must return `complete`, not `blocked`), which unlocked `codex-astra` and `codex-sol` from false-`blocked` to 4/4 shipped.
