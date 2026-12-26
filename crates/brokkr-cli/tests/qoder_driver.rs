@@ -326,9 +326,15 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
         .find(|row| row["step"] == "harness-started")
         .expect("the kept launch was journaled");
     assert_eq!(started["launch"], "cold");
-    assert_eq!(started["root_session"]["kind"], "qoder-session");
-    assert_eq!(started["root_session"]["id"], session_id);
-    assert_eq!(started["root_session"]["harness_version"], "1.2.1");
+    // `docs/examples/adapters/qoder.json` measures kept-session isolation on Linux only.
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(started["root_session"]["kind"], "qoder-session");
+        assert_eq!(started["root_session"]["id"], session_id);
+        assert_eq!(started["root_session"]["harness_version"], "1.2.1");
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(started.get("root_session").is_none());
     let finished = checkpoints
         .iter()
         .find(|row| row["step"] == "qoder-cli-session-finished")

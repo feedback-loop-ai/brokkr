@@ -1088,9 +1088,9 @@ fn container_boundary_settles_a_setsid_child_before_drive_returns() {
     let script = format!(
         "#!/bin/sh\n\
          if command -v setsid >/dev/null 2>&1; then\n\
-           exec setsid sh -c 'echo $$ > \"$1\"; touch \"$2\"; sleep 1; printf x > \"$3\"' _ '{}' '{}' '{}' </dev/null >/dev/null 2>&1\n\
+           exec setsid sh -c 'echo $$ > \"$1\"; touch \"$2\"; sleep 5; printf x > \"$3\"' _ '{}' '{}' '{}' </dev/null >/dev/null 2>&1\n\
          else\n\
-           exec perl -MPOSIX -e 'POSIX::setsid(); open my $f, \">\", $ARGV[0]; print $f $$; close $f; open my $s, \">\", $ARGV[1]; close $s; sleep 1; open my $o, \">\", $ARGV[2]; print $o \"x\"; close $o;' '{}' '{}' '{}'\n\
+           exec perl -MPOSIX -e 'POSIX::setsid(); open my $f, \">\", $ARGV[0]; print $f $$; close $f; open my $s, \">\", $ARGV[1]; close $s; sleep 5; open my $o, \">\", $ARGV[2]; print $o \"x\"; close $o;' '{}' '{}' '{}'\n\
          fi\n",
         pid_file.display(),
         started.display(),
