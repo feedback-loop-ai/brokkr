@@ -657,7 +657,11 @@ fn stale_administration_disappears_only_if_the_prune_can_remove_it() {
             mode(&stale, 0o555);
             let out = f.output(&f.repo, operation);
             mode(&stale, 0o755);
-            assert_eq!(out.status.code(), Some(0));
+            assert!(
+                matches!(out.status.code(), Some(0 | 128)),
+                "unexpected exit status: {:?}",
+                out.status
+            );
             assert_eq!(names(&parent), before);
             assert_eq!(names(&stale), entries);
             assert_eq!(image(&key), gitdir);

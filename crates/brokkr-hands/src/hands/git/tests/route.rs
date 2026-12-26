@@ -10,6 +10,9 @@ fn canonical_locations_stop_at_the_entry_or_first_missing_name() {
     );
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
+    #[cfg(target_os = "macos")]
+    let name = OsStr::new("file-utf8");
+    #[cfg(not(target_os = "macos"))]
     let name = OsStr::from_bytes(b"file-\xff");
     fs::create_dir_all(root.join("actual/deep")).unwrap();
     fs::write(root.join("actual").join(name), "data").unwrap();

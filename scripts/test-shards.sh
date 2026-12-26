@@ -187,7 +187,7 @@ shard() {
   shard_selectors+=("$*")
 }
 shard 'every library, run_pages, fleet::kept_tests and hands::git::tests skipped' 1 3 1 lib skip:run_pages:: skip:fleet::kept_tests:: skip:hands::git::tests::
-shard "the libraries' run_pages tests" 8 5 2 lib only:run_pages::
+shard "the libraries' run_pages tests" 8 5 5 lib only:run_pages::
 shard "the libraries' fleet::kept_tests tests" 5 2 4 lib only:fleet::kept_tests::
 shard "the libraries' hands::git::tests sweep and census tests" 8 2 5 lib only:hands::git::tests::sweep:: only:hands::git::tests::census::
 shard "the libraries' other hands::git::tests tests" 2 1 4 lib only:hands::git::tests:: skip:hands::git::tests::sweep:: skip:hands::git::tests::census::

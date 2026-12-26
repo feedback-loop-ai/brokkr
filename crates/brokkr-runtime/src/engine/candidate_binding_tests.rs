@@ -614,9 +614,10 @@ fn an_unanswered_git_parks_the_decision_with_its_cause() {
             let shipped = json!({"result": "shipped"});
             let (ship, waited) = stalled(|| decided(&mut engine, &shipping, shipped));
             assert_eq!(ship["inputs"], json!({"dirty_worktrees": true}));
+            let repo_canonical = repo.canonicalize().unwrap_or_else(|_| repo.clone());
             let refused = format!(
                 "ship facts were not read: git gave no answer at '{}': {cause}",
-                repo.display()
+                repo_canonical.display()
             );
             assert_eq!((told(ship), waited), ((Value::Null, json!(refused)), 1));
         }

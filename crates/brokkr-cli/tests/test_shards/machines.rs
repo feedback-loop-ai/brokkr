@@ -18,10 +18,10 @@ const MACHINES: [(&str, &[usize]); 13] = [
     ("linux/7", &[5, 7, 16]),
     ("linux/8", &[1, 3, 14]),
     ("macos/1", &[0, 7, 13, 18]),
-    ("macos/2", &[1, 5]),
+    ("macos/2", &[5]),
     ("macos/3", &[6, 8, 10]),
     ("macos/4", &[2, 4, 11]),
-    ("macos/5", &[3, 9, 12]),
+    ("macos/5", &[1, 3, 9, 12]),
 ];
 
 /// The exact coverage gate's machines, Linux's alone, and the shards each

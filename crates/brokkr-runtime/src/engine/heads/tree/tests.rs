@@ -12,7 +12,7 @@ fn an_incomplete_or_inconsistent_diff_is_unreadable() {
         assert_eq!(parse(bytes), None, "{bytes:?}");
     }
     let dir = tempfile::tempdir().unwrap();
-    let absent = dir.path().join("missing");
+    let absent = dir.path().canonicalize().unwrap().join("missing");
     let unanswered = read(&absent, GitTrust::Ownership).map(|_| ()).unwrap_err();
     let refused = "git could not start: entity not found";
     let refused = format!("git gave no answer at '{}': {refused}", absent.display());
