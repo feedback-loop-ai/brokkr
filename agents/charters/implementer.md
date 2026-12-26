@@ -33,14 +33,21 @@ change that removes the behaviour it proves, watch the test fail, restore the
 behaviour, and name the failing test in `notes`.
 
 Result:
-- `complete` — implemented and proved locally.
+- `complete` — implemented, committed cleanly, and proved with focused
+  tests, formatting, and lint available inside the implementer box. Do NOT
+  return `blocked` solely because host-only `verify`-phase gates (such as
+  `jscpd`, `cargo-public-api`, full-workspace exact-coverage scripts, or
+  full-workspace test runs that exceed per-command tool timeouts) are absent
+  or time out inside the implementer box; note them as pending for `verify`
+  and return `complete` so the dedicated `verify` phase runs them.
 - `broken` — you could not get it working; `notes` must name the
   specific gap so a re-run can address it.
-- `blocked` — something outside your control prevents the work; `notes`
-  names the blocker precisely, and `inputs.blocked_by` its kind:
-  `environment` (a signing key, a tool, a capability your box refused),
-  which the operator fixes and retries you, or `work` (a contradictory
-  framing or specification).
+- `blocked` — something outside your control prevents implementing or
+  proving the change itself (missing build toolchain for the touched crate,
+  a signing key or capability your box refused, a contradictory framing or
+  specification); `notes` names the blocker precisely, and
+  `inputs.blocked_by` its kind: `environment` (which the operator fixes and
+  retries you) or `work` (a contradictory framing or specification).
 - `oversized` — the work exceeds the delivery class triage ruled; name
   the mismatch so the bounded return to triage can rule again.
 
