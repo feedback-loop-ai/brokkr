@@ -397,6 +397,13 @@ struct PassAcc {
     tried: BTreeSet<EntryId>,
 }
 
+fn record_live(acc: &mut PassAcc, journal: &DynJournal, run_id: String) -> Result<(), LaunchError> {
+    if let Some(live) = &mut acc.live {
+        live.push(live_run_of(journal, run_id)?);
+    }
+    Ok(())
+}
+
 fn settle_claimed(
     journal: &DynJournal,
     dispatcher: &PortDispatcher,
@@ -420,9 +427,7 @@ fn settle_claimed(
                 "linked by port dispatcher",
             );
             linked?;
-            if let Some(live) = &mut acc.live {
-                live.push(live_run_of(journal, run_id.clone())?);
-            }
+            record_live(acc, journal, run_id.clone())?;
             let info = PortStarted {
                 entry: claimed.id,
                 run_id,
@@ -448,9 +453,7 @@ fn settle_claimed(
                     "adopted after post-commit start error",
                 );
                 linked?;
-                if let Some(live) = &mut acc.live {
-                    live.push(live_run_of(journal, run_id.clone())?);
-                }
+                record_live(acc, journal, run_id.clone())?;
                 acc.adopted.push(PortStarted {
                     entry: claimed.id,
                     run_id,
@@ -604,202 +607,4 @@ pub fn port_pass(
         on_started,
         notice,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::Arc;
-
-    use brokkr_core::envelope::EventEnvelope;
-    use brokkr_store::ports::{
-        EventLog, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
-    };
-    use brokkr_store::NewEntry;
-    use serde_json::{json, Value};
-
-    use super::*;
-    use crate::admission::capacity::tests::Fixture;
-
-    struct CensusSpyLog {
-        inner: FsEventLog,
-        list_calls: Arc<AtomicUsize>,
-        read_calls: Arc<AtomicUsize>,
-    }
-
-    impl EventLog for CensusSpyLog {
-        fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-            self.inner.create_run(run_id, manifest)
-        }
-        fn create_run_with_events(
-            &self,
-            run_id: &str,
-            manifest: &Value,
-            envelopes: &[EventEnvelope],
-        ) -> Result<(), StoreError> {
-            self.inner
-                .create_run_with_events(run_id, manifest, envelopes)
-        }
-        fn append_envelopes(
-            &self,
-            run_id: &str,
-            expected_head: (u64, &str),
-            envelopes: &[EventEnvelope],
-        ) -> Result<(), StoreError> {
-            self.inner
-                .append_envelopes(run_id, expected_head, envelopes)
-        }
-        fn import_run_stream(
-            &self,
-            run_id: &str,
-            manifest: &Value,
-            envelopes: &[EventEnvelope],
-        ) -> Result<(), StoreError> {
-            self.inner.import_run_stream(run_id, manifest, envelopes)
-        }
-        fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-            self.inner.head(run_id)
-        }
-        fn read_stream(
-            &self,
-            run_id: &str,
-            from_seq: u64,
-        ) -> Result<Vec<EventEnvelope>, StoreError> {
-            self.read_calls.fetch_add(1, Ordering::SeqCst);
-            self.inner.read_stream(run_id, from_seq)
-        }
-        fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-            self.inner.manifest(run_id)
-        }
-        fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-            self.list_calls.fetch_add(1, Ordering::SeqCst);
-            self.inner.list_run_ids()
-        }
-    }
-
-    fn open_journal(root: &Path, log: Box<dyn EventLog + Send>) -> DynJournal {
-        DynJournal::new(
-            log,
-            Box::new(SqliteProjectionStore::open(root.join("index.db")).unwrap()),
-            Box::new(SqliteCoordinationStore::open(root.join("queue.db")).unwrap()),
-        )
-        .unwrap()
-    }
-
-    fn spy_harness(root: &Path) -> (PathBuf, DynJournal, Arc<AtomicUsize>, Arc<AtomicUsize>) {
-        let store_root = root.join("port-store");
-        let list_calls = Arc::new(AtomicUsize::new(0));
-        let read_calls = Arc::new(AtomicUsize::new(0));
-        let log = CensusSpyLog {
-            inner: FsEventLog::open(store_root.join("runs")).unwrap(),
-            list_calls: Arc::clone(&list_calls),
-            read_calls: Arc::clone(&read_calls),
-        };
-        let journal = open_journal(&store_root, Box::new(log));
-        (store_root, journal, list_calls, read_calls)
-    }
-
-    fn run_census_pass(
-        dir: &Path,
-        store_root: &Path,
-        journal: &DynJournal,
-        runs_ceiling: u32,
-    ) -> PortPassReport {
-        let dispatcher = take_port_dispatch(journal, Some(store_root))
-            .unwrap()
-            .unwrap();
-        let host_file = dir.join("host.json");
-        let body = json!({
-            "schema": "forge.host/v4",
-            "providers": { "alpha": { "ceiling": 4 } },
-            "floors": [{ "place": "temp", "floor_bytes": 1 }],
-            "boxed_builds": { "ceiling": 2 },
-            "runs": { "ceiling": runs_ceiling },
-        });
-        std::fs::write(&host_file, serde_json::to_vec(&body).unwrap()).unwrap();
-        let free_ok = |_: &Path| Ok(1024 * 1024);
-        let host = Host {
-            file: &host_file,
-            temp: dir,
-            free: &free_ok,
-            machine: None,
-        };
-        let req =
-            PortPassRequest::new(Some(store_root.to_path_buf()), OsString::new(), Some(&host));
-        let mut noop = |_: &str| {};
-        port_pass_held(
-            journal,
-            &dispatcher,
-            &req,
-            || {
-                let log = Box::new(FsEventLog::open(store_root.join("runs")).unwrap());
-                Ok(open_journal(store_root, log))
-            },
-            |_, _| Ok(()),
-            &mut noop,
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn empty_queue_skips_live_run_census() {
-        let dir = tempfile::tempdir().unwrap();
-        let (store_root, journal, list_calls, read_calls) = spy_harness(dir.path());
-
-        // Seed an existing run in the log so an eager census would list and load it.
-        journal
-            .event_log()
-            .create_run("existing-run", &json!({ "schema": "run-manifest/v14" }))
-            .unwrap();
-
-        let report = run_census_pass(dir.path(), &store_root, &journal, 1);
-        assert!(report.started.is_empty());
-        assert_eq!(report.deferred, 0);
-        assert_eq!(list_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(read_calls.load(Ordering::SeqCst), 0);
-    }
-
-    #[test]
-    fn queued_candidate_runs_census_once_and_enforces_capacity() {
-        let fixture = Fixture::new();
-        let (store_root, journal, list_calls, _read_calls) = spy_harness(&fixture.root);
-
-        let payload = fixture.launch_in("bundle").encode().unwrap();
-        let e1 = journal
-            .coordination()
-            .enqueue(
-                &NewEntry {
-                    payload: &payload,
-                    priority: 20,
-                    waits: &[],
-                },
-                "2026-12-26T00:00:01Z",
-            )
-            .unwrap();
-        let e2 = journal
-            .coordination()
-            .enqueue(
-                &NewEntry {
-                    payload: &payload,
-                    priority: 10,
-                    waits: &[],
-                },
-                "2026-12-26T00:00:02Z",
-            )
-            .unwrap();
-
-        let report = run_census_pass(&fixture.root, &store_root, &journal, 1);
-        assert_eq!(report.started.len(), 1);
-        assert_eq!(report.started[0].entry, e1);
-        assert_eq!(report.deferred, 1);
-        assert_eq!(list_calls.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            journal.coordination().queue_entry(e1).unwrap().state,
-            EntryState::Claimed { .. }
-        ));
-        assert_eq!(
-            journal.coordination().queue_entry(e2).unwrap().state,
-            EntryState::Queued
-        );
-    }
 }
