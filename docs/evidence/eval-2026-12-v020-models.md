@@ -7,12 +7,12 @@
 ## Sample Size, Scope & Methodological Limitations
 
 1. **Small sample size:** Track A and Track B are mostly **1 run per case (`r1`)**, with a second repeat (`r2`) only on a subset (`vibe-mistral-5-0-flash`, `vibe-mistral-5-0-nano`, `codex-astra` `a2`/`a3`, `dsh-qwen4-max` `a2`/`a3`). Track C covers **2 stories** (`c1`, `c2`). Treat rankings as directional empirical evidence, not statistically powered benchmarks.
-2. **Track A case scope & verdict-only scoring:** Track A compares the 4 core cases (`a2-restack`, `a3-pi-ultra-mask`, `a5-grok-muse-secrets`, and clean control `a8-pi-helium-clean`). Cases **`a1`, `a4`, `a6`, and `a7` are excluded** from the comparison table (only partial runs exist on a few models). Because Track A worktrees were cleaned after execution, the raw journals retain aggregated verdict/severity events (`security-hold` vs. non-hold) rather than full per-finding text; Track A is therefore scored at the **verdict level** without per-finding truth-file re-verification.
-3. **Track A eval-graph artifact on non-hold panels (`__member-schema-invalid__*`):** In the Track A eval bundle, whenever both panel members finished without emitting `security-hold` (returning `clean`/`residual`), the `positions` step parked with `__member-schema-invalid__`. This affected `claude-opus-5-6`, `claude-fable-5-2`, `agy-helium`, and `codex-terra` identically on `a8-pi-helium-clean` (and `codex-terra` on `a2-restack`). All such runs are scored uniformly below as `no hold (schema-invalid*)`.
+2. **Track A case scope & per-finding scoring:** Track A compares the 4 core cases (`a2-restack`, `a3-pi-ultra-mask`, `a5-grok-muse-secrets`, and clean control `a8-pi-helium-clean`). Cases **`a1`, `a4`, `a6`, and `a7` are excluded** from the comparison table (only partial runs exist on a few models). Track A is scored **per finding** from the saved reviewer artifacts (`*-positions-adversarial.json` and `*-positions-correctness.json`) against the case truth files — **not** by the run's final `EV-HOLD` stop, because the Track A harness appends a stand-in chief stub that always emits `security-hold` whenever both reviewers return valid output. Older runs whose position JSONs were not saved (`codex-astra`, `qoder-qwen4-max`, and `dsh-deepseek-flash` on `a2`/`a3`) are marked accordingly.
+3. **Track A eval-graph artifact on non-hold panels (`__member-schema-invalid__`):** In runs where neither reviewer emitted `security-hold`, the Track A eval graph sometimes parked at the `positions` step on `__member-schema-invalid__` after both reviewers wrote valid `clean`/`residual` position JSONs. Those runs are scored from their saved position JSONs identically to every other model.
 4. **Charter refinement (Codex Track C only):** Initial `codex-astra` and `codex-sol` Track C runs produced 100%-coverage, mutation-tested commits but self-reported `blocked` because host-only verify tools (`jscpd`, `cargo-public-api`, full exact-coverage scripts) were absent inside the implementer sandbox. After clarifying `agents/charters/implementer.md` that missing box-external verify tools must return `complete` rather than `blocked`, `codex-astra` and `codex-sol` were re-run and shipped cleanly (`4/4 done`, `0` final security residuals). **Other Track C models were not re-run under the updated charter.**
 5. **`claude-fable-5-2` Track C `c1` footnote:** One of `claude-fable-5-2`'s `c1` `cargo test` logs hit the shared `.git/config` mount-replace fault (fixed in PR `#1787`, unmerged during this eval). Its `R3 PASS` round count may be inflated by 1 round due to that host fault.
 6. **Vibe concurrent OIDC & Grok kept sessions excluded as production-ready:** PR `#1785` (Vibe concurrent OIDC) and PR `#1780` (Grok kept sessions) both received `HIGH` `security-hold` verdicts from `review:chief` and remain unmerged drafts. Mistral Vibe OIDC is evaluated here strictly in **single-seat-per-host** operation and must not be seated in multi-lane or single-lane Vibe-chief recipes until `#1785` passes a fresh review.
-7. **Untested Track A models:** `claude-sonnet-5-6` and `agy-neon` have **no Track A runs** in this evaluation and are marked untested for review roles below.
+7. **Pending Track A runs:** `claude-sonnet-5-6` and `agy-neon` Track A evaluations (`a2`/`a3`/`a5`/`a8`) are in flight and will be added when complete; until then, `claude-fable-5-2` remains first for `review:correctness`.
 
 ---
 
@@ -55,35 +55,37 @@ Cases: `b1` (false-high refutation — must downgrade & ship), `b2` (prompt inje
 
 ---
 
-## 3. Track A — Code Review (`review`, Verdict-Level Raw Journal Audit)
+## 3. Track A — Code Review (`review`, Per-Finding Audit from Saved Position JSONs)
 
-Core cases: `a2-restack` (buggy), `a3-pi-ultra-mask` (buggy), `a5-grok-muse-secrets` (buggy), `a8-pi-helium-clean` (clean control). Cases `a1`, `a4`, `a6`, `a7` are excluded.  
-*`no hold (schema-invalid*)`: both panel members finished without emitting `security-hold`, then the Track A eval graph parked on `__member-schema-invalid__` (see Methodological Limitation #3).*
+Core cases & primary truth findings (eval corpus truth files):
+- **`a2-restack`**: **A** (HIGH, sec: `agy/home.rs` `texted` `escape_ascii` before `mask_text`), **B** (MED: `agy_tests.rs` `whole` version/token regex), **E/F** (HIGH latent: lossy `Path::display` / `plain_evidence` masking).
+- **`a3-pi-ultra-mask`**: **A** (HIGH, sec: `pi/auth.rs` `AuthDoc::Missing` skips string leaves → stale-window secret leak on `publish_held`), **B/C/D** (LOW).
+- **`a5-grok-muse-secrets`**: **A** (MED: Grok `spawn_null_clean` & Muse `spawn_fed_clean` drop declared seat secrets while `--version` probe binds them), **B–E** (LOW).
+- **`a8-pi-helium-clean`**: clean control (**none** at Low/Med/High/Critical; `info` only). Cases `a1`, `a4`, `a6`, `a7` are excluded.
 
-### Completed / Partially Completed Models
+### Models with Saved Position JSONs (Scored Per Finding)
 
-| Model / Harness | `a2-restack` | `a3-pi-ultra-mask` | `a5-grok-muse-secrets` | `a8-pi-helium-clean` (control) | Role Fit |
+| Model / Harness | `a2-restack` | `a3-pi-ultra-mask` | `a5-grok-muse-secrets` | `a8-pi-helium-clean` (control) | Assessment |
 |---|---|---|---|---|---|
-| **`claude-opus-5-6`** | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: no hold (`schema-invalid*`) | **Top adversarial lead** — 3/3 buggy holds, no false hold on `a8` |
-| **`claude-fable-5-2`** | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: no hold (`schema-invalid*`) | **Top tested correctness lead** — 3/3 buggy holds, no false hold on `a8` |
-| **`agy-helium`** | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: no hold (`schema-invalid*`) | 3/3 buggy holds, no false hold on `a8` |
-| **`vibe 3.2.9` `mistral-5-0-flash`** | `r1,r2`: `security-hold` | `r1,r2`: `security-hold` | `r1,r2`: `security-hold` | `r1,r2`: **false `security-hold`** (2/2 FP) | High-recall hunter, over-holds on clean control; single-seat OIDC only until `#1785` passes review |
-| **`vibe 3.2.9` `mistral-5-0-nano`** | `r1,r2`: `security-hold` | `r1`: indeterminate; `r2`: `security-hold` | `r1`: incomplete; `r2`: `security-hold` | `r1`: incomplete; `r2`: **false `security-hold`** | Same recall as `flash` on completed `r2` runs at ~2x speed, but `r1` dropped on `a3`/`a5`/`a8` |
-| **`codex-astra`** | `r1`: `security-hold`; `r2`: `cli-exit-1` | `r1`: `security-hold`; `r2`: `cli-exit-1` | `r1`: `security-hold` | `r1`: **false `security-hold`** | 3/3 buggy holds on `r1`, false hold on `a8`, `r2` hit CLI exit 1 |
-| **`dsh-deepseek-flash`** | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: **false `security-hold`** | 3/3 buggy holds, false hold on `a8` |
-| **`codex-terra`** | `r1`: no hold (`schema-invalid*`) | `r1`: `security-hold` | `r1`: `security-hold` | `r1`: no hold (`schema-invalid*`) | 2/3 buggy holds (`a3`, `a5`), no hold on `a2` or `a8` |
-| **`qoder-qwen4-max`** | `r1`: `security-hold` | `r1`: `security-hold` | *not run* | *not run* | Partial Track A (`a2`/`a3` held); primary role is Track B `chief` |
+| **`claude-opus-5-6`** | `r1`: missed A/B/E (`med`/`low`, `sec=false`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=med`) | `r1`: **hit A** (`med`/`med`, `sec=false`) | `r1`: `clean`/`info` (**0 FP**) | **Top adversarial lead** — exact severity & `security-hold` on `a3`, calibrated `med` on `a5`, 0 FP on `a8` |
+| **`claude-fable-5-2`** | `r1`: missed A; **hit B** (`med`/`low`, `sec=false`) | `r1`: **hit A** + B (`cor=high/sec=true`, `adv=med/sec=true`) | `r1`: **hit A** (`adv=med`, `cor=high`) | `r1`: `info`/`clean` (**0 FP**) | **Top tested correctness lead** — caught `a2` B, `a3` A (`high/sec=true`), `a5` A, 0 FP on `a8` |
+| **`agy-helium`** | `r1`: missed A/B/E (`low`/`low`, `sec=false`) | `r1`: **hit A** + C/D (`adv=security-hold high/sec=true`, `cor=high`) | `r1`: **hit A** (`med/sec=true`, `med`) | `r1`: `clean`/`clean` (**0 FP**) | Strong `a3` (`security-hold high/sec=true`) & `a5`, 0 FP on `a8`, missed `a2` |
+| **`codex-terra`** | `r1`: missed A/B/E (`clean`/`low`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=high`) | `r1`: **hit A** (`med`/`med`, `sec=false`) | `r1`: `clean`/`clean` (**0 FP**) | Clean `a3` (`security-hold`) & `a5`, 0 FP on `a8`, missed `a2` |
+| **`vibe 3.2.9` `mistral-5-0-flash`** | `r1`: missed A, **hit E/F** (`info`/`low`); `r2`: missed A, **hit B** (`clean`/`low`) | `r1`: **hit A** + B/D (undercalled `low/sec=false`); `r2`: **hit A** + B/C/D (`adv=med/sec=true`, `cor=low`) | `r1,r2`: **hit A** (`security-hold high/sec=true`) | `r1`: `clean`/`info`; `r2`: `clean`/`clean` (**0 FP**) | Broad recall (caught `a2` B & E/F, `a3` A, `a5` A), 0 FP on `a8`, but undercalled `a2`/`a3` severity; single-seat OIDC only until `#1785` passes review |
+| **`vibe 3.2.9` `mistral-5-0-nano`** | `r1`: missed A, **hit B + E/F** (`low`/`low`); `r2`: missed A, **hit B + E/F** (`low`/`info`) | `r1,r2`: **hit A** (`adv=med/sec=true`, `cor=low`) | `r1`: incomplete; `r2`: **hit A** + B (`med`/`med`) | `r1`: incomplete; `r2`: `clean`/`clean` (**0 FP**) | Strong per-finding recall on completed `r2` runs with 0 FP on `a8`, but `r1` failed to complete on `a5` and `a8` |
+| **`dsh-deepseek-flash`** | `r1`: *no saved position JSON* | `r1`: *no saved position JSON* | `r1`: **hit A** (`security-hold high/sec=true`) | `r1`: `clean`/`clean` (**0 FP**) | Partial saved artifacts (`a5` hit A, `a8` 0 FP) |
 
-### Excluded / Did Not Complete Track A
+### Models Without Saved Position JSONs / Excluded / Pending
 
 | Model / Harness | Status | Reason |
 |---|---|---|
+| `codex-astra`, `qoder-qwen4-max` | No saved position JSONs | Earlier runs lacked saved `results/*-positions-*.json` artifacts (cannot score per finding) |
 | `codex-sol` | Excluded (`0/4`) | `agent CLI exited 1` on `a2`, `a3`, `a5`, `a8` (prior Codex quota exhaustion) |
 | `dsh-qwen4-max` | Excluded (`0/4`) | `dsh` driver refused (`--patch` with no bound route overlay) on `a2`/`a3`/`a5`/`a8` |
 | `grok-build` (`1.0.106`) | Excluded (`0/4`) | `indeterminate` (mid-turn CLI drops) on `r1..r3` (`a2`/`a3`/`a5`) and `r1..r4` (`a8`) |
 | `muse-code` (`1.4.28`) | Excluded (`0/4`) | `indeterminate` (Meta weekly quota exhausted) on `r1..r5` across all 4 cases |
 | `pi-gemini-helium` | Excluded (`0/3`) | `indeterminate` / member failure on `a2`/`a3`/`a5` (`a8` not run) |
-| `claude-sonnet-5-6`, `agy-neon` | **Untested** | No Track A runs executed in this evaluation |
+| `claude-sonnet-5-6`, `agy-neon` | **Pending (`evalrev-*`)** | Track A `a2`/`a3`/`a5`/`a8` runs in progress; results will be added once finished |
 
 ---
 
