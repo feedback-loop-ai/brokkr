@@ -90,15 +90,17 @@ Core cases & primary truth findings (eval corpus truth files):
 
 ---
 
-## 4. Proposed Recipe Adjustments (Quality + Cost-Aware, Claude-Free Defaults)
+## 4. Proposed Recipe Adjustments (Standing Orthogonality Rule, Claude-Free Defaults)
 
-1. **Claude-free seat chains for primary delivery (`story-deliver-core-agy-heavy-boxed-v2`, zero Claude quota dependency)**:
-   - **`implement` *(bulk token burn — flat-rate/generous subscriptions)***:
-     `agy-neon` → `qoder-deepseek-flash` → **`codex-sol`** → **`codex-astra`**
-     *(All 4 went 2/2 `done` on Track C with zero Claude dependency; `codex-sol` precedes `codex-astra` for lighter Codex quota draw; `codex-terra` stays out of `implement`.)*
-   - **`review:positions` *(non-Claude empirical Track A winners)***:
-     - `adversarial`: **`agy-neon`** → `agy-helium` → `codex-terra` *(`agy-neon` is the #1 Track A scorer at 3/3 primary recall and 0 FP on `a8`; `agy-helium` and `codex-terra` both caught `a3` A at `security-hold high/sec=true` + `a5` A with 0 FP on `a8`)*
-     - `correctness`: **`agy-neon`** → `codex-terra` → `agy-helium`
+**Standing rule:** Never seat the same model as both `implement` and `review` (no self-review; keep implementer, adversarial reviewer, correctness reviewer, and chief on distinct models/vendors).
+
+1. **Orthogonal, Claude-free seat chains for primary delivery (`story-deliver-core-agy-heavy-boxed-v2`, zero Claude quota dependency)**:
+   - **`implement` *(DeepSeek / Codex — reserves `agy-neon` exclusively for review)***:
+     **`qoder-deepseek-flash`** → **`codex-sol`** → **`codex-astra`**
+     *(All 3 went 2/2 `done` on Track C with zero Claude dependency; `qoder-deepseek-flash` went 2/2 R1 PASS and keeps `agy-neon` strictly orthogonal on the review panel; `codex-terra` stays out of `implement`.)*
+   - **`review:positions` *(Agy + Codex — distinct from `implement` and from each other)***:
+     - `adversarial`: **`agy-neon`** → `agy-helium` *(`agy-neon` is the #1 Track A scorer at 3/3 primary recall and 0 FP on `a8`)*
+     - `correctness`: **`codex-terra`** → `agy-helium` *(caught `a3` A + `a5` A with 0 FP on `a8`; distinct vendor from both `qoder-deepseek-flash` and `agy-neon`)*
    - **`review:chief` *(synthesis — cheapest/fastest models are also the 4/4 winners)***:
      - Multi-lane (current): `qoder-qwen4-max` → `codex-terra`
      - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra`
