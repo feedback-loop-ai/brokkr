@@ -10,7 +10,7 @@ use super::*;
 use crate::hands::private_common::slice2_tests::{git_ok, LinkedPair};
 use crate::hands::private_common::{
     promote_seat_commits, stage_seat_store_for_box, BranchPolicy, GitScope, KeptStore,
-    ScopeRefusal, StoreError, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE,
+    ScopeRefusal, StoreError, ALTERNATES_FILE, COMMONDIR_FILE, CONFIG_FILE, HEAD_FILE, MASK_FILE,
 };
 use crate::hands::sealed::Drifted;
 use crate::hands::{
@@ -250,10 +250,18 @@ fn workspace_box_mounts_private_common_dir_and_shared_objects_read_only() {
     assert!(has("--bind-fd", store.to_path_buf(), store.to_path_buf()));
     assert!(has(
         "--ro-bind-fd",
-        common.join("config"),
+        trusted.join(CONFIG_FILE),
         store.join("config")
     ));
-    assert!(has("--ro-bind-fd", common.join("HEAD"), store.join("HEAD")));
+    assert!(has(
+        "--ro-bind-fd",
+        trusted.join(HEAD_FILE),
+        store.join("HEAD")
+    ));
+    // The live files are never a mount source: git replaces them at will.
+    for live in ["config", "HEAD"] {
+        assert!(!mounts.iter().any(|(_, h, _)| h == &common.join(live)));
+    }
     assert!(has(
         "--ro-bind-fd",
         trusted.join(MASK_FILE),
@@ -358,6 +366,55 @@ fn workspace_box_refuses_drifted_or_unheld_private_common_dir() {
     assert_eq!(drifted, Drifted::Moved(store_path.clone()));
     let _ = std::fs::remove_dir_all(&store_path);
     let _ = std::fs::remove_dir_all(&displaced);
+}
+
+/// Git replaces the shared `config` and `HEAD` by renaming over them, so a
+/// box that mounted the live files would hold mounts of deleted files, and
+/// every box nested in it would refuse. Both are replaced while the box runs.
+#[test]
+fn shared_config_and_head_replaced_while_a_box_runs_leave_no_deleted_mount() {
+    if !require_bwrap().is_ok_and(crate::namespace::namespace_probe) {
+        let reason = "this environment cannot create a bubblewrap namespace";
+        skip_boundary_proof(boundary_evidence_required(), reason);
+        return;
+    }
+    let fx = BoxFixture::new();
+    let (_staged, reach) = fx.stage("run-replaced");
+    let session = Session::placed_under(fx.dir.path(), &fx.wt_a, "replaced");
+    let (ready, replaced) = (fx.wt_a.join("ready"), fx.wt_a.join("replaced"));
+    let common = fx.scope.common_dir.clone();
+    let replacer = std::thread::spawn({
+        let (ready, replaced) = (ready.clone(), replaced.clone());
+        move || {
+            for _ in 0..200 {
+                if ready.exists() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for name in ["config", "HEAD"] {
+                let next = common.join(format!("{name}.next"));
+                std::fs::copy(common.join(name), &next).unwrap();
+                std::fs::rename(&next, common.join(name)).unwrap();
+            }
+            std::fs::write(&replaced, "").unwrap();
+        }
+    });
+    let script = "touch ready; for _ in $(seq 200); do [ -e replaced ] && break; sleep 0.05; done; \
+                  [ -e replaced ] || exit 97; grep deleted /proc/self/mountinfo; git status --short >/dev/null";
+    let ran = execute(
+        &HandsSpec::default(),
+        &fx.wt_a,
+        &fx.artifacts,
+        &reach,
+        &session,
+        script,
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    replacer.join().unwrap();
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert!(!ran.render().contains("deleted"), "{}", ran.render());
 }
 
 #[test]

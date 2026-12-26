@@ -37,7 +37,9 @@ use super::evidence::{Exclusion, Protected};
 use super::git::git_dirs_for;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
-use super::private_common::{worktree_name, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE};
+use super::private_common::{
+    worktree_name, ALTERNATES_FILE, COMMONDIR_FILE, CONFIG_FILE, HEAD_FILE, MASK_FILE,
+};
 use super::session::Keyed;
 use super::{expand_home, Bind, BindMode, GitFacts, HandsBoundary, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
@@ -442,8 +444,8 @@ fn retained_private(git: &Git, private: &PrivateCommon) -> Vec<Beneath> {
     // (proven by `git_private_refuses_missing_git_or_non_administrative_git_dir`).
     let mut items = vec![
         entry(common, "objects", Expected::Dir),
-        entry(common, "config", Expected::File),
-        entry(common, "HEAD", Expected::File),
+        entry(trusted, CONFIG_FILE, Expected::File),
+        entry(trusted, HEAD_FILE, Expected::File),
         entry(git_dir, "HEAD", Expected::File),
         entry(git_dir, "gitdir", Expected::File),
         entry(trusted, MASK_FILE, Expected::File),
