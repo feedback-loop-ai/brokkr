@@ -290,6 +290,20 @@ impl Plan {
         }
     }
 
+    /// Latch a staged-credential reversion onto `OidcSync` so neither the
+    /// live watcher, exit sync, nor `Plan::drop` can promote a refused
+    /// document to the host.
+    pub(crate) fn sync_oidc_reverted(&self, ctx: &LaunchContext<'_>) {
+        if matches!(
+            ctx.secrets.violation(),
+            Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
+        ) {
+            if let Some(sync) = &self.oidc_sync {
+                sync.latch_reverted();
+            }
+        }
+    }
+
     /// Write a validated, rotated OIDC credential back to the operator's
     /// `~/.vibe/oidc_tokens.json` via compare-and-swap under Vibe's refresh
     /// lock so single-use OAuth 2.1 refresh-token rotation does not log out

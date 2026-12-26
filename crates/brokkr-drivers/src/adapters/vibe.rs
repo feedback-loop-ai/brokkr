@@ -115,6 +115,7 @@ pub(crate) fn invoke(
         Ok(())
     };
     let verified = ctx.secrets.verify_staged().map_err(TurnError::Staged);
+    plan.sync_oidc_reverted(ctx);
     plan.sync_refreshed_oidc();
     decline?;
     verified?;
@@ -151,6 +152,7 @@ fn run_turn(
         let result = fold.read_settled(bytes, emit, &mut |turn_id| {
             plan.record_turn_id(turn_id).map_err(TurnError::from)
         });
+        plan.sync_oidc_reverted(ctx);
         plan.sync_refreshed_oidc();
         match result {
             Ok(()) => Line::Read,
@@ -161,6 +163,8 @@ fn run_turn(
         }
     };
     let turn = streamed_lines(child, &mut fold, &mut read, |_| false)?;
+    ctx.secrets.refresh();
+    plan.sync_oidc_reverted(ctx);
     drop(_oidc_watch);
     plan.absorb_oidc_masks(ctx);
     if let Some(error) = fault {
@@ -181,7 +185,10 @@ fn settle_turn(
     // Authoritatively verify the staged credential before any child-derived
     // text is masked or printed, so a truncated refresh cannot leak a token
     // through a warning or stderr under the previous mask.
-    ctx.secrets.verify_staged().map_err(TurnError::Staged)?;
+    if let Err(err) = ctx.secrets.verify_staged() {
+        plan.sync_oidc_reverted(ctx);
+        return Err(TurnError::Staged(err));
+    }
     let stderr = {
         let bindings = ctx.secrets.current();
         masked_stderr(turn, &bindings)

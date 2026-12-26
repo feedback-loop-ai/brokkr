@@ -37,7 +37,7 @@ use serde_json::value::RawValue;
 
 use crate::drivers::secret_mask::{sha256, StagedRead};
 
-use super::stage::{parse_oidc, read_bounded, read_oidc_secrets, OIDC_FILE};
+use super::stage::{parse_oidc, read_bounded, read_oidc_secrets, CREDENTIAL_LIMIT, OIDC_FILE};
 
 const REFRESH_LOCK_FILE: &str = ".oidc_tokens.json.refresh.lock";
 const CLI_OIDC_KEY: &str = "cli-oidc:v1:tokens";
@@ -227,13 +227,19 @@ fn update_entry(entry: &mut RawObject, response: &OidcTokenResponse, now_secs: f
     let expires_at = positive_finite(response.expires_in).map(|secs| now_secs + secs);
     if let Some(at) = expires_at {
         entry.insert("expires_at".to_owned(), raw_f64(at));
+    } else {
+        entry.remove("expires_at");
     }
     if let Some(id_token) = non_empty(response.id_token.as_deref()) {
         let id_exp = jwt_exp(&id_token).or(expires_at);
         entry.insert("id_token".to_owned(), raw_string(&id_token));
         if let Some(at) = id_exp {
             entry.insert("id_token_expires_at".to_owned(), raw_f64(at));
+        } else {
+            entry.remove("id_token_expires_at");
         }
+    } else {
+        entry.remove("id_token_expires_at");
     }
 }
 
@@ -324,11 +330,18 @@ fn atomic_replace_private(dir: &Path, bytes: &[u8]) -> io::Result<()> {
         .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
         .open(&tmp_path)?;
-    file.set_permissions(fs::Permissions::from_mode(0o600))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(&tmp_path, dir.join(OIDC_FILE))
+    let write_and_rename = || -> io::Result<()> {
+        file.set_permissions(fs::Permissions::from_mode(0o600))?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp_path, dir.join(OIDC_FILE))
+    };
+    if let Err(err) = write_and_rename() {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
 }
 
 fn unix_now_secs() -> f64 {
@@ -351,6 +364,13 @@ struct SyncState {
     seen_digests: HashSet<[u8; 32]>,
     pending_masks: Vec<(&'static str, Vec<u8>)>,
     last_proactive: Option<Instant>,
+    reverted: bool,
+}
+
+enum RefreshOutcome {
+    NotRefreshed,
+    UpdatedHost(ValidOidc),
+    HostWriteFailed(ValidOidc),
 }
 
 /// Coordinates host `~/.vibe/oidc_tokens.json` and one boxed seat's isolated
@@ -374,8 +394,15 @@ impl OidcSync {
                 seen_digests,
                 pending_masks: Vec::new(),
                 last_proactive: None,
+                reverted: false,
             }),
         }
+    }
+
+    /// Latch that staged credential verification observed a reversion so no
+    /// subsequent sync or drop can promote a refused document to the host.
+    pub(crate) fn latch_reverted(&self) {
+        self.state.lock().expect("oidc sync state").reverted = true;
     }
 
     /// Coordinate pre-flight OIDC freshness under the host refresh lock before
@@ -390,20 +417,10 @@ impl OidcSync {
         now_secs: f64,
         refresh: &dyn Fn(&RefreshRequest) -> Option<OidcTokenResponse>,
     ) -> bool {
-        let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
-            return false;
-        };
-        let Some((mut host_bytes, mut secrets)) = read_valid_oidc(&self.source_dir.join(OIDC_FILE))
-        else {
-            return false;
-        };
-        if let Some((refreshed, refreshed_secrets)) =
-            self.refresh_host_if_needed(&host_bytes, now_secs, None, refresh)
-        {
-            host_bytes = refreshed;
-            secrets = refreshed_secrets;
-        }
-        self.pull_host_into_staged(&host_bytes, secrets)
+        matches!(
+            self.locked_pull_or_refresh(now_secs, Instant::now(), true, refresh),
+            SyncOutcome::PulledFromHost
+        )
     }
 
     /// Compare-and-swap write-back from `staged_home` to `source_dir` under
@@ -431,13 +448,16 @@ impl OidcSync {
         let Some(host_preview) = read_regular_oidc(&self.source_dir.join(OIDC_FILE)) else {
             return SyncOutcome::Unchanged;
         };
-        let (synced_digest, can_proactive) = {
+        let (synced_digest, can_proactive, reverted) = {
             let state = self.state.lock().expect("oidc sync state");
             let ready = state
                 .last_proactive
                 .is_none_or(|prev| now_mono.saturating_duration_since(prev) >= PROACTIVE_COOLDOWN);
-            (state.synced_digest, ready)
+            (state.synced_digest, ready, state.reverted)
         };
+        if reverted {
+            return SyncOutcome::Unchanged;
+        }
         let host_changed = sha256(&host_preview) != synced_digest;
         let near_expiry = can_proactive
             && OidcDocument::parse(&host_preview)
@@ -456,22 +476,55 @@ impl OidcSync {
         can_proactive: bool,
         refresh: &dyn Fn(&RefreshRequest) -> Option<OidcTokenResponse>,
     ) -> SyncOutcome {
+        // Lock order everywhere: host lock (Level 1), then staged lock (Level 2).
+        // Acquiring the staged lock before redeeming a refresh token ensures we
+        // never race our own child while it holds the staged lock mid-refresh.
         let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
             return SyncOutcome::Unchanged;
         };
+        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+            return SyncOutcome::Unchanged;
+        };
+        let Some(staged_now) = read_regular_oidc(&self.staged_home.join(OIDC_FILE)) else {
+            return SyncOutcome::Unchanged;
+        };
+        let staged_digest = sha256(&staged_now);
+        let expected_digest = {
+            let state = self.state.lock().expect("oidc sync state");
+            if state.reverted {
+                return SyncOutcome::Unchanged;
+            }
+            state.synced_digest
+        };
+        if staged_digest != expected_digest {
+            // The child rotated the staged file while we waited for the lock;
+            // do not redeem the old host refresh token — push the rotation instead.
+            return match self.push_staged_to_host_locked() {
+                PushResult::Pushed => SyncOutcome::PushedToHost,
+                PushResult::HostMoved => SyncOutcome::HostMoved,
+                PushResult::NoChange => SyncOutcome::Unchanged,
+            };
+        }
         let Some((mut host_bytes, mut secrets)) = read_valid_oidc(&self.source_dir.join(OIDC_FILE))
         else {
             return SyncOutcome::Unchanged;
         };
+        let mut advance_synced = true;
         if can_proactive {
-            if let Some((refreshed, refreshed_secrets)) =
-                self.refresh_host_if_needed(&host_bytes, now_secs, Some(now_mono), refresh)
-            {
-                host_bytes = refreshed;
-                secrets = refreshed_secrets;
+            match self.refresh_host_if_needed(&host_bytes, now_secs, now_mono, refresh) {
+                RefreshOutcome::NotRefreshed => {}
+                RefreshOutcome::UpdatedHost((refreshed, refreshed_secrets)) => {
+                    host_bytes = refreshed;
+                    secrets = refreshed_secrets;
+                }
+                RefreshOutcome::HostWriteFailed((refreshed, refreshed_secrets)) => {
+                    host_bytes = refreshed;
+                    secrets = refreshed_secrets;
+                    advance_synced = false;
+                }
             }
         }
-        if self.pull_host_into_staged(&host_bytes, secrets) {
+        if self.pull_host_into_staged_locked(&host_bytes, secrets, advance_synced) {
             SyncOutcome::PulledFromHost
         } else {
             SyncOutcome::Unchanged
@@ -482,36 +535,85 @@ impl OidcSync {
         &self,
         host_bytes: &[u8],
         now_secs: f64,
-        record_attempt: Option<Instant>,
+        now_mono: Instant,
         refresh: &dyn Fn(&RefreshRequest) -> Option<OidcTokenResponse>,
-    ) -> Option<ValidOidc> {
-        let doc = OidcDocument::parse(host_bytes)?;
-        let req = needs_refresh(&doc, now_secs, PREFLIGHT_REFRESH_WINDOW_SECS)?;
-        if let Some(at) = record_attempt {
-            self.state.lock().expect("oidc sync state").last_proactive = Some(at);
+    ) -> RefreshOutcome {
+        let Some(doc) = OidcDocument::parse(host_bytes) else {
+            return RefreshOutcome::NotRefreshed;
+        };
+        let Some(req) = needs_refresh(&doc, now_secs, PREFLIGHT_REFRESH_WINDOW_SECS) else {
+            return RefreshOutcome::NotRefreshed;
+        };
+        self.state.lock().expect("oidc sync state").last_proactive = Some(now_mono);
+        let Some(response) = refresh(&req) else {
+            return RefreshOutcome::NotRefreshed;
+        };
+        let Some(refreshed) = doc.into_bytes(&response, now_secs) else {
+            return RefreshOutcome::NotRefreshed;
+        };
+        if refreshed.len() as u64 > CREDENTIAL_LIMIT {
+            return RefreshOutcome::NotRefreshed;
         }
-        let response = refresh(&req)?;
-        let refreshed = doc.into_bytes(&response, now_secs)?;
-        let secrets = parse_oidc(&refreshed, OIDC_FILE).expect("refreshed OIDC document validates");
-        atomic_replace_private(&self.source_dir, &refreshed).ok()?;
-        Some((refreshed, secrets))
+        let Ok(secrets) = parse_oidc(&refreshed, OIDC_FILE) else {
+            return RefreshOutcome::NotRefreshed;
+        };
+        match atomic_replace_private(&self.source_dir, &refreshed) {
+            Ok(()) => RefreshOutcome::UpdatedHost((refreshed, secrets)),
+            Err(err) => {
+                eprintln!(
+                    "vibe oidc refresh: failed to update host credential ({}), preserving rotated token in staged home",
+                    err.kind()
+                );
+                RefreshOutcome::HostWriteFailed((refreshed, secrets))
+            }
+        }
     }
 
     fn push_staged_to_host(&self) -> PushResult {
+        if self.state.lock().expect("oidc sync state").reverted {
+            return PushResult::NoChange;
+        }
+        let Some(staged_preview) = read_regular_oidc(&self.staged_home.join(OIDC_FILE)) else {
+            return PushResult::NoChange;
+        };
+        if sha256(&staged_preview) == self.state.lock().expect("oidc sync state").synced_digest {
+            return PushResult::NoChange;
+        }
+        // Lock order: host lock (Level 1), then staged lock (Level 2).
+        let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
+            return PushResult::NoChange;
+        };
+        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+            return PushResult::NoChange;
+        };
+        self.push_staged_to_host_locked()
+    }
+
+    fn push_staged_to_host_locked(&self) -> PushResult {
         let Some(staged) = read_regular_oidc(&self.staged_home.join(OIDC_FILE)) else {
             return PushResult::NoChange;
         };
         let staged_digest = sha256(&staged);
-        let expected_digest = self.state.lock().expect("oidc sync state").synced_digest;
-        if staged_digest == expected_digest {
-            return PushResult::NoChange;
-        }
-        if !matches!(read_oidc_secrets(&staged), StagedRead::Valid(_)) {
-            return PushResult::NoChange;
-        }
-        let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
+        let expected_digest = {
+            let mut state = self.state.lock().expect("oidc sync state");
+            if state.reverted || staged_digest == state.synced_digest {
+                return PushResult::NoChange;
+            }
+            if state.seen_digests.contains(&staged_digest) {
+                state.reverted = true;
+                return PushResult::NoChange;
+            }
+            state.synced_digest
+        };
+        let StagedRead::Valid(secrets) = read_oidc_secrets(&staged) else {
             return PushResult::NoChange;
         };
+        // Queue pushed secrets before writing so every rotated token stays masked.
+        self.state
+            .lock()
+            .expect("oidc sync state")
+            .pending_masks
+            .extend(secrets);
         let Some(current) = read_regular_oidc(&self.source_dir.join(OIDC_FILE)) else {
             return PushResult::NoChange;
         };
@@ -527,22 +629,31 @@ impl OidcSync {
         PushResult::Pushed
     }
 
+    #[cfg(test)]
     fn pull_host_into_staged(
         &self,
         host_bytes: &[u8],
         secrets: Vec<(&'static str, Vec<u8>)>,
     ) -> bool {
+        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+            return false;
+        };
+        self.pull_host_into_staged_locked(host_bytes, secrets, true)
+    }
+
+    fn pull_host_into_staged_locked(
+        &self,
+        host_bytes: &[u8],
+        secrets: Vec<(&'static str, Vec<u8>)>,
+        advance_synced: bool,
+    ) -> bool {
         let host_digest = sha256(host_bytes);
         let expected_digest = {
             let state = self.state.lock().expect("oidc sync state");
-            if state.seen_digests.contains(&host_digest) {
+            if state.reverted || state.seen_digests.contains(&host_digest) {
                 return false;
             }
             state.synced_digest
-        };
-        // Lock order: caller holds host lock (Level 1), now take staged lock (Level 2).
-        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
-            return false;
         };
         let Some(staged_now) = read_regular_oidc(&self.staged_home.join(OIDC_FILE)) else {
             return false;
@@ -559,9 +670,11 @@ impl OidcSync {
         if atomic_replace_private(&self.staged_home, host_bytes).is_err() {
             return false;
         }
-        let mut state = self.state.lock().expect("oidc sync state");
-        state.synced_digest = host_digest;
-        state.seen_digests.insert(host_digest);
+        if advance_synced {
+            let mut state = self.state.lock().expect("oidc sync state");
+            state.synced_digest = host_digest;
+            state.seen_digests.insert(host_digest);
+        }
         true
     }
 

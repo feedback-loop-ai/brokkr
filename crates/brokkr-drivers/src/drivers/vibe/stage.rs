@@ -21,7 +21,7 @@ pub(crate) const CREDENTIAL_FILES: [&str; 3] = [
     "model_catalog_cache.json",
 ];
 const CONFIG_FILE: &str = "config.toml";
-const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
+pub(super) const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
 pub(super) const OIDC_FILE: &str = "oidc_tokens.json";
 const SECRET_NAME: &str = "VIBE_OIDC_TOKEN";
 const CONFIG_DEFAULTS: [&str; 7] = [

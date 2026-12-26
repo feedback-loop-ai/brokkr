@@ -120,7 +120,16 @@ exit 1
 "#
         ),
     );
-    assert!(case_err.invoke(&bin_err).is_err());
+    match case_err.invoke(&bin_err) {
+        Err(DriverError::MaskedVibe(msg)) => {
+            assert_eq!(msg, "vibe wrote an unreadable stream row");
+        }
+        Err(other) => panic!("expected TurnError::Row mapped to MaskedVibe, got {other:?}"),
+        Ok((inv, _)) => panic!(
+            "expected TurnError::Row mapped to MaskedVibe, got Ok(exit_code={})",
+            inv.exit_code
+        ),
+    }
     assert_eq!(
         fs::read(case_err.vibe_dir.join("oidc_tokens.json")).unwrap(),
         rotated_err
@@ -152,12 +161,17 @@ exit 1
 fn live_turn_syncs_rotation_before_exit_and_masks_sibling_pulled_secrets() {
     let initial = oidc_doc("acc-init", "ref-init");
     let sibling = oidc_doc("SIBLING-ACC-SECRET", "SIBLING-REF-SECRET");
+    let child_rotated = oidc_doc("CHILD-ACC-ROTATED", "CHILD-REF-ROTATED");
+    let child_rotated_str = String::from_utf8(child_rotated.clone()).unwrap();
     let case = OidcCase::new(&initial);
     let ready_marker = case.root.join("ready");
 
     // Fake vibe signals readiness, waits until the live watcher propagates the
-    // sibling's rotated token into its isolated VIBE_HOME, prints the pulled secret
-    // on stdout, and finishes cleanly so we verify both live propagation and redaction.
+    // sibling's rotated token into its isolated VIBE_HOME, immediately rotates
+    // VIBE_HOME/oidc_tokens.json to a newer child token BEFORE emitting any
+    // stdout line (so AttemptSecrets never observes SIBLING-ACC-SECRET on disk
+    // and masking genuinely depends on Plan::absorb_oidc_masks), then prints
+    // the pulled sibling secret on stdout and exits cleanly.
     let bin = case.write_script(
         "fake-vibe-live.sh",
         &format!(
@@ -183,14 +197,17 @@ while [ $i -lt 250 ]; do
   sleep 0.02
   i=$((i + 1))
 done
+case "$TOKEN" in
+  *SIBLING-ACC-SECRET*) ;;
+  *) echo "sibling token was not propagated" >&2; exit 2 ;;
+esac
+printf '%s' '{child_rotated_str}' > "$VIBE_HOME/.oidc.tmp"
+mv "$VIBE_HOME/.oidc.tmp" "$VIBE_HOME/oidc_tokens.json"
 printf '{{"type":"message","role":"assistant","sessionId":"%s","turnId":"t1","content":"saw SIBLING-ACC-SECRET"}}\n' "$SESSION"
 cat > "$OUTDIR/export.json" <<JSON
 {{"schema_version":1,"vibe_version":"3.2.7","session_id":"$SESSION","outcome":"finished","steps":1,"stop_reason":"end_turn","error":null,"warnings":[],"config":{{"active_model":"mistral-large-4-0"}},"usage":{{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0,"total_tokens":2}},"cost_usd":0.0}}
 JSON
-case "$TOKEN" in
-  *SIBLING-ACC-SECRET*) exit 0 ;;
-  *) echo "sibling token was not propagated" >&2; exit 2 ;;
-esac
+exit 0
 "#,
             ready = ready_marker.display(),
         ),
@@ -223,6 +240,6 @@ esac
     assert!(answer.contains("[secret:VIBE_OIDC_TOKEN]"));
     assert_eq!(
         fs::read(case.vibe_dir.join("oidc_tokens.json")).unwrap(),
-        sibling
+        child_rotated
     );
 }
