@@ -108,6 +108,22 @@ fn inline_claude_seat(class: &str, tools: Option<Value>) -> Value {
     seat
 }
 
+/// A hands-free reviewer whose second link is Claude, and the gate seat that
+/// names it.
+fn unboxed_reviewer(fixture: &HarnessFixture) -> Value {
+    fixture.write_json(
+        "agents/reviewer.json",
+        &json!({
+            "description": "unboxed reviewer",
+            "charter": "charters/reviewer.md",
+            "models": ["sol", "opus"],
+            "efforts": {"sol": "high", "opus": "high"},
+            "limits": {"max_attempts": 2, "timeout_seconds": 60}
+        }),
+    );
+    json!({"agent": "reviewer", "class": "gate", "results": ["clean"]})
+}
+
 #[test]
 fn inline_claude_gate_without_write_permission_is_refused_under_harness() {
     let fixture = HarnessFixture::new();
@@ -325,40 +341,59 @@ fn inline_claude_gate_with_tools_allow_requires_write_granting_template() {
         );
     }
 
-    for mode in ["acceptEdits", "bypassPermissions"] {
+    fixture.edit_claude_adapter(|adapter| {
+        adapter["driver"] = json!([
+            "{brokkr}",
+            "driver",
+            "claude",
+            "--",
+            "--permission-mode=acceptEdits"
+        ]);
+    });
+    fixture
+        .compile(inline_claude_seat("gate", allow), Boundary::Harness)
+        .expect("acceptEdits grants headless write");
+}
+
+/// The final launch check admits `acceptEdits` alone in a permission template
+/// (`native_controls`, and `final_check::tests::plans`), so a gate that
+/// composes `bypassPermissions` is refused at compile, not at launch (#1788).
+#[test]
+fn a_gate_composing_bypass_permissions_is_refused_at_compile() {
+    let fixture = HarnessFixture::new();
+    let agent_seat = unboxed_reviewer(&fixture);
+    let inline = inline_claude_seat("gate", Some(json!({"allow": ["git"]})));
+    let refusal = |site: &str| {
+        format!(
+            "bundle: seat {site} composes `--permission-mode bypassPermissions` from the \
+             'claude' adapter's driver template, which every launch refuses. Set the template's \
+             mode to `acceptEdits`, the one permission mode a launch admits (decision 0046 \
+             ruling 4)"
+        )
+    };
+    for modes in [
+        vec!["--permission-mode", "bypassPermissions"],
+        vec!["--permission-mode=bypassPermissions"],
+    ] {
         fixture.edit_claude_adapter(|adapter| {
-            adapter["driver"] = json!([
-                "{brokkr}",
-                "driver",
-                "claude",
-                "--",
-                format!("--permission-mode={mode}")
-            ]);
+            let mut driver = vec!["{brokkr}", "driver", "claude", "--"];
+            driver.extend(&modes);
+            adapter["driver"] = json!(driver);
         });
-        fixture
-            .compile(inline_claude_seat("gate", allow.clone()), Boundary::Harness)
-            .unwrap_or_else(|e| panic!("{mode} should grant headless write: {e}"));
+        for (seat, site) in [(&inline, "'review'"), (&agent_seat, "'review' gate link 2")] {
+            let err = fixture
+                .compile(seat.clone(), Boundary::Harness)
+                .expect_err("bypassPermissions can never launch")
+                .to_string();
+            assert_eq!(err, refusal(site), "{modes:?}");
+        }
     }
 }
 
 #[test]
 fn agent_claude_gate_without_hands_requires_write_granting_driver_template() {
     let fixture = HarnessFixture::new();
-    fixture.write_json(
-        "agents/reviewer.json",
-        &json!({
-            "description": "unboxed reviewer",
-            "charter": "charters/reviewer.md",
-            "models": ["sol", "opus"],
-            "efforts": {"sol": "high", "opus": "high"},
-            "limits": {"max_attempts": 2, "timeout_seconds": 60}
-        }),
-    );
-    let agent_seat = json!({
-        "agent": "reviewer",
-        "class": "gate",
-        "results": ["clean"]
-    });
+    let agent_seat = unboxed_reviewer(&fixture);
     fixture
         .compile(agent_seat.clone(), Boundary::Harness)
         .expect("shipped claude driver composes acceptEdits");

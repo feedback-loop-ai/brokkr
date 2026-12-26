@@ -3,13 +3,15 @@
 //! Under the `harness` boundary, a gate whose harness grammar exposes a
 //! `--permission-mode` control (Claude Code) and which declares no boxed hands
 //! can deliver its result file only if the engine composes a permission mode
-//! that allows headless file writes (`acceptEdits` or `bypassPermissions`) —
+//! that allows headless file writes and that the launch admits (`acceptEdits`) —
 //! or, for a hands gate, a measured `hands.harness.gate` fragment (checked
 //! earlier by [`enforce_hands_boundary`](super::enforce_hands_boundary)). An
 //! inline gate with no composed permission template, or an agent-backed
 //! hands-free gate whose adapter declares none, runs headless in the harness's
 //! default permission mode where every `Write` to the result path is refused;
-//! compile and `doctor --bundle` refuse both before launch.
+//! compile and `doctor --bundle` refuse both before launch. A template that
+//! composes `bypassPermissions` is refused here too: the final launch check
+//! admits `acceptEdits` alone, so such a bundle could never start.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -91,8 +93,10 @@ fn admit_inline_harness_gate(
         .inline_template
         .as_ref()
         .map_or(&[][..], |segment| segment.argv.as_slice());
-    if grants_headless_file_write(table, template) {
-        return Ok(());
+    match composed_write(table, template) {
+        ComposedWrite::Granted => return Ok(()),
+        ComposedWrite::Bypass => return Err(bypass_refusal(&format!("'{what}'"), &driver)),
+        ComposedWrite::Absent => {}
     }
     let adapter = adapters
         .adapter(&driver)
@@ -117,13 +121,20 @@ fn admit_agent_harness_gate(
         let adapter = adapters
             .adapter(&candidate.provider)
             .expect("resolution mapped every link of the chain");
-        if !grants_headless_file_write(table, permission_template(&adapter.driver)) {
-            return Err(CompileError::Invalid(agent_refusal(
-                what,
-                index + 1,
-                &candidate.provider,
-                adapter,
-            )));
+        match composed_write(table, permission_template(&adapter.driver)) {
+            ComposedWrite::Granted => {}
+            ComposedWrite::Bypass => {
+                let site = format!("'{what}' gate link {}", index + 1);
+                return Err(bypass_refusal(&site, &candidate.provider));
+            }
+            ComposedWrite::Absent => {
+                return Err(CompileError::Invalid(agent_refusal(
+                    what,
+                    index + 1,
+                    &candidate.provider,
+                    adapter,
+                )));
+            }
         }
     }
     Ok(())
@@ -141,16 +152,45 @@ fn permission_mode_grammar(driver: &str) -> Option<&'static Grammar> {
         .then_some(table)
 }
 
-/// Whether a composed permission template grants headless file writes for the
-/// result file (`--permission-mode acceptEdits` or `bypassPermissions`).
-fn grants_headless_file_write(table: &Grammar, template: &[String]) -> bool {
+/// What a composed permission template does for the result file.
+enum ComposedWrite {
+    /// `--permission-mode acceptEdits`: headless writes pass, and the final
+    /// launch check admits the mode.
+    Granted,
+    /// `--permission-mode bypassPermissions`, alone or beside another mode:
+    /// it would write, but the final launch check always refuses it.
+    Bypass,
+    /// No mode that writes headless, or a template that does not parse.
+    Absent,
+}
+
+/// Read the permission mode a template composes.
+fn composed_write(table: &Grammar, template: &[String]) -> ComposedWrite {
     let Ok(command) = table.parse(template) else {
-        return false;
+        return ComposedWrite::Absent;
     };
-    command.nodes.iter().any(|node| {
-        node.name() == "--permission-mode"
-            && matches!(node.values[0].as_str(), "acceptEdits" | "bypassPermissions")
-    })
+    let composes = |mode: &str| {
+        command
+            .nodes
+            .iter()
+            .any(|node| node.name() == "--permission-mode" && node.values[0] == mode)
+    };
+    if composes("bypassPermissions") {
+        ComposedWrite::Bypass
+    } else if composes("acceptEdits") {
+        ComposedWrite::Granted
+    } else {
+        ComposedWrite::Absent
+    }
+}
+
+/// Refuse a template whose permission mode the launch would refuse anyway.
+fn bypass_refusal(site: &str, provider: &str) -> CompileError {
+    CompileError::Invalid(format!(
+        "seat {site} composes `--permission-mode bypassPermissions` from the '{provider}' \
+         adapter's driver template, which every launch refuses. Set the template's mode to \
+         `acceptEdits`, the one permission mode a launch admits (decision 0046 ruling 4)"
+    ))
 }
 
 fn inline_refusal(what: &str, driver: &str, adapter: &Adapter) -> String {
