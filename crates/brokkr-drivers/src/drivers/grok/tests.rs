@@ -891,10 +891,8 @@ fn grok_dispatch_is_cold_only_and_does_not_use_the_generic_argv_rebuilder() {
     assert!(serve_grok_gate(AdapterKind::Claude, &["--gate".into()]).is_none());
     let seat = LaunchFixture::pin_seat();
     let input = json!({"hands":"boxed"});
-    let mut ctx = launch_ctx("fake-grok", &seat, "", &input);
+    let ctx = launch_ctx("fake-grok", &seat, "", &input);
     assert!(matches!(launch::admit(&ctx), Err(LaunchError::Hands)));
-    ctx.session = Some(ID);
-    assert!(matches!(launch::admit(&ctx), Err(LaunchError::Resume)));
     assert!(matches!(
         GrokDriver.plan_launch(&ctx, false),
         Err(DriverError::MaskedGrok(_))
@@ -1709,7 +1707,7 @@ fn grok_execute_parks_signalled_child_and_unreadable_output_before_work() {
             captured: crate::adapters::stderr::CapturedStderr::for_test(end),
         };
         assert!(matches!(
-            settle(Fold::new(default_pin()), &plan, &turn, &json!({}), &[], &mut |_| {}),
+            settle(Fold::new(default_pin()), &plan, &turn, &json!({}), None, &[], &mut |_| {}),
             Err(DriverError::MaskedGrok(msg)) if msg.contains(expected)
         ));
     }
@@ -1870,6 +1868,7 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
 }
 
 mod fold_tests;
+mod kept_tests;
 mod live_wire_tests;
 mod schema_tests;
 mod shape;

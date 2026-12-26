@@ -49,6 +49,7 @@ impl Transcript {
                 | Kind::PiSession
                 | Kind::OpencodeSession
                 | Kind::QoderSession
+                | Kind::GrokSession
                 | Kind::VibeSession => None,
                 Kind::None => Some(PathBuf::new()),
             },
@@ -436,6 +437,7 @@ fn store_locator(kind: Kind, display: &str) -> String {
         | Kind::DshSession
         | Kind::AgyConversation
         | Kind::PiSession
+        | Kind::GrokSession
         | Kind::VibeSession
         | Kind::None => display.chars().take(LOCATOR_LIMIT).collect(),
     }

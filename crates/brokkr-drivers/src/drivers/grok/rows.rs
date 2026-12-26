@@ -146,12 +146,12 @@ pub(super) const RESULT_ROW_FIELDS: &[FieldSchema] = &[
     req!("request_id", &Schema::Str),
 ];
 
-/// Recorded level 1 error envelope (`ctx-extraction-prompt-refused-403`,
-/// `l1-effort-*`, `l1-err-unknown-model-json`): `cwd` is always present.
+/// Recorded level 1 and level 2 error envelope: level 1 envelopes carry
+/// `cwd`; level 2 `-s` and `-r` session errors omit `cwd`.
 const ERROR_SCHEMA: Schema = Schema::Object(&[
     req!("type", &Schema::Str),
     req!("message", &Schema::Str),
-    req!("cwd", &Schema::Str),
+    opt!("cwd", &Schema::Str),
 ]);
 
 const SPAWN_ERROR_SCHEMA: Schema =

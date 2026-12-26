@@ -166,6 +166,7 @@ fn dispatch_kind(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lo
             lookup,
         ),
         TranscriptKind::QoderSession => discover_qoder(root, home, reference, lookup),
+        TranscriptKind::GrokSession => discover_grok(root, home, reference, lookup),
         TranscriptKind::None => {}
     }
 }
@@ -195,7 +196,12 @@ fn join_path(base: &str, name: &str) -> String {
     format!("{base}/{name}")
 }
 
-fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, lookup: &mut Lookup) {
+fn visit_subdirs(
+    root: &safe_fs::Dir,
+    root_path: &str,
+    lookup: &mut Lookup,
+    mut visit: impl FnMut(&safe_fs::Dir, &str, &mut Lookup),
+) {
     let Some(entries) = bounded_entries(root, lookup) else {
         return;
     };
@@ -205,11 +211,17 @@ fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, looku
             lookup.io_seen = true;
             continue;
         };
-        let Some(project) = child_dir(root, name, lookup) else {
+        let Some(dir) = child_dir(root, name, lookup) else {
             continue;
         };
-        admit_plain_child(&project, &join_path(root_path, name), file_name, lookup);
+        visit(&dir, &join_path(root_path, name), lookup);
     }
+}
+
+fn admit_in_subdirs(root: &safe_fs::Dir, root_path: &str, file_name: &str, lookup: &mut Lookup) {
+    visit_subdirs(root, root_path, lookup, |project, path, lookup| {
+        admit_plain_child(project, path, file_name, lookup);
+    });
 }
 
 fn discover_claude(
@@ -610,6 +622,39 @@ fn descend_qoder(
             descend_qoder(&dir, rest, file, join_path(&path, name), lookup);
         }
     }
+}
+
+/// Locate one kept Grok Build transcript at
+/// `<home>/.grok/sessions/<encoded-cwd>/<uuid>/chat_history.jsonl`, opening
+/// every component relative to `root` without following symlinks.
+fn discover_grok(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lookup: &mut Lookup) {
+    lookup.note_entry();
+    let Some(grok) = child_dir(root, ".grok", lookup) else {
+        return;
+    };
+    lookup.note_entry();
+    let Some(sessions) = child_dir(&grok, "sessions", lookup) else {
+        return;
+    };
+    let sessions_path = join_path(&join_path(home, ".grok"), "sessions");
+    visit_subdirs(
+        &sessions,
+        &sessions_path,
+        lookup,
+        |workspace, workspace_path, lookup| {
+            lookup.note_entry();
+            let Some(session) = child_dir(workspace, &reference.locator, lookup) else {
+                return;
+            };
+            lookup.note_entry();
+            admit_plain_child(
+                &session,
+                &join_path(workspace_path, &reference.locator),
+                brokkr_core::seat::GROK_TRANSCRIPT_FILE,
+                lookup,
+            );
+        },
+    );
 }
 
 /// Locate one kept agy conversation transcript at `<home>/<locator>/transcript.jsonl`,

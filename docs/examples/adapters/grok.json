@@ -105,6 +105,30 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “Background shells and the 10-minute background wait of a headless run.” The replacement makes no process reach claim."
         }
+      },
+      {
+        "invocation": {
+          "resume": "print-work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): iso-04-engine-home-cold and iso-10-resume-no-agent started “none”; the kept engine HOME omits --agent and --trust on resumed turns."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “off (default)”. The level 2 seat is unboxed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “/etc/grok/managed_config.toml, a signed or unsigned requirements.toml”. The unboxed seat makes no store reach claim."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “Background shells and the 10-minute background wait of a headless run.” The resumed turn makes no process reach claim."
+        }
       }
     ]
   },
@@ -112,13 +136,21 @@
     "known": {}
   },
   "hands": {
-    "unsupported": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “under strict the process cannot read the credential’s link target outside the lab HOME”. This adapter serves the unboxed level 1 seat."
+    "unsupported": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “under strict the process cannot read the credential’s link target outside the lab HOME”. This adapter serves the unboxed level 1 and level 2 seat."
+  },
+  "record_kinds": {
+    "transcript": "grok-session",
+    "root_session": "grok-session",
+    "resume_shape": [
+      "print-work-site"
+    ]
   },
   "resume": {
     "print-work-site": {
-      "status": "unsupported",
+      "status": "supported",
       "identity": {
-        "unknown": "docs/evidence/adapters/grok-build-1-0.md, “The level 1 seat shape, measured by the controller”: the level 1 seat uses “a fresh HOME holding only a link to the account credential” before staging its hook."
+        "version": "1.0.106",
+        "applies_to": "1.0.106"
       },
       "classes": [
         "work"
@@ -127,7 +159,15 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "The level 1 driver ends the lifetime of the private HOME with the turn. docs/evidence/adapters/grok-build-1-0.md, Level 2: “one directory per session, $HOME/.grok/sessions/<url-encoded cwd>/<session id>/”."
+      "evidence": {
+        "interface": "docs/evidence/adapters/grok-build-1-0.md, Level 2: l2-cold-chosen-id, l2-chosen-id-again, l2-chosen-id-not-uuid, l2-resume-colour, l2-resume-other-cwd and l2-resume-unknown-id (grok 1.0.106, Linux)",
+        "restrictions": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): iso-04-engine-home-cold and iso-10-resume-no-agent (grok 1.0.106, Linux): the engine-owned HOME and omitted --agent/--trust start no ambient MCP server on cold or resumed turns",
+        "root": "docs/evidence/adapters/grok-build-1-0.md, Level 2: l2-cold-colour, l2-resume-colour, l2-resume-new-model, l2-resume-other-cwd and session-store-l2-colour: every row of a resumed stream repeats session_id, chat_history.jsonl appends each new turn with its served model_id, and the driver verifies kept store identity and cwd before rejoining",
+        "accounting": "docs/evidence/adapters/grok-build-1-0.md, Level 2: l2-resume-colour.ndjson and session-store-l2-colour/usage.json: the resumed stream-json result row reports only the resumed turn's token usage"
+      },
+      "limitations": [
+        "Measured on Linux with grok 1.0.106 in unboxed headless stream-json mode; boxed rejoin, macOS and session writeback to code.grok.com (features.writeback) remain unmeasured"
+      ]
     }
   }
 }

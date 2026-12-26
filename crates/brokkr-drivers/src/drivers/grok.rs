@@ -2,9 +2,13 @@
 
 use std::io;
 
+use brokkr_core::seat::GROK_TRANSCRIPT_KIND;
 use serde_json::Map;
 
-use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
+use super::{
+    kept_rejoin::{checked_decline, checked_retraction, publish_decline, track_launch},
+    DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget,
+};
 use crate::{
     adapter_data::AdapterKind,
     adapters::{
@@ -22,6 +26,7 @@ use crate::{
 
 mod fold;
 mod gate;
+mod kept;
 mod launch;
 mod rows;
 mod session;
@@ -49,12 +54,12 @@ impl HarnessDriver for GrokDriver {
         PROVIDER
     }
 
-    fn plan_launch(
-        &self,
-        ctx: &LaunchContext<'_>,
-        _probe: bool,
-    ) -> Result<Self::Plan, DriverError> {
-        launch::Plan::build(ctx)
+    fn supports_resume(&self) -> bool {
+        true
+    }
+
+    fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError> {
+        launch::Plan::build(ctx, probe)
     }
 
     fn pre_spawn_check(
@@ -81,34 +86,86 @@ impl HarnessDriver for GrokDriver {
         })
     }
 
+    fn qualifies_rejoin(&self, plan: &Self::Plan) -> bool {
+        plan.turn.qualifies_rejoin()
+    }
+
     fn execute(
         &self,
-        plan: Self::Plan,
+        mut plan: Self::Plan,
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let child = {
-            let bindings = ctx.secrets.current();
-            spawn_null_clean(CleanCommand {
-                command: &plan.argv,
-                workdir: &plan.directory,
-                env: &plan.env,
-                bindings: &bindings,
-            })?
-        };
-        let mut fold = fold::Fold::new(plan.pin);
-        let emit = &mut *run.emit;
-        let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
-        let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
-        settle(
-            fold,
-            &plan,
-            &turn,
-            ctx.input,
-            &ctx.secrets.current(),
-            run.emit,
-        )
+        let observed = run.observed_version.take();
+        let (outcome, started) = track_launch(run.emit, |emit| {
+            plan.observe_version(observed)
+                .map_err(|error| launch::masked(error, ctx))?;
+            run_turn(&plan, ctx, emit)
+        });
+        if !started {
+            publish_decline(
+                AdapterKind::Grok,
+                GROK_TRANSCRIPT_KIND,
+                plan.turn.decline(),
+                &ctx.secrets.current(),
+                &mut *run.emit,
+                launch::Error::MaskedAddress,
+            )
+            .map_err(|error| launch::masked(error, ctx))?;
+        }
+        outcome
     }
+}
+
+fn run_turn(
+    plan: &launch::Plan,
+    ctx: &LaunchContext<'_>,
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<Invocation, DriverError> {
+    let bindings = ctx.secrets.current();
+    let retraction = plan
+        .turn
+        .rejoining()
+        .map(|id| {
+            checked_retraction(
+                AdapterKind::Grok,
+                GROK_TRANSCRIPT_KIND,
+                id,
+                kept::VERSION,
+                &bindings,
+                launch::Error::MaskedAddress,
+            )
+        })
+        .transpose()
+        .map_err(|error| launch::masked(error, ctx))?;
+    if let Some(reason) = plan.turn.decline() {
+        checked_decline(
+            AdapterKind::Grok,
+            GROK_TRANSCRIPT_KIND,
+            reason,
+            &bindings,
+            launch::Error::MaskedAddress,
+        )
+        .map_err(|error| launch::masked(error, ctx))?;
+    }
+    let child = spawn_null_clean(CleanCommand {
+        command: &plan.argv,
+        workdir: &plan.directory,
+        env: &plan.env,
+        bindings: &bindings,
+    })?;
+    let mut fold = fold::Fold::new(plan.pin);
+    let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
+    let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
+    settle(
+        fold,
+        plan,
+        &turn,
+        ctx.input,
+        retraction.as_ref(),
+        &ctx.secrets.current(),
+        emit,
+    )
 }
 
 fn settle(
@@ -116,19 +173,32 @@ fn settle(
     plan: &launch::Plan,
     turn: &crate::adapters::stream_turn::Turn,
     input: &serde_json::Value,
+    retraction: Option<&Emitted>,
     bindings: &[secret::BoundSecret],
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, DriverError> {
     let worked = fold.worked();
     match finish(fold, plan, turn, bindings) {
-        Ok(finished) => {
-            let session_meta = finished.telemetry(plan.pin.served);
+        Ok((finished, proof)) => {
+            let mut session_meta = finished.telemetry(plan.pin.served);
+            let launch = match &plan.turn {
+                kept::TurnPlan::Kept(kept) => kept::publish(
+                    kept,
+                    &finished.session,
+                    &plan.cwd,
+                    &proof,
+                    &mut session_meta,
+                    bindings,
+                    emit,
+                )
+                .map_err(|error| launch::masked_in(error, input, bindings))?,
+                kept::TurnPlan::Unretained { .. } => LaunchTerminal::Cold,
+            };
             let answer = finished.emit(bindings, emit);
-            Ok(super::success_invocation(
-                session_meta,
-                String::new(),
-                Some(answer),
-            ))
+            let mut invocation =
+                super::success_invocation(session_meta, String::new(), Some(answer));
+            invocation.launch = launch;
+            Ok(invocation)
         }
         Err(_) if turn.exit_code < 0 => Ok(Invocation {
             exit_code: turn.exit_code,
@@ -159,7 +229,14 @@ fn settle(
                 None => Err(DriverError::MaskedGrok(words)),
             }
         }
-        Err(error) => Err(DriverError::MaskedGrok(masked_words(&error, bindings))),
+        Err(error) => {
+            if error.should_retract() {
+                if let Some(row) = retraction {
+                    emit(row);
+                }
+            }
+            Err(DriverError::MaskedGrok(masked_words(&error, bindings)))
+        }
     }
 }
 
@@ -168,7 +245,7 @@ fn finish(
     plan: &launch::Plan,
     turn: &crate::adapters::stream_turn::Turn,
     bindings: &[secret::BoundSecret],
-) -> Result<fold::Finished, fold::Error> {
+) -> Result<(fold::Finished, session::HistoryProof), fold::Error> {
     if turn.unread {
         return Err(fold::Error::Unreadable);
     }
@@ -179,8 +256,13 @@ fn finish(
         return Err(fold::Error::Unreadable);
     }
     let finished = fold.finish(turn.exit_code, turn.captured.bytes(), bindings)?;
-    finished.verify(&plan.home, plan.pin)?;
-    Ok(finished)
+    let proof = finished.verify_turn(
+        &plan.home,
+        plan.pin,
+        plan.turn.expected_session(),
+        plan.turn.pre_turn(),
+    )?;
+    Ok((finished, proof))
 }
 
 const OBSERVED_VALUE_LIMIT: usize = 80;

@@ -933,7 +933,16 @@ fn grok_refusal_on_clean_exit_honors_delivered_result_file() {
 
     // Without a delivered result file: stays a pre-session refusal and keeps exit_code 0.
     let absent_fold = fold_str_lines(&[rec_403.trim()], default_pin());
-    let inv = settle(absent_fold, &plan, &clean_turn, &input, &[], &mut |_| {}).unwrap();
+    let inv = settle(
+        absent_fold,
+        &plan,
+        &clean_turn,
+        &input,
+        None,
+        &[],
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(inv.exit_code, 0);
     assert_eq!(inv.result_exists, Some(false));
     let refusal = inv
@@ -944,9 +953,17 @@ fn grok_refusal_on_clean_exit_honors_delivered_result_file() {
     // With a delivered result file on exit 0: the shared wall rejects pre-session fallback (parks as lost).
     fs::write(&result_path, r#"{"result":"complete"}"#).unwrap();
     let delivered_fold = fold_str_lines(&[rec_403.trim()], default_pin());
-    let err = settle(delivered_fold, &plan, &clean_turn, &input, &[], &mut |_| {})
-        .err()
-        .expect("delivered result behind 403 on exit 0 must not fall back as pre-session");
+    let err = settle(
+        delivered_fold,
+        &plan,
+        &clean_turn,
+        &input,
+        None,
+        &[],
+        &mut |_| {},
+    )
+    .err()
+    .expect("delivered result behind 403 on exit 0 must not fall back as pre-session");
     assert!(
         matches!(err, DriverError::MaskedGrok(ref msg) if msg.contains("permission-denied")),
         "{err:?}"

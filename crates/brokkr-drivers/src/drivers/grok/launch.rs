@@ -11,7 +11,7 @@ use std::{
 
 use rustix::fs::{access, Access};
 
-use super::{gate, PROVIDER};
+use super::{gate, kept, PROVIDER};
 use crate::{
     adapters::{self, mcp},
     drivers::{ArgvBuilder, DriverError, LaunchContext, SeatArgv},
@@ -39,8 +39,18 @@ pub(super) enum Error {
     Grant(String),
     #[error("grok seat does not support boxed hands or MCP server carriage")]
     Hands,
-    #[error("grok seat does not support resume")]
-    Resume,
+    #[error("grok seat could not read the seat's declared transcript or root kind")]
+    Declaration,
+    #[error("grok seat cannot use the supplied kept session address")]
+    Target,
+    #[error("grok seat could not place the durable store: {0}")]
+    Protected(#[from] brokkr_hands::protected::Unprotected),
+    #[error("grok seat could not open the kept session home: {0}")]
+    KeptSite(#[source] io::Error),
+    #[error(transparent)]
+    Store(#[from] kept::StoreError),
+    #[error("grok's recorded session address intersects a bound secret")]
+    MaskedAddress,
     #[error("grok seat refuses operator HOME: {0}")]
     Home(&'static str),
     #[error("grok seat could not resolve the operator's ~/.grok/auth.json credential")]
@@ -113,21 +123,33 @@ impl Pin {
     }
 }
 
+struct RebuildSpec {
+    binary: String,
+    effort: String,
+    prompt: PathBuf,
+    rules: Option<String>,
+    auth: PathBuf,
+    gate_config: String,
+}
+
 pub(crate) struct Plan {
     pub(super) pin: Pin,
     pub(super) argv: Vec<String>,
     pub(super) directory: PathBuf,
+    pub(super) cwd: String,
     pub(super) env: BTreeMap<String, OsString>,
     pub(super) home: PathBuf,
-    // Own the private files through result and session verification.
+    pub(super) turn: kept::TurnPlan,
+    rebuild: RebuildSpec,
+    // Own the per-launch prompt and temporary directory through verification.
     _scratch: tempfile::TempDir,
 }
 
 impl Plan {
-    pub(super) fn build(ctx: &LaunchContext<'_>) -> Result<Self, DriverError> {
+    pub(super) fn build(ctx: &LaunchContext<'_>, probe: bool) -> Result<Self, DriverError> {
         admit(ctx).map_err(|error| masked(error, ctx))?;
         let edge = mcp::Edge::new(ctx.input);
-        mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), false)?;
+        let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())?;
         let operator = std::env::var_os("HOME");
         let executable = std::env::current_exe().unwrap_or_default();
         let bin = host_binary(ctx.bin, std::env::var_os("PATH").as_deref());
@@ -135,13 +157,38 @@ impl Plan {
             bin: &bin,
             ..ctx.clone()
         };
-        Self::stage(&host, operator.as_deref(), &executable).map_err(|error| masked(error, ctx))
+        Self::stage_for(
+            &host,
+            probe,
+            &isolated,
+            operator.as_deref(),
+            &executable,
+            || uuid::Uuid::new_v4().to_string(),
+        )
+        .map_err(|error| masked(error, ctx))
     }
 
+    #[cfg(test)]
     pub(super) fn stage(
         ctx: &LaunchContext<'_>,
         operator: Option<&OsStr>,
         executable: &Path,
+    ) -> Result<Self, Error> {
+        let edge = mcp::Edge::new(ctx.input);
+        let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())
+            .map_err(|error| Error::Composed(error.to_string()))?;
+        Self::stage_for(ctx, false, &isolated, operator, executable, || {
+            uuid::Uuid::new_v4().to_string()
+        })
+    }
+
+    pub(super) fn stage_for(
+        ctx: &LaunchContext<'_>,
+        probe: bool,
+        isolated: &mcp::Isolated,
+        operator: Option<&OsStr>,
+        executable: &Path,
+        new_id: impl FnOnce() -> String,
     ) -> Result<Self, Error> {
         let (pin, effort, grants) = controls(ctx.seat)?;
         let executable = executable
@@ -155,34 +202,97 @@ impl Plan {
         })
         .canonicalize()
         .map_err(Error::Workdir)?;
-        let cwd = directory.to_str().ok_or(Error::WorkdirText)?;
+        let cwd = directory.to_str().ok_or(Error::WorkdirText)?.to_owned();
         let rules = read_rules(&directory)?;
         let auth = credential(operator)?;
+        let gate_config = gate::config(executable, &grants);
         let root = staging_root(ctx.workdir, ctx.input).map_err(Error::Stage)?;
         let scratch = mcp::private_config_dir(&root, "brokkr-grok-").map_err(Error::Stage)?;
-        let home = scratch.path().join("home");
         let prompt = scratch.path().join("prompt");
         let temp = scratch.path().join("tmp");
-        stage_home(&home, &auth, &gate::config(executable, &grants)).map_err(Error::Stage)?;
         fs::create_dir(&temp).map_err(Error::Stage)?;
         fs::write(&prompt, ctx.prompt).map_err(Error::Stage)?;
-        let argv = command(ctx.bin, cwd, &prompt, pin, effort, rules.as_deref());
+        let turn = kept::TurnPlan::plan(ctx, probe, isolated, &cwd, new_id)?;
+        let (home, session_arg) = match &turn {
+            kept::TurnPlan::Kept(kept) => {
+                kept::stage_kept_home(kept.start.lock().dir(), &auth, &gate_config)
+                    .map_err(Error::Stage)?;
+                (
+                    kept.start.home().to_path_buf(),
+                    Some(kept.start.session_arg()),
+                )
+            }
+            kept::TurnPlan::Unretained { .. } => {
+                let home = scratch.path().join("home");
+                stage_home(&home, &auth, &gate_config).map_err(Error::Stage)?;
+                (home, None)
+            }
+        };
+        let argv = command(
+            ctx.bin,
+            &cwd,
+            &prompt,
+            pin,
+            effort,
+            rules.as_deref(),
+            session_arg,
+        );
         let env = environment(&home, &temp);
         Ok(Self {
             pin,
             argv,
             directory,
+            cwd,
             env,
             home,
+            turn,
+            rebuild: RebuildSpec {
+                binary: ctx.bin.to_owned(),
+                effort: effort.to_owned(),
+                prompt,
+                rules,
+                auth,
+                gate_config,
+            },
             _scratch: scratch,
         })
+    }
+
+    pub(super) fn observe_version(&mut self, observed: Option<String>) -> Result<(), Error> {
+        let kept::TurnPlan::Kept(kept) = &mut self.turn else {
+            return Ok(());
+        };
+        match kept::REJOIN.observed(kept.qualify, observed) {
+            Ok(version) => kept.version = Some(version),
+            Err(reason) if kept.start.rejoining().is_some() => {
+                kept.refusal = Some(reason);
+                let cold = kept::Start::cold(&kept.root, std::mem::take(&mut kept.cold_id))?;
+                kept::stage_kept_home(
+                    cold.lock().dir(),
+                    &self.rebuild.auth,
+                    &self.rebuild.gate_config,
+                )
+                .map_err(Error::Stage)?;
+                self.home = cold.home().to_path_buf();
+                self.env.insert("HOME".into(), self.home.as_os_str().into());
+                self.argv = command(
+                    &self.rebuild.binary,
+                    &self.cwd,
+                    &self.rebuild.prompt,
+                    self.pin,
+                    &self.rebuild.effort,
+                    self.rebuild.rules.as_deref(),
+                    Some(cold.session_arg()),
+                );
+                kept.start = cold;
+            }
+            Err(_) => {}
+        }
+        Ok(())
     }
 }
 
 pub(super) fn admit(ctx: &LaunchContext<'_>) -> Result<(), Error> {
-    if ctx.session.is_some() {
-        return Err(Error::Resume);
-    }
     let raw = ctx.seat.raw();
     let composed = adapters::composed_launch(PROVIDER, raw, ctx.input).map_err(Error::Composed)?;
     // Opaque composition keeps the verified authored and fragment argv
@@ -323,6 +433,7 @@ pub(super) fn command(
     pin: Pin,
     effort: &str,
     rules: Option<&str>,
+    session: Option<(&str, &str)>,
 ) -> Vec<String> {
     let argv = ArgvBuilder::new(binary).args([
         "--prompt-file",
@@ -340,6 +451,10 @@ pub(super) fn command(
         "--no-subagents",
         "--disable-web-search",
     ]);
+    let argv = match session {
+        Some((flag, id)) => argv.args([flag, id]),
+        None => argv,
+    };
     match rules {
         Some(text) => argv.arg(format!("--rules={text}")),
         None => argv,
@@ -371,10 +486,18 @@ fn environment(home: &Path, temp: &Path) -> BTreeMap<String, OsString> {
 }
 
 pub(super) fn masked(error: impl std::fmt::Display, ctx: &LaunchContext<'_>) -> DriverError {
-    let message = match ctx.input.get("phase").and_then(serde_json::Value::as_str) {
+    masked_in(error, ctx.input, &ctx.secrets.current())
+}
+
+pub(super) fn masked_in(
+    error: impl std::fmt::Display,
+    input: &serde_json::Value,
+    bindings: &[secret::BoundSecret],
+) -> DriverError {
+    let message = match input.get("phase").and_then(serde_json::Value::as_str) {
         Some(seat) => format!("seat '{seat}': {error}"),
         None => error.to_string(),
     };
     let words = adapters::escapes::without_ansi(&message);
-    DriverError::MaskedGrok(secret::mask_projected(&words, &ctx.secrets.current()))
+    DriverError::MaskedGrok(secret::mask_projected(&words, bindings))
 }

@@ -81,6 +81,18 @@ const ERROR_ENVELOPE_RECORDINGS: &[(&str, &str)] = &[
         "l1-err-unknown-model-json",
         "level 1 unknown-model refusal error row matching stream-json stderr (grok-build-1-0.md:86)",
     ),
+    (
+        "l2-chosen-id-again",
+        "level 2 duplicate -s session-id error envelope (grok-build-1-0.md:331)",
+    ),
+    (
+        "l2-chosen-id-not-uuid",
+        "level 2 non-UUID -s session-id error envelope (grok-build-1-0.md:332)",
+    ),
+    (
+        "l2-resume-unknown-id",
+        "level 2 unknown -r session-id error envelope (grok-build-1-0.md:337)",
+    ),
 ];
 
 /// D1: Every recording outside the level 1 seat launch shape, each with its reason.
@@ -328,14 +340,7 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "l1-tools-meta-only",
         "--output-format streaming-messages-json, never launched by G4",
     ),
-    (
-        "l2-chosen-id-again",
-        "level 2 -s session-id --output-format json error without cwd",
-    ),
-    (
-        "l2-chosen-id-not-uuid",
-        "level 2 -s session-id --output-format json error without cwd",
-    ),
+
     (
         "l2-cold-chosen-id",
         "level 2 -s session-id --output-format json document",
@@ -372,10 +377,7 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "l2-resume-recall",
         "level 2 -r resume --output-format json document",
     ),
-    (
-        "l2-resume-unknown-id",
-        "level 2 -r resume --output-format json error without cwd",
-    ),
+
     (
         "l2-resume-warm",
         "level 2 -r resume turn (out of scope at level 1)",
@@ -539,6 +541,7 @@ fn seat_argv_spec() -> SeatArgvSpec {
         default_pin(),
         "high",
         None,
+        None,
     );
     let with_rules = launch::command(
         "grok",
@@ -547,6 +550,7 @@ fn seat_argv_spec() -> SeatArgvSpec {
         default_pin(),
         "high",
         Some("rules"),
+        None,
     );
     let (required_value_flags, required_bool_flags, fixed_values) =
         extract_builder_flags(&without_rules);
@@ -1262,12 +1266,12 @@ fn grok_schema_equals_the_record() {
 
 #[test]
 fn grok_d1_d2_format_and_unadmitted_start_refusals() {
-    // D1: recorded 403 error row without cwd is malformed and parks as lost (not pre-session).
+    // D1: recorded 403 error row with an unrecorded extra field is malformed and parks as lost.
     let mut rec_403: Value =
         serde_json::from_slice(&record("ctx-extraction-prompt-refused-403.ndjson")).unwrap();
-    rec_403.as_object_mut().unwrap().remove("cwd");
-    let rec_403_no_cwd = serde_json::to_vec(&rec_403).unwrap();
-    let err = fold_lines_for(&[&rec_403_no_cwd], default_pin())
+    rec_403["unexpected"] = json!(true);
+    let rec_403_extra = serde_json::to_vec(&rec_403).unwrap();
+    let err = fold_lines_for(&[&rec_403_extra], default_pin())
         .0
         .finish(1, b"", &[])
         .err()

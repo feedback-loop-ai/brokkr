@@ -1475,7 +1475,7 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             lookup
         ));
         assert!(!rejoins_declared_root(
-            Some(AdapterKind::Grok),
+            Some(AdapterKind::Muse),
             standing,
             &measured,
             lookup
@@ -1615,4 +1615,27 @@ fn opencode_only_offers_the_declared_unboxed_work_site_root() {
         kinds.declared_transcript_kind(),
         Some(brokkr_protocol::DeclaredTranscriptKind::OpencodeSession)
     );
+}
+
+#[test]
+fn grok_root_is_offerable_at_its_unboxed_kept_standing_only() {
+    use brokkr_core::seat::GROK_TRANSCRIPT_KIND;
+    let argv = argv(&["{brokkr}", "driver", "grok", "--"]);
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/examples/adapters/grok.json");
+    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some("grok"), &argv);
+    let unboxed = Standing {
+        boundary: "not applicable",
+        hands: "none",
+    };
+    let boxed = Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    };
+    assert!(loaded.keeps_sessions_in_engine_tree(Some(unboxed)));
+    assert!(!loaded.keeps_sessions_in_engine_tree(Some(boxed)));
+    assert!(loaded.rejoins(GROK_TRANSCRIPT_KIND, Some(unboxed)));
+    assert!(!loaded.rejoins(GROK_TRANSCRIPT_KIND, Some(boxed)));
+    assert!(!loaded.rejoins_by_legacy(Some(unboxed)));
 }

@@ -3,16 +3,20 @@
 use std::{
     collections::BTreeMap,
     fs::{self, File},
-    io::{self, BufRead, BufReader},
-    path::{Path, PathBuf},
+    io::{self, BufRead, Cursor, Read},
+    path::Path,
 };
 
+use brokkr_core::seat::{GROK_TRANSCRIPT_FILE, TRANSCRIPT_SOURCE_CAP};
+use rustix::fs::{openat, Mode, OFlags, CWD};
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use super::{
     rows::{self, StreamCall},
     wire::{self, opt, req, FieldSchema, Object, Schema},
 };
+use crate::drivers::durable_home::open_dir;
 
 const TEXT_BLOCK: Schema =
     Schema::Object(&[req!("type", &Schema::Str), req!("text", &Schema::Str)]);
@@ -62,6 +66,18 @@ pub(super) const HISTORY_ITEM_KINDS: &[(&str, &[FieldSchema])] = &[
     ("tool_result", TOOL_RESULT_FIELDS),
 ];
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct HistoryProof {
+    pub(super) bytes_len: usize,
+    pub(super) sha256: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PreTurn<'a> {
+    pub(super) bytes_len: usize,
+    pub(super) sha256: &'a str,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub(super) enum Error {
     #[error("grok result has no valid session id for verifying the served model")]
@@ -70,6 +86,10 @@ pub(super) enum Error {
     SessionMismatch { first: String, observed: String },
     #[error("grok session history could not be verified: {0}")]
     History(#[from] io::Error),
+    #[error("grok warm rejoin did not append to session history")]
+    HistoryUnchanged,
+    #[error("grok warm rejoin altered pre-turn session history")]
+    HistoryModified,
     #[error("grok session history contains no assistant model")]
     MissingModel,
     #[error("grok served model '{observed}', expected '{expected}'")]
@@ -143,37 +163,90 @@ pub(super) fn check_model(observed: &str, expected: &'static str) -> Result<(), 
     }
 }
 
+pub(super) fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+#[cfg(test)]
 pub(super) fn verify(
     home: &Path,
     id: &str,
     expected: &'static str,
     calls: &BTreeMap<String, StreamCall>,
 ) -> Result<(), Error> {
-    let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
-    let path = find_history(&home.canonicalize()?, &id.hyphenated().to_string())?;
-    check_history(BufReader::new(File::open(path)?), expected, calls)
+    verify_turn(home, id, expected, calls, None).map(|_| ())
 }
 
-fn find_history(home: &Path, id: &str) -> io::Result<PathBuf> {
-    let sessions = home.join(".grok/sessions");
-    let mut found = None;
-    for workspace in fs::read_dir(sessions)? {
-        let workspace = workspace?;
-        if !workspace.file_type()?.is_dir() {
+pub(super) fn verify_turn(
+    home: &Path,
+    id: &str,
+    expected: &'static str,
+    calls: &BTreeMap<String, StreamCall>,
+    pre: Option<PreTurn<'_>>,
+) -> Result<HistoryProof, Error> {
+    let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
+    let bytes = read_history_bytes(home, &id.hyphenated().to_string())?;
+    if let Some(pre) = pre {
+        if bytes.len() <= pre.bytes_len {
+            return Err(Error::HistoryUnchanged);
+        }
+        if sha256_hex(&bytes[..pre.bytes_len]) != pre.sha256 {
+            return Err(Error::HistoryModified);
+        }
+        check_history(Cursor::new(&bytes[pre.bytes_len..]), expected, calls)?;
+    } else {
+        check_history(Cursor::new(&bytes), expected, calls)?;
+    }
+    Ok(HistoryProof {
+        bytes_len: bytes.len(),
+        sha256: sha256_hex(&bytes),
+    })
+}
+
+pub(super) fn read_history_bytes(home: &Path, id: &str) -> io::Result<Vec<u8>> {
+    let canonical = home.canonicalize()?;
+    let root = open_dir(CWD, &canonical)?;
+    let grok = open_dir(&root, ".grok")?;
+    let sessions = open_dir(&grok, "sessions")?;
+    let mut found: Option<File> = None;
+    for entry in fs::read_dir(canonical.join(".grok/sessions"))? {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() {
             continue;
         }
-        let history = workspace.path().join(id).join("chat_history.jsonl");
-        match fs::canonicalize(&history) {
-            Ok(path) if path == history && path.is_file() && found.is_none() => found = Some(path),
-            Ok(_) => return Err(io::Error::other("ambiguous or redirected session history")),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        let ws = open_dir(&sessions, entry.file_name())?;
+        let session_dir = match open_dir(&ws, id) {
+            Ok(dir) => dir,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             Err(error) => return Err(error),
+        };
+        let fd = match openat(
+            &session_dir,
+            GROK_TRANSCRIPT_FILE,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fd,
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(rustix::io::Errno::LOOP) => {
+                return Err(io::Error::other("ambiguous or redirected session history"));
+            }
+            Err(error) => return Err(io::Error::from(error)),
+        };
+        let file = File::from(fd);
+        if !file.metadata()?.is_file() || found.replace(file).is_some() {
+            return Err(io::Error::other("ambiguous or redirected session history"));
         }
     }
-    found.ok_or(io::Error::new(
-        io::ErrorKind::NotFound,
-        "session history is missing",
-    ))
+    let file = found
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "session history is missing"))?;
+    let mut bytes = Vec::new();
+    file.take(TRANSCRIPT_SOURCE_CAP + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > TRANSCRIPT_SOURCE_CAP {
+        return Err(io::Error::other("session history exceeds the bound"));
+    }
+    Ok(bytes)
 }
 
 pub(super) fn check_history(
