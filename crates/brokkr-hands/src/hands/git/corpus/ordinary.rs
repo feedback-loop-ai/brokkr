@@ -214,6 +214,9 @@ fn lfs(f: &Fixture, seeded: bool) {
         .is_ok_and(|out| out.status.success())
     {
         f.git(&["lfs", "update"]);
+        if !seeded {
+            let _ = fs::remove_dir_all(f.repo.join(".git/lfs"));
+        }
     }
     f.global("[filter \"lfs\"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n");
     assert_eq!(f.repo.join(".git/lfs").exists(), seeded);
