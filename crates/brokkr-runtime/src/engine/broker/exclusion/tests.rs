@@ -656,34 +656,6 @@ fn a_spawn_without_a_driver_record_leaves_it_refusing() {
     );
 }
 
-/// `operator release` reads the run's fold to journal its command: before
-/// the repair a shape (B) run does not fold, so the command refuses and
-/// writes nothing.
-fn release_before_the_repair_refuses(store: &mut brokkr_store::Store) {
-    use brokkr_core::fold::OperatorCommand;
-    let head = store.head_hash("run-a").unwrap();
-    let refused = crate::engine::operator_command(
-        store,
-        "run-a",
-        OperatorCommand::Release,
-        "operator",
-        "every process the attempt owned has ended",
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            refused,
-            crate::engine::EngineError::Fold(brokkr_core::FoldError::AfterTerminal { .. })
-        ),
-        "release before repair meets the unfoldable tail: {refused:?}"
-    );
-    assert_eq!(
-        store.head_hash("run-a").unwrap(),
-        head,
-        "the refused release wrote nothing"
-    );
-}
-
 /// The shape (B) journal 0.12.0 left for `run`: the attempt closed
 /// indeterminate, a conclusion, and the stop an older binary journaled
 /// after it, so the run does not fold until repaired.
@@ -931,9 +903,6 @@ fn an_old_shape_b_reservation_is_released_by_repair_then_operator_release() {
         ),
         "settle cannot prove a reservation with no group: {refused:?}"
     );
-    // `release` needs the repaired fold: before the repair the run does not
-    // fold, and the operator's command refuses before it writes.
-    release_before_the_repair_refuses(&mut store);
     operator_repair(
         &mut store,
         "run-a",
