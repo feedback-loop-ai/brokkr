@@ -206,6 +206,11 @@ pub(super) fn checkpoints(events: &[Value]) -> Vec<&Value> {
 
 /// A canonical, owner-only temporary root for one run.
 pub(super) fn root() -> (tempfile::TempDir, PathBuf) {
+    // On macOS, `$TMPDIR` (`/var/folders/...`) pushes the kept config path
+    // past the 256-byte seat-record home bound; `/tmp` stays well under it.
+    #[cfg(target_os = "macos")]
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    #[cfg(not(target_os = "macos"))]
     let home = tempfile::tempdir().unwrap();
     let root = home.path().canonicalize().unwrap();
     rustix::fs::chmod(&root, rustix::fs::Mode::RWXU).unwrap();

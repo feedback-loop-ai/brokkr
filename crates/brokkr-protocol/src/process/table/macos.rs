@@ -76,12 +76,13 @@ pub(super) fn read_pid(pid: i32, timebase: (u64, u64)) -> Option<Entry> {
 
     let bsd_size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
     let mut bsd = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
-    // SAFETY: `bsd` has size `bsd_size` matching `PROC_PIDTBSDINFO`.
+    // SAFETY: `bsd` has size `bsd_size` matching `PROC_PIDTBSDINFO`; arg=1
+    // enables XNU's `proc_find_zombref` fallback so zombies are still read.
     let got = unsafe {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            1,
             bsd.as_mut_ptr().cast(),
             bsd_size,
         )

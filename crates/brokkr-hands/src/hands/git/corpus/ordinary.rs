@@ -207,6 +207,7 @@ fn lfs(f: &Fixture, seeded: bool) {
             bytes,
         );
     }
+    f.config("lfs.repositoryformatversion", "0");
     f.global("[filter \"lfs\"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n");
     assert_eq!(f.repo.join(".git/lfs").exists(), seeded);
 }

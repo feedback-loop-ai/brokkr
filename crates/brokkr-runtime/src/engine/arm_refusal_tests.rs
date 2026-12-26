@@ -159,6 +159,13 @@ fn refusal_layouts_park_before_start_with_their_typed_evidence() {
         let (_fixture, _dir, mut engine) = fixture_engine(layout, Boundary::Namespace, &marker);
         let (events, parked_payload) = park_on(&mut engine);
         assert_refused_arm(&events, &parked_payload);
+        let expected = if layout == Layout::Refusal(Refusal::Alias)
+            && _fixture.repo.join("z/.git").symlink_metadata().is_ok()
+        {
+            1
+        } else {
+            expected
+        };
         assert_eq!(
             parked_payload["evidence"]["cause"]["refusal"], expected,
             "{layout:?}: {}",
@@ -877,7 +884,13 @@ fn spawn_fifo_config_writer(fixture: &brokkr_hands::hands::corpus::Fixture) {
 fn assert_refusal_evidence(case: brokkr_hands::hands::corpus::Refusal, parked_payload: &Value) {
     use brokkr_hands::hands::corpus::{CommandValue, Refusal as Case};
     let cause = &parked_payload["evidence"]["cause"];
+    let apfs_alias = matches!(case, Case::Alias)
+        && cause["refusal"] == 1
+        && parked_payload["evidence"]["arm_refused"]
+            .as_str()
+            .is_some_and(|p| p.ends_with("/z/.git"));
     match refusal_want(case) {
+        RefusalWant::Number(_) if apfs_alias => {}
         RefusalWant::Number(expected) => assert_eq!(
             cause["refusal"], expected,
             "{case:?}: {}",

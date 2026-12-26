@@ -1757,7 +1757,7 @@ fn nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair() {
              {env} git -C target/sub commit -q -m nested\n\
              {env} git add -f target/sub\n\
              {env} git commit -q -m 'add gitlink'\n\
-             touch -d '+1 hour' target/sub/g\n\
+             touch -t 203001010000 target/sub/g\n\
              '{}' --version >/dev/null\n",
             launcher.program.display()
         );
