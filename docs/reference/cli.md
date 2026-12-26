@@ -31,7 +31,7 @@ The verbs nest under fifteen roots, including `serve` for journal owners. The fl
 - [`brokkr journal`](#brokkr-journal): The journal itself: export, import and verify one run, back up and restore the whole journal, and the evidence that outlives it
 - [`brokkr journal export`](#brokkr-journal-export): Write the canonical NDJSON journal and pinned manifest
 - [`brokkr journal import`](#brokkr-journal-import): Adopt an exported run into this journal, byte-identically — the verb paired with `journal export`. Journals never merge; one run relocates. Nothing lands unless the whole chain verifies, the events fold, the run_id does not already exist here, and the export is not a redacted derivative
-- [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline: chain, envelopes, fold
+- [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline (chain, envelopes, fold), or with `--db` verify a standalone SQLite journal read-only (integrity, every run's chain and projections)
 - [`brokkr journal backup`](#brokkr-journal-backup): Back up a whole journal — one consistent snapshot taken while writers may run, plus the versioned inventory that declares its boundary and makes the backup complete
 - [`brokkr journal restore`](#brokkr-journal-restore): Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
 - [`brokkr journal prune`](#brokkr-journal-prune): Evaluate configurable retention over a directory of Brokkr backups, reporting a dry-run inventory with `--dry-run` or deleting eligible backup directories otherwise
@@ -533,15 +533,16 @@ Usage: brokkr journal import [OPTIONS] --from <FROM>
 
 ## brokkr journal verify
 
-Verify an exported journal offline: chain, envelopes, fold
+Verify an exported journal offline (chain, envelopes, fold), or with `--db` verify a standalone SQLite journal read-only (integrity, every run's chain and projections)
 
 ```text
-Usage: brokkr journal verify <FILE>
+Usage: brokkr journal verify [OPTIONS] [FILE]
 ```
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `<FILE>` |  |  | The exported `<run>.ndjson` journal to verify |
+| `--db <DB>` |  |  | Verify a standalone SQLite journal (such as a copy salvaged with SQLite `.recover`) read-only: SQLite `PRAGMA integrity_check`, every run's envelopes, hash chain, SQL row identity, and projections |
 
 ## brokkr journal backup
 

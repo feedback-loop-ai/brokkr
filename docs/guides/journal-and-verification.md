@@ -309,10 +309,18 @@ and the counts pass. Take backups before you need them.
 SQLite's own `.recover` can salvage a copy of a damaged file, but
 passing SQLite's `integrity_check` does not make it whole: one recovered
 copy in #1000 lost two of its twenty runs and held an envelope that is
-not JSON. Before you point Brokkr at a recovered copy, check that every
-run in it passes `brokkr journal export` and `brokkr journal verify`, which verify
-its chain and not only SQLite's pages. Brokkr does not make that check
-for you yet: a supported recovery verb is a later slice of #1000.
+not JSON. Before you point Brokkr at a salvaged copy, verify the whole
+file read-only with `brokkr journal verify --db <journal>`:
+
+```sh
+brokkr journal verify --db /tmp/salvaged.db
+```
+
+It runs SQLite's `PRAGMA integrity_check`, refuses unowned events, checks
+every stored envelope (refusing a non-JSON envelope by journal, run and
+seq rather than as a bare JSON error), verifies every run's hash chain
+and SQL row identity, and checks the projections — without modifying or
+repairing the file.
 
 ## Recovery bundles, retention and offline restore drills
 

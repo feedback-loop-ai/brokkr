@@ -3,6 +3,8 @@
 //! (decision 0100 ruling 4). Backup and restore both call this before they
 //! publish, so what a backup verifies is what a restored journal will use.
 
+use std::path::Path;
+
 use brokkr_core::envelope::{verify_chain, EventEnvelope};
 use rusqlite::params;
 
@@ -11,7 +13,7 @@ use thiserror::Error;
 use super::inventory::OrdersSchema;
 use super::BackupError;
 use crate::orders::orders_schema;
-use crate::{Store, StoreError};
+use crate::Store;
 
 /// Which stored fact of an event row a snapshot's envelope disagrees with
 /// (decision 0100 ruling 4): the row's key, or the hash the store appends
@@ -69,8 +71,12 @@ pub(super) fn refuse_unowned(store: &Store) -> Result<(), BackupError> {
 /// chain check comes first so an envelope defect keeps its existing
 /// [`BackupError::Chain`] name; a row the chain cannot see, because only
 /// its SQL key or stored hash is wrong, is refused here.
-pub(super) fn chain(store: &Store, run_id: &str) -> Result<Vec<EventEnvelope>, BackupError> {
-    let (events, positions) = rows(store, run_id)?;
+pub(super) fn chain(
+    store: &Store,
+    journal: &Path,
+    run_id: &str,
+) -> Result<Vec<EventEnvelope>, BackupError> {
+    let (events, positions) = rows(store, journal, run_id)?;
     verify_chain(&events).map_err(|source| BackupError::Chain {
         run_id: run_id.to_string(),
         source,
@@ -83,7 +89,11 @@ pub(super) fn chain(store: &Store, run_id: &str) -> Result<Vec<EventEnvelope>, B
 
 /// A run's envelopes in the order the table holds them, each beside the
 /// SQL key and stored hash the same row carries.
-fn rows(store: &Store, run_id: &str) -> Result<(Vec<EventEnvelope>, Vec<Position>), BackupError> {
+fn rows(
+    store: &Store,
+    journal: &Path,
+    run_id: &str,
+) -> Result<(Vec<EventEnvelope>, Vec<Position>), BackupError> {
     let mut statement = store.conn.prepare(
         "SELECT run_id, seq, event_hash, envelope FROM events
          WHERE run_id = ?1 ORDER BY seq",
@@ -96,7 +106,10 @@ fn rows(store: &Store, run_id: &str) -> Result<(Vec<EventEnvelope>, Vec<Position
         let seq: i64 = row.get(1)?;
         let event_hash: String = row.get(2)?;
         let text: String = row.get(3)?;
-        events.push(serde_json::from_str(&text).map_err(StoreError::Json)?);
+        events.push(
+            crate::damage::envelope(&run_id, seq, &text)
+                .map_err(|error| crate::damage::classified(journal, error))?,
+        );
         positions.push(Position {
             run_id,
             seq,
