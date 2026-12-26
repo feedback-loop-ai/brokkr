@@ -9,6 +9,13 @@ decision's seven rulings to its code and tests, records every shipped
 table's measured valuation counts, and lists the questions the operator
 ruled on 2026-09-29 when accepting it (#429).
 
+[Brokkr v0.20.x Multi-Track Model & Harness Evaluation Report](eval-2026-12-v020-models.md)
+records the December 2026 empirical evaluation across Track A (code review),
+Track B (chief synthesis), and Track C (end-to-end delivery) for Agy, Qoder,
+Codex (`astra`, `sol`, `terra`), Mistral Vibe (`3.2.7`/`3.2.9`), Claude
+(`opus`, `fable`, `sonnet`), Grok, Muse, and DeepSeek, together with
+cost-aware recipe seat-chain recommendations.
+
 Redacted exports of journals cited in the project's essays and decisions —
 produced by `brokkr export --redact`, which this repository built for itself
 ([PR #85](https://github.com/feedback-loop-ai/brokkr/pull/85), the wager's
