@@ -471,7 +471,7 @@ servers need a local TLS tunnel or proxy, or serve the store over authenticated
 HTTPS with `brokkr serve` (decision 0156; [remote journal guide](remote-journal.md)).
 
 On PostgreSQL `brokkr runs` reads one kept row per run and not its events
-(decision 0089 proposed addendum): a run's writer keeps its row, `brokkr
+(decision 0089 addendum): a run's writer keeps its row, `brokkr
 serve` keeps the rows of the journal it serves, and `brokkr journal reindex`
 keeps the row of every run without one. Run it once on a journal an older
 binary wrote; until then those runs are read from their events, which is

@@ -1502,9 +1502,9 @@ Each choice this decision makes, recommendation first:
   and decision 0014 holds: every reader opens read-only and writes
   nothing to the journal.
 
-## Addendum — 2026-12-25, proposed: a store behind the ports keeps the page row too
+## Addendum — 2026-12-25: a store behind the ports keeps the page row too
 
-Addendum status: proposed
+Addendum status: accepted (operator, 2026-12-26)
 
 The rulings above are built for a journal in a SQLite file. Over
 `postgres://` and `https://` (decisions 0128 and 0156) `brokkr runs` still
