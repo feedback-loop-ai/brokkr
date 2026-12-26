@@ -45,11 +45,13 @@ impl Killed {
         Killed::with_group(settled, None)
     }
 
-    /// [`Killed::new`], its driver's own process group recorded before the
-    /// engine goes: what a release meets where the group still runs.
-    fn with_group(settled: bool, group: Option<u32>) -> Killed {
+    fn build_killed(unboxed: bool, settled: bool, group: Option<u32>) -> Killed {
         let (dir, mut engine) = engine(single_body(Vec::new()));
-        let (home, at) = unstaked_lease(&mut engine, ATTEMPT);
+        let (home, at) = if unboxed {
+            unboxed_lease(&mut engine, ATTEMPT)
+        } else {
+            unstaked_lease(&mut engine, ATTEMPT)
+        };
         in_flight(&mut engine, ATTEMPT);
         let held = engine.held.as_ref().unwrap();
         assert_eq!(spawning(held, "work", None), Ok(()));
@@ -65,6 +67,12 @@ impl Killed {
             engine,
             at,
         }
+    }
+
+    /// [`Killed::new`], its driver's own process group recorded before the
+    /// engine goes: what a release meets where the group still runs.
+    fn with_group(settled: bool, group: Option<u32>) -> Killed {
+        Killed::build_killed(false, settled, group)
     }
 
     /// The HOME its lease was admitted under.
@@ -154,20 +162,18 @@ impl Killed {
     /// writer, with `group` recorded on its driver if given, then the engine
     /// gone before settling.
     fn unboxed(group: Option<u32>) -> Killed {
-        let (dir, mut engine) = engine(single_body(Vec::new()));
-        let (home, at) = unboxed_lease(&mut engine, ATTEMPT);
-        in_flight(&mut engine, ATTEMPT);
-        let held = engine.held.as_ref().unwrap();
-        assert_eq!(spawning(held, "work", None), Ok(()));
-        if let Some(group) = group {
-            crate::engine::broker::settlement::release::spawned(held, "work", group);
-        }
-        engine.held = None;
-        Killed {
-            dirs: [dir, home],
-            engine,
-            at,
-        }
+        Killed::build_killed(true, false, group)
+    }
+
+    fn assert_released_cleanly(&self, before: usize) {
+        let after = self.events();
+        assert_eq!(after.len(), before + 1);
+        assert_eq!(
+            after.last().unwrap().event_type,
+            EventType::OperatorCommanded
+        );
+        assert_eq!(self.reservation(), (Vec::<String>::new(), json!([ATTEMPT])));
+        assert_eq!(self.conflicting(), Ok(()));
     }
 
     /// Close `a1` indeterminate, park the run at `Idle`, and append a late
@@ -919,16 +925,7 @@ fn a_quarantined_run_with_a_live_group_still_refuses_release() {
     killed
         .released()
         .expect("once the recorded group ends, quarantined release succeeds");
-    assert_eq!(killed.events().len(), before + 1);
-    assert_eq!(
-        killed.events().last().unwrap().event_type,
-        EventType::OperatorCommanded
-    );
-    assert_eq!(
-        killed.reservation(),
-        (Vec::<String>::new(), json!([ATTEMPT]))
-    );
-    assert_eq!(killed.conflicting(), Ok(()));
+    killed.assert_released_cleanly(before);
 }
 
 /// #897: a quarantined run with a post-terminal late tail (`AfterTerminal`)
@@ -951,17 +948,7 @@ fn a_quarantined_terminal_run_is_released_without_repair_and_can_still_be_repair
     killed
         .released()
         .expect("terminal quarantined run releases without prior repair");
-    let after = killed.events();
-    assert_eq!(after.len(), before + 1);
-    assert_eq!(
-        after.last().unwrap().event_type,
-        EventType::OperatorCommanded
-    );
-    assert_eq!(
-        killed.reservation(),
-        (Vec::<String>::new(), json!([ATTEMPT]))
-    );
-    assert_eq!(killed.conflicting(), Ok(()));
+    killed.assert_released_cleanly(before);
     crate::engine::operator_repair(
         &mut killed.engine.store,
         &run,
