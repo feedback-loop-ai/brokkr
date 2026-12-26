@@ -41,7 +41,7 @@ fn quota_result() -> String {
 }
 
 fn fold_with(stdout: &str, stderr: &str, exit: i32, bindings: &[secret::BoundSecret]) -> Verdict {
-    let mut fold = AgyFold::new(FLASH, &[], bindings);
+    let mut fold = AgyFold::new(FLASH, None, &[], bindings);
     let mut hold = cold_hold();
     for line in stdout.lines() {
         let _ = fold.read(line.as_bytes(), &mut Map::new(), &mut hold, &mut |_| {});

@@ -1400,7 +1400,8 @@ The adapter ships as an example, `docs/examples/adapters/agy.json`, for
 the reason Qoder's does: `brokkr init` does not write it, and a world
 copies it into its adapters directory. It maps the three Gemini 4 models,
 the two Claude 5.5 models and the provisional Gemini Helium model to their
-base slugs (Antigravity CLI 1.5.30 no longer lists Argon):
+base slugs (Antigravity CLI no longer lists Argon from 1.5.23 onward,
+confirmed on 1.5.30):
 
 | Alias | Agy model | Efforts |
 |---|---|---|
@@ -1426,11 +1427,17 @@ The model flag is `--model` and the effort flag `--effort`. The adapter
 declares `low`, `medium`, `high` and `xhigh`, because an adapter's
 efforts are one list for all its models. Carbon, Claude Opus and
 Claude Sonnet have no `xhigh`: the CLI refuses it with exit 1, and the
-seat is refused as a launch refusal. Gemini Helium takes all four declared
-levels; Antigravity CLI 1.6.1 refuses `max` for it with exit 1. A slug that
-already names an effort, such as `gemini-4-neon-high`, beside a different
-`--effort`, is refused by the CLI too, so the aliases name the base slugs.
-The GPT-OSS and orchestrator slugs agy also serves are not mapped.
+seat is refused as a launch refusal naming the pinned model (and `--effort`,
+when named) while `effect/started` provenance records the adapter alias and
+`brokkr doctor` prints each alias beside its mapped slug (#1563). Gemini
+Helium takes all four declared levels; Antigravity CLI 1.6.1 refuses `max`
+for it with exit 1. A slug that already names an effort, such as
+`gemini-4-neon-high`, beside a different `--effort`, is refused by the CLI
+too, so the aliases name the base slugs. The orchestrator slugs agy still
+serves are not mapped (their `PLANNER_RESPONSE` rows name a delegated model
+such as `gemini-4-neon-high` rather than the orchestrator slug, so the effort
+reader reports `not reported` with a notice); Argon, Flash and GPT-OSS left
+the catalogue from 1.5.23 onward.
 
 **The launch.** The driver runs `agy --input-format stream-json
 --output-format stream-json`, then, unboxed, `--mode accept-edits`, then `--model`, the
@@ -2085,7 +2092,7 @@ turn. Each shape names the version its recordings are from:
 | Fact | Version |
 |---|---|
 | Gemini Helium catalogue (`gemini-helium-low`, `-medium`, `-high`, `-xhigh`), its base slug `gemini-helium`, and the four-effort grammar with `max` refused (2026-12-18 addendum, seventeenth measurement) | 1.6.1 |
-| Each `PLANNER_RESPONSE` transcript row's `model` slug naming the applied effort (`<base>-<effort>`), default effort when `--effort` is omitted, and a rejoined transcript carrying earlier turns' rows before the new turn's (`l2-neon-effort`, seventh measurement; `effort-01` through `effort-05`, thirteenth measurement) | 1.5.14, 1.5.23 |
+| Each `PLANNER_RESPONSE` transcript row's `model` slug naming the applied effort (`<base>-<effort>`), default effort when `--effort` is omitted (Neon defaults to `high`; Opus and Hydrogen default to `medium`), Argon refusals, orchestrator transcript delegation, and a rejoined transcript carrying earlier turns' rows before the new turn's (`l2-neon-effort`, seventh measurement; `effort-01` through `effort-05` and the 2026-12-04 follow-up, thirteenth measurement) | 1.5.14, 1.5.23 |
 | Live boxed work-seat rejoin through `brokkr driver agy` (`stream-work-site-boxed`: `--conversation <id>`, fresh HOME with gate hook and `brokkr` alone, same `agy-conversation` root, `l4-14` native-tool denials, `/proc` and journal denial, and `l4-09`/`l4-10` cold control; `l4-03` to `l4-10`, `l4-13` and `l4-14`, twelfth measurement) | 1.5.20 |
 | Live unboxed work-seat rejoin through `brokkr driver agy`, repeated for the version the example's `stream-work-site` shape declares (`l4-01`, `l4-02`, `l4-11` and `l4-12`, eleventh measurement) | 1.5.20 |
 | Live unboxed work-seat rejoin through `brokkr driver agy` (`stream-work-site`: `--conversation <id>`, fresh HOME with driver's gate hook and empty MCP set, same `agy-conversation` root, step-row accounting; `l3-01` through `l3-06`, tenth measurement) | 1.5.19 |
