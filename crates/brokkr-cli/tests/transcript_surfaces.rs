@@ -1706,3 +1706,315 @@ fn pi_driver_transcript_is_read_from_its_recorded_store_only() {
     std::os::unix::fs::symlink(outside_home, &world.home).unwrap();
     assert_eq!(read()["unavailable"], "unsafe-path");
 }
+
+fn seed_reap_run(db: &Path, run_id: &str, reference: &brokkr_view::Transcript, complete: bool) {
+    let mut store = Store::open(db).unwrap();
+    let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
+    store.create_run(run_id, "feat", "self", &manifest).unwrap();
+    let mut emit = |ty, data| {
+        store.append_next(run_id, ty, data, None, None).unwrap();
+    };
+    emit(
+        EventType::RunStarted,
+        json!({"feature": "feat", "manifest": manifest}),
+    );
+    emit(EventType::PhaseEntered, json!({"phase": "implement"}));
+    emit(
+        EventType::EffectRequested,
+        json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
+    );
+    emit(
+        EventType::EffectStarted,
+        json!({"effect_id": "eff1", "attempt_id": "att1"}),
+    );
+    emit(
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "eff1",
+            "attempt_id": "att1",
+            "checkpoint": {"step": "session-finished", "transcript": reference}
+        }),
+    );
+    if complete {
+        emit(EventType::RunCompleted, json!({"outcome": "shipped"}));
+    }
+}
+
+fn seed_reap_e2e_sessions(
+    home: &Path,
+    db: &Path,
+) -> (
+    PathBuf,
+    PathBuf,
+    PathBuf,
+    brokkr_view::Transcript,
+    brokkr_view::Transcript,
+) {
+    let dsh_home = home.join(".local/state/brokkr/dsh-homes/engine-home-e2e");
+    let agy_root = home.join(".local/state/brokkr/agy-conversations");
+    let agy_uuid = "66666666-6666-4666-8666-666666666666";
+    let agy_dir = agy_root.join(agy_uuid);
+    let orphan_dsh = home.join(".local/state/brokkr/dsh-homes/engine-home-orphan");
+
+    std::fs::create_dir_all(dsh_home.join("sessions/brokkr/seat-1/proj/sess")).unwrap();
+    std::fs::write(
+        dsh_home.join("sessions/brokkr/seat-1/proj/sess/session.jsonl"),
+        concat!(
+            "{\"type\":\"session\",\"version\":3,\"timestamp\":\"2026-12-25T20:00:00Z\"}\n",
+            "{\"type\":\"message\",\"role\":\"assistant\",\"timestamp\":\"2026-12-25T20:00:01Z\",\"content\":[{\"type\":\"text\",\"text\":\"dsh hello\"}]}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::create_dir_all(agy_dir.join("rejoin/brain")).unwrap();
+    std::fs::write(
+        agy_dir.join("transcript.jsonl"),
+        "{\"type\":\"assistant\",\"timestamp\":\"2026-12-25T20:00:01Z\",\"content\":\"agy hello\"}\n",
+    )
+    .unwrap();
+    std::fs::write(agy_dir.join("rejoin/conversation.db"), "db-bytes").unwrap();
+    std::fs::create_dir_all(&orphan_dsh).unwrap();
+    std::fs::write(orphan_dsh.join("leftover.txt"), "orphan").unwrap();
+
+    let dsh_ref = brokkr_view::Transcript {
+        kind: "dsh-session".to_string(),
+        locator: "sessions/brokkr/seat-1".to_string(),
+        home: dsh_home.to_str().unwrap().to_string(),
+    };
+    let agy_ref = brokkr_view::Transcript {
+        kind: "agy-conversation".to_string(),
+        locator: agy_uuid.to_string(),
+        home: agy_root.to_str().unwrap().to_string(),
+    };
+    seed_reap_run(db, "run-dsh-e2e", &dsh_ref, true);
+    seed_reap_run(db, "run-agy-e2e", &agy_ref, true);
+    (dsh_home, agy_dir, orphan_dsh, dsh_ref, agy_ref)
+}
+
+fn assert_reaped_cli_and_ui(db: &Path, home: &Path, run_id: &str) {
+    let out = built::brokkr(["runs", "transcript", "--db"])
+        .arg(db)
+        .args(["--run", run_id, "--seat", "implement", "--json"])
+        .env("HOME", home)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.starts_with(
+            "transcript reaped: the kept session files for this transcript were reaped at "
+        ),
+        "unexpected stderr: {stderr}"
+    );
+    assert!(!stderr.contains("transcript unavailable"), "{stderr}");
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["unavailable"], json!("reaped"));
+    assert!(doc["notices"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+
+    let pres = brokkr_cli::handle(db, &format!("/api/presentation/{run_id}/eff1"));
+    assert_eq!(pres.status, "200 OK");
+    let pres_doc: Value = serde_json::from_str(&pres.body).unwrap();
+    assert_eq!(pres_doc["admitted"], json!(false));
+    assert_eq!(pres_doc["reason"], json!("reaped"));
+    assert!(pres_doc["explanation"]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+
+    let tr = brokkr_cli::handle(db, &format!("/api/transcript/{run_id}/eff1"));
+    assert_eq!(tr.status, "404 Not Found");
+    let tr_doc: Value = serde_json::from_str(&tr.body).unwrap();
+    assert_eq!(tr_doc["unavailable"], json!("reaped"));
+    assert!(tr_doc["notices"][0]
+        .as_str()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+}
+
+fn assert_reaped_local_and_tui(db: &Path, run_id: &str, reference: brokkr_view::Transcript) {
+    let subject = brokkr_view::Subject {
+        run: run_id.to_string(),
+        key: "eff1".to_string(),
+        reference: Some(reference),
+        provenance: LegacyProvenance::Absent,
+        legacy_id: None,
+        tab: 0,
+        realm: None,
+        working: false,
+    };
+    let read = brokkr_cli::read_local(&subject, None);
+    assert_eq!(
+        read.unavailable,
+        Some(brokkr_view::transcript::Unavailable::Reaped)
+    );
+    let tui_read = brokkr_cli::tui_transcript_for_test(db, run_id, &subject).unwrap();
+    assert_eq!(
+        tui_read.unavailable,
+        Some(brokkr_view::transcript::Unavailable::Reaped)
+    );
+    assert!(tui_read
+        .explanation
+        .as_deref()
+        .unwrap()
+        .starts_with("the kept session files for this transcript were reaped at "));
+}
+
+#[test]
+fn reaped_kept_sessions_surface_typed_reaped_notice_via_cli_and_ui() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let db = dir.path().join("forge.db");
+    let (dsh_home, agy_dir, orphan_dsh, dsh_ref, agy_ref) = seed_reap_e2e_sessions(&home, &db);
+
+    let dry = built::brokkr(["system", "reap-sessions", "--dry-run", "--json", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        dry.status.success(),
+        "{}",
+        String::from_utf8_lossy(&dry.stderr)
+    );
+    let dry_doc: Value = serde_json::from_slice(&dry.stdout).unwrap();
+    assert_eq!(dry_doc["dry_run"], json!(true));
+    assert_eq!(dry_doc["removed"].as_array().unwrap().len(), 2);
+    assert_eq!(dry_doc["kept"].as_array().unwrap().len(), 1);
+    assert_eq!(dry_doc["kept"][0]["reason"]["kind"], json!("orphan"));
+    assert!(dsh_home.exists() && agy_dir.exists() && orphan_dsh.exists());
+
+    let real = built::brokkr(["system", "reap-sessions", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        real.status.success(),
+        "{}",
+        String::from_utf8_lossy(&real.stderr)
+    );
+    let real_out = String::from_utf8_lossy(&real.stdout);
+    assert!(real_out.contains("reap-sessions: removed "), "{real_out}");
+    assert!(real_out.contains("pass --orphans to remove"), "{real_out}");
+    assert!(!dsh_home.exists() && !agy_dir.exists());
+    assert!(orphan_dsh.exists());
+
+    let orph = built::brokkr(["system", "reap-sessions", "--orphans", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        orph.status.success(),
+        "{}",
+        String::from_utf8_lossy(&orph.stderr)
+    );
+    assert!(!orphan_dsh.exists());
+
+    let _guard = EnvGuard::lock();
+    for run_id in ["run-dsh-e2e", "run-agy-e2e"] {
+        assert_reaped_cli_and_ui(&db, &home, run_id);
+    }
+    for (run_id, reference) in [("run-dsh-e2e", dsh_ref), ("run-agy-e2e", agy_ref)] {
+        assert_reaped_local_and_tui(&db, run_id, reference);
+    }
+    let never_subject = brokkr_view::Subject {
+        run: "run-never".to_string(),
+        key: "eff1".to_string(),
+        reference: Some(brokkr_view::Transcript {
+            kind: "dsh-session".to_string(),
+            locator: "sessions/brokkr/seat-1".to_string(),
+            home: home
+                .join(".local/state/brokkr/dsh-homes/engine-home-never")
+                .to_str()
+                .unwrap()
+                .to_string(),
+        }),
+        provenance: LegacyProvenance::Absent,
+        legacy_id: None,
+        tab: 0,
+        realm: None,
+        working: false,
+    };
+    assert_eq!(
+        brokkr_cli::read_local(&never_subject, None).unavailable,
+        Some(brokkr_view::transcript::Unavailable::NotFound)
+    );
+}
+
+#[test]
+fn reap_sessions_protects_live_runs_locked_agy_and_unexpected_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("home");
+    let db = dir.path().join("forge.db");
+    let dsh_live = home.join(".local/state/brokkr/dsh-homes/engine-home-live");
+    let dsh_unexpected = home.join(".local/state/brokkr/dsh-homes/keep-me");
+    let agy_root = home.join(".local/state/brokkr/agy-conversations");
+    let agy_locked_uuid = "77777777-7777-4777-8777-777777777777";
+    let agy_locked = agy_root.join(agy_locked_uuid);
+
+    std::fs::create_dir_all(&dsh_live).unwrap();
+    std::fs::create_dir_all(&dsh_unexpected).unwrap();
+    std::fs::create_dir_all(&agy_locked).unwrap();
+    let lock_path = agy_locked.join(".rejoin.lock");
+    std::fs::write(&lock_path, "").unwrap();
+
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&lock_path)
+        .unwrap();
+    rustix::fs::flock(
+        &lock_file,
+        rustix::fs::FlockOperation::NonBlockingLockExclusive,
+    )
+    .unwrap();
+
+    let live_ref = brokkr_view::Transcript {
+        kind: "dsh-session".to_string(),
+        locator: "sessions/brokkr/seat-1".to_string(),
+        home: dsh_live.to_str().unwrap().to_string(),
+    };
+    seed_reap_run(&db, "run-live-e2e", &live_ref, false);
+
+    let out = built::brokkr(["system", "reap-sessions", "--orphans", "--json", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["removed"].as_array().unwrap().len(), 0);
+    assert_eq!(doc["kept"].as_array().unwrap().len(), 3);
+    assert!(dsh_live.exists() && dsh_unexpected.exists() && agy_locked.exists());
+
+    let missing = built::brokkr(["system", "reap-sessions", "--orphans", "--db"])
+        .arg(dir.path().join("does-not-exist.db"))
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(!missing.status.success());
+
+    drop(lock_file);
+    let after = built::brokkr(["system", "reap-sessions", "--orphans", "--json", "--db"])
+        .arg(&db)
+        .env("HOME", &home)
+        .output()
+        .unwrap();
+    assert!(
+        after.status.success(),
+        "{}",
+        String::from_utf8_lossy(&after.stderr)
+    );
+    let after_doc: Value = serde_json::from_slice(&after.stdout).unwrap();
+    assert_eq!(after_doc["removed"].as_array().unwrap().len(), 1);
+    assert_eq!(after_doc["removed"][0]["entry"], json!(agy_locked_uuid));
+    assert!(!agy_locked.exists());
+    assert!(dsh_live.exists() && dsh_unexpected.exists());
+}

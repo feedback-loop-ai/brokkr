@@ -106,13 +106,38 @@ fn bounded_entries(dir: &safe_fs::Dir, lookup: &mut Lookup) -> Option<Vec<std::f
     }
 }
 
-fn root_error(error: &std::io::Error) -> Discovery {
-    let reason = if error.kind() == std::io::ErrorKind::NotFound {
-        Unavailable::NotFound
-    } else {
-        Unavailable::Unreadable
+fn reaped_discovery(reference: &ValidReference) -> Option<Discovery> {
+    let kind = match reference.kind {
+        TranscriptKind::DshSession => brokkr_runtime::reap_sessions::KeptKind::DshSession,
+        TranscriptKind::AgyConversation => brokkr_runtime::reap_sessions::KeptKind::AgyConversation,
+        TranscriptKind::ClaudeSession
+        | TranscriptKind::CodexThread
+        | TranscriptKind::PiSession
+        | TranscriptKind::OpencodeSession
+        | TranscriptKind::QoderSession
+        | TranscriptKind::None => return None,
     };
-    Discovery::Refused(reason, None)
+    let record = brokkr_runtime::reap_sessions::tombstone_for_reference(
+        kind,
+        &reference.home,
+        &reference.locator,
+    )?;
+    Some(Discovery::Refused(
+        Unavailable::Reaped,
+        Some(brokkr_view::transcript::reaped_explanation(
+            &record.reaped_at,
+        )),
+    ))
+}
+
+fn root_error(reference: &ValidReference, error: &std::io::Error) -> Discovery {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        if let Some(reaped) = reaped_discovery(reference) {
+            return reaped;
+        }
+        return Discovery::Refused(Unavailable::NotFound, None);
+    }
+    Discovery::Refused(Unavailable::Unreadable, None)
 }
 
 /// Locate one safely opened local source for a validated reference. No
@@ -129,7 +154,7 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
     }
     let canonical = match std::fs::canonicalize(&reference.home) {
         Ok(path) => path,
-        Err(error) => return root_error(&error),
+        Err(error) => return root_error(reference, &error),
     };
     if reference.kind == TranscriptKind::PiSession
         && canonical != std::path::Path::new(&reference.home)
@@ -142,11 +167,16 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
     };
     let root = match safe_fs::Dir::open_root(home) {
         Ok(root) => root,
-        Err(error) => return root_error(&error),
+        Err(error) => return root_error(reference, &error),
     };
     let mut lookup = Lookup::default();
     dispatch_kind(&root, home, reference, &mut lookup);
-    lookup.resolve(reference.kind)
+    match lookup.resolve(reference.kind) {
+        Discovery::Refused(Unavailable::NotFound, None) => {
+            reaped_discovery(reference).unwrap_or(Discovery::Refused(Unavailable::NotFound, None))
+        }
+        other => other,
+    }
 }
 
 fn dispatch_kind(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lookup: &mut Lookup) {

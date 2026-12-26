@@ -3032,6 +3032,93 @@ pub fn brokkr_runtime::realms::World::try_realm_for_at(&self, &std::path::Path, 
 pub fn brokkr_runtime::realms::World::try_realm_for_in(&self, &std::path::Path, &brokkr_store::Store) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::try_realm_for_with(&self, &std::path::Path, &str, core::option::Option<&std::path::Path>, impl core::ops::function::FnMut(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_store::worktrees::TreeRecord>, brokkr_store::error::StoreError>) -> core::result::Result<core::option::Option<&brokkr_core::realms::Realm>, brokkr_runtime::realms::WorldError>
 pub fn brokkr_runtime::realms::World::verify_crossings(&self, &std::path::Path) -> core::result::Result<(), brokkr_runtime::realms::WorldError>
+pub mod brokkr_runtime::reap_sessions
+pub use brokkr_runtime::reap_sessions::AGY_CONVERSATIONS_DIR
+pub use brokkr_runtime::reap_sessions::DSH_ENTRY_PREFIX
+pub use brokkr_runtime::reap_sessions::DSH_HOMES_DIR
+pub enum brokkr_runtime::reap_sessions::KeptKind
+pub brokkr_runtime::reap_sessions::KeptKind::AgyConversation
+pub brokkr_runtime::reap_sessions::KeptKind::DshSession
+impl brokkr_runtime::reap_sessions::KeptKind
+pub const fn brokkr_runtime::reap_sessions::KeptKind::dir_name(self) -> &'static str
+pub fn brokkr_runtime::reap_sessions::KeptKind::is_valid_entry(self, &str) -> bool
+pub enum brokkr_runtime::reap_sessions::KeptReason
+pub brokkr_runtime::reap_sessions::KeptReason::LiveRuns(alloc::vec::Vec<alloc::string::String>)
+pub brokkr_runtime::reap_sessions::KeptReason::LockHeld
+pub brokkr_runtime::reap_sessions::KeptReason::Orphan
+pub brokkr_runtime::reap_sessions::KeptReason::UnexpectedEntry
+impl core::fmt::Display for brokkr_runtime::reap_sessions::KeptReason
+pub fn brokkr_runtime::reap_sessions::KeptReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_runtime::reap_sessions::ReapError
+pub brokkr_runtime::reap_sessions::ReapError::Journal
+pub brokkr_runtime::reap_sessions::ReapError::Journal::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapError::Journal::source: brokkr_store::error::StoreError
+pub brokkr_runtime::reap_sessions::ReapError::JournalStat
+pub brokkr_runtime::reap_sessions::ReapError::JournalStat::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapError::JournalStat::source: core::io::error::Error
+pub brokkr_runtime::reap_sessions::ReapError::MissingJournal(std::path::PathBuf)
+pub brokkr_runtime::reap_sessions::ReapError::RootIo
+pub brokkr_runtime::reap_sessions::ReapError::RootIo::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapError::RootIo::source: core::io::error::Error
+pub brokkr_runtime::reap_sessions::ReapError::RunFold
+pub brokkr_runtime::reap_sessions::ReapError::RunFold::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapError::RunFold::run_id: alloc::string::String
+pub brokkr_runtime::reap_sessions::ReapError::RunFold::source: brokkr_core::fold::FoldError
+pub brokkr_runtime::reap_sessions::ReapError::RunLoad
+pub brokkr_runtime::reap_sessions::ReapError::RunLoad::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapError::RunLoad::run_id: alloc::string::String
+pub brokkr_runtime::reap_sessions::ReapError::RunLoad::source: brokkr_store::error::StoreError
+pub brokkr_runtime::reap_sessions::ReapError::UnsafeRoot(std::path::PathBuf)
+pub enum brokkr_runtime::reap_sessions::RemovalReason
+pub brokkr_runtime::reap_sessions::RemovalReason::Orphan
+pub brokkr_runtime::reap_sessions::RemovalReason::TerminalRuns(alloc::vec::Vec<alloc::string::String>)
+impl core::fmt::Display for brokkr_runtime::reap_sessions::RemovalReason
+pub fn brokkr_runtime::reap_sessions::RemovalReason::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_runtime::reap_sessions::FailedEntry
+pub brokkr_runtime::reap_sessions::FailedEntry::cause: alloc::string::String
+pub brokkr_runtime::reap_sessions::FailedEntry::entry: alloc::string::String
+pub brokkr_runtime::reap_sessions::FailedEntry::kind: brokkr_runtime::reap_sessions::KeptKind
+pub brokkr_runtime::reap_sessions::FailedEntry::path: std::path::PathBuf
+pub struct brokkr_runtime::reap_sessions::JournalSource
+pub brokkr_runtime::reap_sessions::JournalSource::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::JournalSource::required: bool
+pub struct brokkr_runtime::reap_sessions::KeptEntry
+pub brokkr_runtime::reap_sessions::KeptEntry::entry: alloc::string::String
+pub brokkr_runtime::reap_sessions::KeptEntry::kind: brokkr_runtime::reap_sessions::KeptKind
+pub brokkr_runtime::reap_sessions::KeptEntry::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::KeptEntry::reason: brokkr_runtime::reap_sessions::KeptReason
+pub struct brokkr_runtime::reap_sessions::ReapOptions<'a>
+pub brokkr_runtime::reap_sessions::ReapOptions::dry_run: bool
+pub brokkr_runtime::reap_sessions::ReapOptions::home: &'a std::path::Path
+pub brokkr_runtime::reap_sessions::ReapOptions::include_orphans: bool
+pub brokkr_runtime::reap_sessions::ReapOptions::journals: &'a [brokkr_runtime::reap_sessions::JournalSource]
+pub brokkr_runtime::reap_sessions::ReapOptions::now: &'a str
+pub struct brokkr_runtime::reap_sessions::ReapReport
+pub brokkr_runtime::reap_sessions::ReapReport::dry_run: bool
+pub brokkr_runtime::reap_sessions::ReapReport::failed: alloc::vec::Vec<brokkr_runtime::reap_sessions::FailedEntry>
+pub brokkr_runtime::reap_sessions::ReapReport::journals_scanned: usize
+pub brokkr_runtime::reap_sessions::ReapReport::kept: alloc::vec::Vec<brokkr_runtime::reap_sessions::KeptEntry>
+pub brokkr_runtime::reap_sessions::ReapReport::removed: alloc::vec::Vec<brokkr_runtime::reap_sessions::ReapedEntry>
+impl brokkr_runtime::reap_sessions::ReapReport
+pub fn brokkr_runtime::reap_sessions::ReapReport::freed_bytes(&self) -> u64
+pub fn brokkr_runtime::reap_sessions::ReapReport::lines_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
+pub struct brokkr_runtime::reap_sessions::ReapedEntry
+pub brokkr_runtime::reap_sessions::ReapedEntry::bytes: core::option::Option<u64>
+pub brokkr_runtime::reap_sessions::ReapedEntry::entry: alloc::string::String
+pub brokkr_runtime::reap_sessions::ReapedEntry::kind: brokkr_runtime::reap_sessions::KeptKind
+pub brokkr_runtime::reap_sessions::ReapedEntry::lower_bound: bool
+pub brokkr_runtime::reap_sessions::ReapedEntry::path: std::path::PathBuf
+pub brokkr_runtime::reap_sessions::ReapedEntry::reason: brokkr_runtime::reap_sessions::RemovalReason
+pub struct brokkr_runtime::reap_sessions::ReapedRecord
+pub brokkr_runtime::reap_sessions::ReapedRecord::entry: alloc::string::String
+pub brokkr_runtime::reap_sessions::ReapedRecord::format: alloc::string::String
+pub brokkr_runtime::reap_sessions::ReapedRecord::kind: brokkr_runtime::reap_sessions::KeptKind
+pub brokkr_runtime::reap_sessions::ReapedRecord::reaped_at: alloc::string::String
+pub const brokkr_runtime::reap_sessions::REAPED_SESSIONS_DIR: &str
+pub const brokkr_runtime::reap_sessions::REAPED_SESSION_FORMAT: &str
+pub fn brokkr_runtime::reap_sessions::read_tombstone(&std::path::Path, brokkr_runtime::reap_sessions::KeptKind, &str) -> core::option::Option<brokkr_runtime::reap_sessions::ReapedRecord>
+pub fn brokkr_runtime::reap_sessions::reap(&brokkr_runtime::reap_sessions::ReapOptions<'_>) -> core::result::Result<brokkr_runtime::reap_sessions::ReapReport, brokkr_runtime::reap_sessions::ReapError>
+pub fn brokkr_runtime::reap_sessions::tombstone_for_reference(brokkr_runtime::reap_sessions::KeptKind, &str, &str) -> core::option::Option<brokkr_runtime::reap_sessions::ReapedRecord>
 pub mod brokkr_runtime::sweep
 pub enum brokkr_runtime::sweep::SweepError
 pub brokkr_runtime::sweep::SweepError::Dispatcher(brokkr_runtime::dispatch::DispatcherError)

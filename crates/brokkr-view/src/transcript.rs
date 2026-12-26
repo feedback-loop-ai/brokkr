@@ -19,6 +19,7 @@ use crate::Transcript;
 use kind::locator_matches_kind;
 pub use kind::TranscriptKind;
 pub use recorded::Role;
+pub use unavailable::{explanation_for, reaped_explanation, status_line, Unavailable};
 
 /// The public document version the command serializes.
 pub const TRANSCRIPT_SCHEMA: &str = "brokkr.transcript/v1";
@@ -113,45 +114,6 @@ pub struct Turn {
     pub role: Role,
     pub ts: String,
     pub blocks: Vec<Block>,
-}
-
-/// The closed unavailability vocabulary the command delta fixes.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum Unavailable {
-    NoReference,
-    None,
-    UnsupportedKind,
-    Unannounced,
-    MissingHome,
-    InvalidReference,
-    UnsafePath,
-    NotFound,
-    AmbiguousSource,
-    DiscoveryLimit,
-    Unreadable,
-    UnsupportedFormat,
-    TurnNotRetained,
-}
-
-impl Unavailable {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Unavailable::NoReference => "no-reference",
-            Unavailable::None => "none",
-            Unavailable::UnsupportedKind => "unsupported-kind",
-            Unavailable::Unannounced => "unannounced",
-            Unavailable::MissingHome => "missing-home",
-            Unavailable::InvalidReference => "invalid-reference",
-            Unavailable::UnsafePath => "unsafe-path",
-            Unavailable::NotFound => "not-found",
-            Unavailable::AmbiguousSource => "ambiguous-source",
-            Unavailable::DiscoveryLimit => "discovery-limit",
-            Unavailable::Unreadable => "unreadable",
-            Unavailable::UnsupportedFormat => "unsupported-format",
-            Unavailable::TurnNotRetained => "turn-not-retained",
-        }
-    }
 }
 
 /// A common reference that passed every validation gate: a supported
@@ -541,33 +503,6 @@ impl TranscriptRead {
                 0,
                 None,
             ),
-        }
-    }
-}
-
-/// The sanitized explanation that accompanies each closed reason.
-pub fn explanation_for(reason: Unavailable) -> String {
-    match reason {
-        Unavailable::NoReference => "no transcript reference was recorded".to_string(),
-        Unavailable::None => "the recorded reference is explicitly none".to_string(),
-        Unavailable::UnsupportedKind => "the recorded transcript kind is not supported".to_string(),
-        Unavailable::Unannounced => "the recorded reference has no locator".to_string(),
-        Unavailable::MissingHome => "the recorded reference has no home".to_string(),
-        Unavailable::InvalidReference => {
-            "the recorded reference is not valid for its kind".to_string()
-        }
-        Unavailable::UnsafePath => {
-            "no safe unique transcript source exists below the recorded home".to_string()
-        }
-        Unavailable::NotFound => "no retained transcript file was found".to_string(),
-        Unavailable::AmbiguousSource => {
-            "more than one safe transcript source matches the reference".to_string()
-        }
-        Unavailable::DiscoveryLimit => "the transcript lookup exceeded its entry bound".to_string(),
-        Unavailable::Unreadable => "the transcript source could not be read".to_string(),
-        Unavailable::UnsupportedFormat => "DSH transcript format is not supported".to_string(),
-        Unavailable::TurnNotRetained => {
-            "the requested turn is outside the retained projection".to_string()
         }
     }
 }
@@ -1646,6 +1581,7 @@ mod opencode;
 mod pi;
 mod qoder;
 mod recorded;
+mod unavailable;
 use dsh_versions::DshVersion;
 
 /// The version-zero recognized quiet vocabulary: the captured 0.1.2-rc.1
@@ -3259,3 +3195,5 @@ fn validate_packed<'a>(
 mod agy_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unavailable_tests;

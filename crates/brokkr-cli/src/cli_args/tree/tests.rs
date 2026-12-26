@@ -54,7 +54,10 @@ fn the_help_lists_the_roots_and_each_family_its_verbs() {
     );
     assert_eq!(family("orders"), "list show add edit rule");
     assert_eq!(family("stats"), "analytics graph costs ledger");
-    assert_eq!(family("system"), "realms secrets host probe ui");
+    assert_eq!(
+        family("system"),
+        "realms secrets host probe ui reap-sessions"
+    );
 }
 
 #[test]

@@ -94,6 +94,7 @@ The verbs nest under fifteen roots, including `serve` for journal owners. The fl
 - [`brokkr system probe`](#brokkr-system-probe): Measure an agent CLI for its adapter's facts, spending its bound credentials: host only, never CI
 - [`brokkr system probe harness`](#brokkr-system-probe-harness): Run one agent CLI headless against a scratch repository and HOME, and report each fact its adapter must declare as measured, unmeasured or unsupported, beside the adapter's own fields and the seat eligibility the facts derive
 - [`brokkr system ui`](#brokkr-system-ui): Serve the embedded read-only surface on loopback
+- [`brokkr system reap-sessions`](#brokkr-system-reap-sessions): Reap host-wide kept harness sessions (`dsh-homes` and `agy-conversations`) whose owning runs in known journals have ended. `--dry-run` lists what would go and why; unreferenced sessions stay unless `--orphans` is passed
 - [Exit codes](#exit-codes)
 
 ## brokkr init
@@ -1425,6 +1426,22 @@ Usage: brokkr system ui [OPTIONS]
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--port <PORT>` | `8383` |  | The loopback port the surface is served on |
 | `--open` |  |  | Open the system browser after binding |
+
+## brokkr system reap-sessions
+
+Reap host-wide kept harness sessions (`dsh-homes` and `agy-conversations`) whose owning runs in known journals have ended. `--dry-run` lists what would go and why; unreferenced sessions stay unless `--orphans` is passed
+
+```text
+Usage: brokkr system reap-sessions [OPTIONS]
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--dry-run` |  |  | List what a pass would remove or keep, with sizes, and write nothing |
+| `--orphans` |  |  | Also remove kept sessions that no known journal names. Without this flag, unreferenced sessions are listed and kept |
+| `--json` |  |  | Emit the report as JSON |
+| `--realms <REALMS>` |  |  | The world's map — every distinct hearth journal it names is scanned (default the found folder's .brokkr/realms.json or ./realms.json, when present) |
+| `--db <DB>...` |  |  | Known journal database path to scan. Repeatable; outranks the realms map when given |
 
 ## Exit codes
 

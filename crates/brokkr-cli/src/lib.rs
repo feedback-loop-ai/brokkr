@@ -866,10 +866,9 @@ fn transcript_command(
             // modes: JSON still carries the document on stdout, and the
             // operator still needs the sanitized reason.
             let explanation = read.explanation.clone().unwrap_or_default();
-            let mut line = format!(
-                "transcript unavailable: {}: {}",
-                reason.as_str(),
-                render::Safe::new(&explanation).as_str()
+            let mut line = brokkr_view::transcript::status_line(
+                reason,
+                render::Safe::new(&explanation).as_str(),
             );
             for notice in local_transcript::further_notices(&read) {
                 line.push_str("; ");
@@ -1262,7 +1261,7 @@ fn run_with(
 
 /// The small verb groups `Cmd::Grouped` flattens, each to its handler.
 fn grouped(workspace: &std::path::Path, command: GroupedCmd) -> Result<ExitCode> {
-    use verbs::{dispatch, orders, setup, split, sweep};
+    use verbs::{dispatch, orders, reap_sessions, setup, split, sweep};
     match command {
         GroupedCmd::Recipes { command } => setup::recipes(workspace, command),
         GroupedCmd::Agents { command } => setup::agents(workspace, command),
@@ -1276,6 +1275,9 @@ fn grouped(workspace: &std::path::Path, command: GroupedCmd) -> Result<ExitCode>
         }
         GroupedCmd::Split(command) => split::run(workspace, command),
         GroupedCmd::FakeDriver(args) => setup::fake_driver(args),
+        GroupedCmd::ReapSessions(args) => {
+            reap_sessions::run(workspace, args, &mut std::io::stdout())
+        }
     }
 }
 #[cfg(test)]
