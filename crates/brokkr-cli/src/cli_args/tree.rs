@@ -207,7 +207,9 @@ enum JournalCmd {
     /// events fold, the run_id does not already exist here, and the
     /// export is not a redacted derivative.
     Import(ImportArgs),
-    /// Verify an exported journal offline: chain, envelopes, fold.
+    /// Verify an exported journal offline (chain, envelopes, fold), or with
+    /// `--db` verify a standalone SQLite journal read-only (integrity, every
+    /// run's chain and projections).
     Verify(VerifyRunArgs),
     /// Back up a whole journal — one consistent snapshot taken while
     /// writers may run, plus the versioned inventory that declares its

@@ -19,6 +19,29 @@ fn a_uri_shaped_name_is_bound_to_the_literal_file_of_that_name() {
     );
 }
 
+/// The bundled SQLite carries the WAL-reset fix (3.51.3+, #1000) and is
+/// compiled with `SQLITE_USE_URI`, which makes this module's literal-path
+/// binding load-bearing (#954).
+#[test]
+fn bundled_sqlite_carries_wal_reset_fix_and_use_uri() {
+    assert!(
+        rusqlite::version_number() >= 3_051_003,
+        "bundled SQLite {} predates the 3.51.3 WAL-reset fix (#1000)",
+        rusqlite::version()
+    );
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let mut statement = conn.prepare("PRAGMA compile_options").unwrap();
+    let options: Vec<String> = statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        options.iter().any(|opt| opt == "USE_URI"),
+        "bundled SQLite missing USE_URI compile option: {options:?}"
+    );
+}
+
 /// An empty path names no file: both opens refuse it as SQLite's invalid
 /// path before SQLite sees it, where SQLite would have opened a private
 /// temporary database for the writer.

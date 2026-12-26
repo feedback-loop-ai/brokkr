@@ -40,7 +40,7 @@ fn refused(dir: &Path, db: &Path, run: &str, verbs: &[&str], words: &str) {
     let db = db.to_str().unwrap();
     for verb in verbs {
         let mut args: Vec<&str> = verb.split(' ').chain(["--db", db]).collect();
-        if *verb != "runs" {
+        if !matches!(*verb, "runs" | "journal verify") {
             args.extend(["--run", run]);
         }
         if *verb == "watch" {
@@ -65,6 +65,7 @@ fn every_read_verb_refuses_a_damaged_journal_in_one_sentence() {
         "runs",
         "runs inspect",
         "journal export",
+        "journal verify",
         "runs seats",
         "watch",
     ];
@@ -123,7 +124,13 @@ fn an_envelope_that_is_not_json_is_named_and_hides_no_other_run() {
         replace_envelope(db, "bad", 2, NOT_JSON)
     });
     let words = refusal(&db, "run 'bad' holds an envelope at seq 2 that is not JSON");
-    let verbs = ["runs inspect", "journal export", "runs seats", "watch"];
+    let verbs = [
+        "runs inspect",
+        "journal export",
+        "journal verify",
+        "runs seats",
+        "watch",
+    ];
     refused(dir.path(), &db, "bad", &verbs, &words);
     let named = db.to_str().unwrap();
     let (stdout, _, ok) = brokkr(dir.path(), &["runs", "--db", named]);
@@ -177,5 +184,56 @@ fn a_damaged_hearth_is_refused_beside_a_healthy_one() {
         format!(
             "beta · 0 runs · 0 want a ruling · 0 want an action · beta.db\n  journal  {words}\n"
         )
+    );
+}
+
+/// `brokkr journal verify --db <path>` checks a standalone or `.recover`-salvaged
+/// SQLite journal read-only (#1000): a healthy copy passes with exact counts, while
+/// a copy with a broken hash chain or a non-JSON envelope is refused by name.
+#[test]
+fn journal_verify_db_accepts_healthy_copy_and_refuses_broken_chain_and_damage() {
+    let dir = tempfile::tempdir().unwrap();
+    let healthy = dir.path().join("healthy.db");
+    written(&healthy, &["good", "other"]);
+    let healthy_str = healthy.to_str().unwrap();
+    let (stdout, stderr, ok) = brokkr(dir.path(), &["journal", "verify", "--db", healthy_str]);
+    assert_eq!((stderr.as_str(), ok), ("", true));
+    let document: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(
+        document,
+        json!({
+            "chains": "verified",
+            "events": 4,
+            "integrity": "ok",
+            "journal": healthy_str,
+            "projections": "verified",
+            "runs": 2,
+        })
+    );
+
+    // A recovered copy whose SQLite pages are intact (`PRAGMA integrity_check`
+    // passes) but whose run chain has a broken hash is still refused by name.
+    let broken = dir.path().join("broken-chain.db");
+    written(&broken, &["good"]);
+    let events = brokkr_store::Store::open_read_only(&broken)
+        .unwrap()
+        .load("good")
+        .unwrap();
+    replace_envelope(
+        &broken,
+        "good",
+        2,
+        &serde_json::to_string(&events[0]).unwrap(),
+    );
+    let (stdout, stderr, ok) = brokkr(
+        dir.path(),
+        &["journal", "verify", "--db", broken.to_str().unwrap()],
+    );
+    assert_eq!((stdout.as_str(), ok), ("", false));
+    assert!(
+        stderr.contains(
+            "error: run 'good' does not verify: event 1: seq is not contiguous (expected 2)"
+        ),
+        "{stderr}"
     );
 }
