@@ -39,6 +39,9 @@ impl ListedScope {
     pub(in crate::hands) fn parse(bytes: &[u8]) -> Result<Self, AnswerShape> {
         match bytes {
             b"system" => Ok(Self::System),
+            // Apple Git reads Xcode's system gitconfig under scope `unknown`.
+            #[cfg(target_os = "macos")]
+            b"unknown" => Ok(Self::System),
             b"global" => Ok(Self::Global),
             b"local" => Ok(Self::Local),
             b"worktree" => Ok(Self::Worktree),

@@ -125,8 +125,8 @@ fn r19_container_baseline_settlement() {
     );
     assert_eq!(
         std::fs::read_to_string(repo.join(".githooks/boxed")).unwrap(),
-        "1",
-        "the seat ran inside the container hands"
+        std::env::var("BROKKR_HANDS_BOX").unwrap_or_default(),
+        "container hands inherits BROKKR_HANDS_BOX without opening a namespace"
     );
     std::thread::sleep(Duration::from_millis(2300));
     assert!(

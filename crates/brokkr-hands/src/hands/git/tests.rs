@@ -1390,7 +1390,7 @@ fn direction_manifest_records_a_symlink_target_identity_and_digest() {
     use std::os::unix::fs::symlink;
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
-    let external = dir.path().join("external-config");
+    let external = dir.path().canonicalize().unwrap().join("external-config");
     std::fs::write(&external, "[core]\n\tbare = false\n").unwrap();
     let git = std::fs::canonicalize(&repo).unwrap().join(".git");
     std::fs::remove_file(git.join("config")).unwrap();
@@ -1797,7 +1797,7 @@ fn direction_manifest_walks_a_symlinked_directory_entry_target() {
     let dir = tempfile::tempdir().unwrap();
     let repo = crate::git_signed_fixture::base_repo(dir.path());
     let root = std::fs::canonicalize(&repo).unwrap();
-    let shared = dir.path().join("shared-hooks");
+    let shared = dir.path().canonicalize().unwrap().join("shared-hooks");
     std::fs::create_dir(&shared).unwrap();
     let hooks = root.join(".git/hooks");
     std::fs::remove_dir_all(&hooks).unwrap();
@@ -1995,7 +1995,7 @@ fn nested_git_resolver_and_stage_parser_handle_edge_layouts() {
     symlink("commondir", git.join("commondir")).unwrap();
     assert!(matches!(
         super::index::resolve_commondir(&git),
-        Err(GitPinError::Io { path, .. }) if path.as_path() == git.join("commondir")
+        Err(GitPinError::Io { path, .. }) if path.as_path() == git.canonicalize().unwrap().join("commondir")
     ));
     std::fs::remove_file(git.join("commondir")).unwrap();
     let fifo = git.join("commondir");
@@ -2175,7 +2175,8 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
         GitPinTrust::Container
     );
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let root = dir.path().canonicalize().unwrap();
+    let root = root.as_path();
 
     // A bare repository resolves explicitly; a non-bare repository or a path
     // inside the bare repository does not.

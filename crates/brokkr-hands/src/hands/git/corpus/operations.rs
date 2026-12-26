@@ -101,7 +101,7 @@ impl Operation {
             Self::LfsAdd => {
                 let payload = LFS_PAYLOAD;
                 let hex = sha256_hex(payload.as_bytes());
-                let file = format!("lfs-{}.bin", &hex[..8]);
+                let file = format!("lfs-{}.payload", &hex[..8]);
                 vec![
                     format!(
                         "(cd {repo_q} && printf '%s' {} > {})",
@@ -458,7 +458,7 @@ fn shell_git(fixture: &super::Fixture) -> String {
 fn verify_lfs(layout: Layout, fixture: &super::Fixture) {
     let payload = LFS_PAYLOAD.as_bytes();
     let digest = sha256_hex(payload);
-    let file = format!("lfs-{}.bin", &digest[..8]);
+    let file = format!("lfs-{}.payload", &digest[..8]);
     let object = fixture
         .repo
         .join(".git/lfs/objects")

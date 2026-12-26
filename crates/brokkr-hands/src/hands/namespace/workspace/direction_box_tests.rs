@@ -783,7 +783,7 @@ fn alternates_layout_commits_with_its_declared_read_only_mirror_bind() {
     let ran = run_box_with(
         &fixture,
         spec,
-        "set -e\ngit commit --allow-empty -q -m alternates-commit\n",
+        "set -e\ngit -c user.name=Seat -c user.email=seat@example.invalid commit --allow-empty -q -m alternates-commit\n",
     );
     assert_eq!(ran.exit_code, 0, "{}", ran.render());
     pins.verify_entry().unwrap();

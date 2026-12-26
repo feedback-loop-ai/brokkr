@@ -620,7 +620,15 @@ pub(super) fn reap(pid: i32) {
     let _ = Pid::from_raw(pid).map(|pid| waitpid(Some(pid), WaitOptions::NOHANG));
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(target_os = "macos")]
+pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
+    macos::snapshot()
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
 pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
     listed(ps(&["-S", "-axo", COLUMNS])?)
 }
@@ -641,18 +649,12 @@ pub(super) fn birth(_pid: Pid) -> Option<u64> {
 
 /// The row `parse_ps` reads, the meter's `rss` and `time` after the
 /// stamp; `-S` sums exited children's time into their parent's `time`.
-#[cfg(not(target_os = "linux"))]
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
 const COLUMNS: &str = "pid=,ppid=,pgid=,stat=,lstart=,rss=,time=";
 
-#[cfg(target_os = "macos")]
-const PS: &str = "/bin/ps";
-
 #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
-const PS: &str = "ps";
-
-#[cfg(not(target_os = "linux"))]
 fn ps(args: &[&str]) -> Result<std::process::Output, TableError> {
-    std::process::Command::new(PS)
+    std::process::Command::new("ps")
         .args(args)
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())
@@ -747,10 +749,16 @@ fn lstart(words: &[&str]) -> bool {
         && year.bytes().all(|digit| digit.is_ascii_digit())
 }
 
-/// SIGKILL `id` once `ps` has confirmed its start stamp. macOS has no
+/// SIGKILL `id` once its start stamp has been confirmed. macOS has no
 /// pidfd, so a pid reused between the read and the signal could be
 /// signalled: a limit of the kill's precision there, not of settlement.
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+pub(super) fn kill(id: &Identity) -> std::io::Result<()> {
+    let rows = macos::read_pid(id.pid, (1, 1)).into_iter().collect();
+    kill_listed(id, Ok(rows))
+}
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
 pub(super) fn kill(id: &Identity) -> std::io::Result<()> {
     let pid = id.pid.to_string();
     kill_listed(
