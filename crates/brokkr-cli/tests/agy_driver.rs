@@ -48,25 +48,25 @@ fn protected_unconfigured_chain(dir: &Path) -> bool {
 /// A fresh owner-only temporary root whose canonical ancestor chain passes
 /// agy's workspace chain guard even when `/tmp` is `01777` (#1217).
 fn root() -> (tempfile::TempDir, PathBuf) {
-    let mut candidates = vec![std::env::temp_dir()];
-    if let Some(xdg) = std::env::var_os("XDG_RUNTIME_DIR") {
-        candidates.push(PathBuf::from(xdg));
-    }
-    candidates.push(PathBuf::from(env!("CARGO_TARGET_TMPDIR")));
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            candidates.push(parent.to_path_buf());
-        }
-    }
-    let base = candidates
-        .into_iter()
-        .filter_map(|dir| std::fs::canonicalize(dir).ok())
-        .find(|dir| protected_unconfigured_chain(dir))
-        .expect("no directory with an operator-protected, unconfigured ancestor chain exists");
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let xdg_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let base = [
+        Some(std::env::temp_dir()),
+        xdg_dir,
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        exe_dir,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|d| std::fs::canonicalize(d).ok())
+    .find(|d| protected_unconfigured_chain(d))
+    .expect("no directory with an operator-protected, unconfigured ancestor chain exists");
     let home = tempfile::tempdir_in(base).unwrap();
-    let root = home.path().canonicalize().unwrap();
-    rustix::fs::chmod(&root, rustix::fs::Mode::RWXU).unwrap();
-    (home, root)
+    let dir = home.path().canonicalize().unwrap();
+    rustix::fs::chmod(&dir, rustix::fs::Mode::RWXU).unwrap();
+    (home, dir)
 }
 
 const NEON: &str =
