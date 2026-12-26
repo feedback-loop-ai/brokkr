@@ -8599,7 +8599,10 @@ fn matrix_offices() -> Vec<String> {
 /// seats with a typed or routed declaration: `claude-typed` (a typed
 /// `tools.allow`) and `dsh-route` (a `--patch` route overlay of this
 /// layer). The single inline Codex work seat and gate declare their typed
-/// sandbox classes; a nested inline site declares none (D5.3).
+/// sandbox classes, and the inline Claude gate `review` declares typed
+/// `tools.allow` so the adapter's write-granting permission template is
+/// composed under `harness` (#920); a nested inline site declares none
+/// (D5.3).
 ///
 /// Each inline site's charter is its own file of its layer, `# <label>\n`,
 /// and each office's is `# <office>\n`, so a site bound to a neighbour's
@@ -8724,11 +8727,17 @@ fn compile_every_shape_on(
             };
             let mut body = body;
             body["results"] = results.clone();
-            if (carrier, tag, inherited) == ("codex", "", false) {
-                body["tools"] = json!({"sandbox": match class {
-                    brokkr_runtime::SeatClass::Gate => "read-only",
-                    brokkr_runtime::SeatClass::Work => "workspace-write",
-                }});
+            match (carrier, tag, inherited, class) {
+                ("codex", "", false, brokkr_runtime::SeatClass::Gate) => {
+                    body["tools"] = json!({"sandbox": "read-only"});
+                }
+                ("codex", "", false, brokkr_runtime::SeatClass::Work) => {
+                    body["tools"] = json!({"sandbox": "workspace-write"});
+                }
+                ("claude", "", false, brokkr_runtime::SeatClass::Gate) => {
+                    body["tools"] = json!({"allow": ["cargo"]});
+                }
+                _ => {}
             }
             for result in ["complete", "clean", "pass", "fail"] {
                 if results.as_array().unwrap().contains(&json!(result)) {
@@ -8995,7 +9004,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
         let inline = CARRIERS[..4].iter().any(|(name, _)| *name == carrier);
         let gate = label.ends_with("-gate");
         match (provider, inline) {
-            ("claude", true) if label == "claude-typed" => words(
+            ("claude", true) if matches!(label, "claude-typed" | "review") => words(
                 program,
                 &[&lead, &claude_pins, &template, &lowered, &denial],
             ),
@@ -9383,13 +9392,15 @@ fn an_authored_capability_option_refuses_every_site_shape_of_every_harness() {
                     "cases": {"engine": inline("pick:engine")},
                     "default": inline("pick:default")}}}}),
         );
+        // Bare inline Claude gates are refused under `harness` (#920); compile
+        // under `namespace` so every bare inline site shape admits unpoisoned.
         Bundle::compile_with_capabilities(
             &root.join("authored"),
             &root.join("agents"),
             &workspace().join("adapters"),
             Some("private"),
             None,
-            Boundary::Harness,
+            Boundary::Namespace,
             &CapabilityContext::no_grants("private", root),
         )
         .map(|bundle| format!("compiled {} sites", bundle.sites.len()))
@@ -10652,7 +10663,7 @@ fn a_managed_read_or_empty_limit_reaches_every_compiled_claude_site_shape() {
             let site = bundle.sites[label].capabilities.as_ref().unwrap();
             let outcome = &site.outcomes[candidate];
             let served = |program: &str, last: &[&str]| -> Result<Vec<String>, String> {
-                if label == "claude-typed" {
+                if matches!(label, "claude-typed" | "review") {
                     return Err(typed.clone());
                 }
                 let template: &[&str] = if office { &template } else { &[] };
@@ -10665,7 +10676,7 @@ fn a_managed_read_or_empty_limit_reaches_every_compiled_claude_site_shape() {
                 record["model"] = json!("opus");
             }
             let local = match label {
-                "claude-typed" => json!(["Bash(cargo:*)"]),
+                "claude-typed" | "review" => json!(["Bash(cargo:*)"]),
                 _ => json!([]),
             };
             let seated = match seated {
