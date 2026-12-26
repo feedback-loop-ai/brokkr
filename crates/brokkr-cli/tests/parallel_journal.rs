@@ -261,11 +261,8 @@ fn write_exec_bundle(root: &Path, bundle: &Path) {
             },
         },
     });
-    std::fs::write(
-        bundle.join("bundle.json"),
-        serde_json::to_vec_pretty(&config).unwrap(),
-    )
-    .unwrap();
+    let payload = serde_json::to_string_pretty(&config).expect("serialize bundle");
+    std::fs::write(bundle.join("bundle.json"), payload).expect("write bundle.json");
 }
 
 fn assert_journal_intact(dir: &Path, db: &Path, expected_runs: u64) {
