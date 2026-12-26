@@ -294,11 +294,11 @@ impl Plan {
     /// live watcher, exit sync, nor `Plan::drop` can promote a refused
     /// document to the host.
     pub(crate) fn sync_oidc_reverted(&self, ctx: &LaunchContext<'_>) {
-        if matches!(
-            ctx.secrets.violation(),
-            Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
-        ) {
-            if let Some(sync) = &self.oidc_sync {
+        if let Some(sync) = &self.oidc_sync {
+            if matches!(
+                ctx.secrets.violation(),
+                Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
+            ) {
                 sync.latch_reverted();
             }
         }

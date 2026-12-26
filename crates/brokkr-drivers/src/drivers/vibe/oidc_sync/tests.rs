@@ -920,6 +920,16 @@ fn oversize_refreshed_doc_rejected_and_preflight_failure_sets_cooldown() {
     let now = 60_000.0;
     let (_dir, source, staged, near, _digest, sync) = near_expiry_fixture(now);
 
+    // Empty access_token from token endpoint is rejected by into_bytes -> NotRefreshed.
+    assert!(!sync.prepare_for_turn_with(now, &|_| {
+        Some(OidcTokenResponse {
+            access_token: "   ".to_owned(),
+            refresh_token: Some("r-empty".to_owned()),
+            id_token: None,
+            expires_in: Some(3600.0),
+        })
+    }));
+
     // Oversize refreshed response (> 1 MiB) is rejected without modifying host or staged.
     let huge = "x".repeat(CREDENTIAL_LIMIT as usize + 128);
     assert!(!sync.prepare_for_turn_with(now, &|_| {
