@@ -83,7 +83,7 @@ pub(super) fn from_stat(fields: &[&str], units: Units) -> Option<Sample> {
 /// BSD ps(1) defines as summing the time of exited children into their
 /// parent, so that time stays in the tree as `cutime` keeps it on Linux.
 /// `None` when either does not read.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
 pub(super) fn from_ps(rss: &str, time: &str) -> Option<Sample> {
     let rss = rss.parse::<u64>().ok()?;
     let (days, clock) = time.split_once('-').unwrap_or(("0", time));

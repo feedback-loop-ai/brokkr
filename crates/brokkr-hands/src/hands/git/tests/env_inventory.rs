@@ -8,7 +8,7 @@ use super::{
     LocationVar::*,
 };
 
-pub(super) const REVIEWED: [(&str, GitEnvVar); 234] = [
+pub(super) const REVIEWED: [(&str, GitEnvVar); 240] = [
     ("GIT_ADVICE", OtherGit),
     ("GIT_ALLOC_LIMIT", OtherGit),
     ("GIT_ALLOW_NULL_SHA1", OtherGit),
