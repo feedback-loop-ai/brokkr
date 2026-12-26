@@ -31,7 +31,9 @@ pub(crate) fn workspace_tempdir() -> tempfile::TempDir {
         .filter_map(|dir| std::fs::canonicalize(dir).ok())
         .find(|dir| dir.to_str().is_some_and(|s| home::unconfigured(s).is_ok()))
         .expect("no directory with an operator-protected, unconfigured ancestor chain exists");
-    tempfile::tempdir_in(base).unwrap()
+    let dir = tempfile::tempdir_in(base).unwrap();
+    chmod(dir.path(), 0o700);
+    dir
 }
 
 /// Set directory permissions cleanly (used before assertions and to restore
@@ -71,6 +73,9 @@ fn a_writable_or_sticky_shared_ancestor_or_workdir_is_refused_naming_it() {
     let above = base.join("shared");
     let workdir = above.join("a/b/c");
     std::fs::create_dir_all(&workdir).unwrap();
+    for dir in [&above, &above.join("a"), &above.join("a/b"), &workdir] {
+        chmod(dir, 0o700);
+    }
     let resolved = home::resolved(workdir.to_str().unwrap()).unwrap();
     assert!(home::unconfigured(&resolved).is_ok());
 
@@ -102,6 +107,7 @@ fn workdir_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let base = root.path().canonicalize().unwrap();
     let workdir = base.join("work");
     std::fs::create_dir(&workdir).unwrap();
+    chmod(&workdir, 0o700);
     let resolved = home::resolved(workdir.to_str().unwrap()).unwrap();
     (root, base, workdir, resolved)
 }
