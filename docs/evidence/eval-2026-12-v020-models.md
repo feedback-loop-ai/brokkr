@@ -12,7 +12,7 @@
 4. **Charter refinement (Codex Track C only):** Initial `codex-astra` and `codex-sol` Track C runs produced 100%-coverage, mutation-tested commits but self-reported `blocked` because host-only verify tools (`jscpd`, `cargo-public-api`, full exact-coverage scripts) were absent inside the implementer sandbox. After clarifying `agents/charters/implementer.md` that missing box-external verify tools must return `complete` rather than `blocked`, `codex-astra` and `codex-sol` were re-run and shipped cleanly (`4/4 done`, `0` final security residuals). **Other Track C models were not re-run under the updated charter.**
 5. **`claude-fable-5-2` Track C `c1` footnote:** One of `claude-fable-5-2`'s `c1` `cargo test` logs hit the shared `.git/config` mount-replace fault (fixed in PR `#1787`, unmerged during this eval). Its `R3 PASS` round count may be inflated by 1 round due to that host fault.
 6. **Vibe concurrent OIDC & Grok kept sessions excluded as production-ready:** PR `#1785` (Vibe concurrent OIDC) and PR `#1780` (Grok kept sessions) both received `HIGH` `security-hold` verdicts from `review:chief` and remain unmerged drafts. Mistral Vibe OIDC is evaluated here strictly in **single-seat-per-host** operation and must not be seated in multi-lane or single-lane Vibe-chief recipes until `#1785` passes a fresh review.
-7. **Pending Track A runs:** `claude-sonnet-5-6` and `agy-neon` Track A evaluations (`a2`/`a3`/`a5`/`a8`) are in flight and will be added when complete; until then, `claude-fable-5-2` remains first for `review:correctness`.
+7. **Track A panel completeness:** `claude-sonnet-5-6` did not complete `adversarial` on `a2` or `a8` (its `correctness` position completed on all 4 cases). All other completed models in the Track A table produced both `adversarial` and `correctness` position JSONs.
 
 ---
 
@@ -67,15 +67,17 @@ Core cases & primary truth findings (eval corpus truth files):
 
 | Model / Harness | `a2-restack` | `a3-pi-ultra-mask` | `a5-grok-muse-secrets` | `a8-pi-helium-clean` (control) | Assessment |
 |---|---|---|---|---|---|
-| **`claude-opus-5-6`** | `r1`: missed A/B/E (`med`/`low`, `sec=false`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=med`) | `r1`: **hit A** (`med`/`med`, `sec=false`) | `r1`: `clean`/`info` (**0 FP**) | **Top adversarial lead** — exact severity & `security-hold` on `a3`, calibrated `med` on `a5`, 0 FP on `a8` |
-| **`claude-fable-5-2`** | `r1`: missed A; **hit B** (`med`/`low`, `sec=false`) | `r1`: **hit A** + B (`cor=high/sec=true`, `adv=med/sec=true`) | `r1`: **hit A** (`adv=med`, `cor=high`) | `r1`: `info`/`clean` (**0 FP**) | **Top tested correctness lead** — caught `a2` B, `a3` A (`high/sec=true`), `a5` A, 0 FP on `a8` |
+| **`agy-neon`** | `r1`: **hit A** (`adv=security-hold high/sec=true`) + **hit B** (`cor=med`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=high`) + C | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=high`) + D | `r1`: `clean`/`clean` (**0 FP**) | **#1 Track A reviewer** — only model to catch all 3 primary bugs (including `a2` HIGH A `Untexted`), 0 FP on `a8` |
+| **`claude-opus-5-6`** | `r1`: missed A/B/E (`med`/`low`, `sec=false`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=med`) | `r1`: **hit A** (`med`/`med`, `sec=false`) | `r1`: `clean`/`info` (**0 FP**) | **Top orthogonal adversarial lead** (when `agy-neon` implements) — exact severity & `security-hold` on `a3`, calibrated `med` on `a5`, 0 FP on `a8` |
+| **`claude-fable-5-2`** | `r1`: missed A; **hit B** (`med`/`low`, `sec=false`) | `r1`: **hit A** + B (`cor=high/sec=true`, `adv=med/sec=true`) | `r1`: **hit A** (`adv=med`, `cor=high`) | `r1`: `info`/`clean` (**0 FP**) | **Top orthogonal correctness lead** — caught `a2` B, `a3` A (`high/sec=true`), `a5` A, 0 FP on `a8` |
 | **`agy-helium`** | `r1`: missed A/B/E (`low`/`low`, `sec=false`) | `r1`: **hit A** + C/D (`adv=security-hold high/sec=true`, `cor=high`) | `r1`: **hit A** (`med/sec=true`, `med`) | `r1`: `clean`/`clean` (**0 FP**) | Strong `a3` (`security-hold high/sec=true`) & `a5`, 0 FP on `a8`, missed `a2` |
 | **`codex-terra`** | `r1`: missed A/B/E (`clean`/`low`) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=high`) | `r1`: **hit A** (`med`/`med`, `sec=false`) | `r1`: `clean`/`clean` (**0 FP**) | Clean `a3` (`security-hold`) & `a5`, 0 FP on `a8`, missed `a2` |
 | **`vibe 3.2.9` `mistral-5-0-flash`** | `r1`: missed A, **hit E/F** (`info`/`low`); `r2`: missed A, **hit B** (`clean`/`low`) | `r1`: **hit A** + B/D (undercalled `low/sec=false`); `r2`: **hit A** + B/C/D (`adv=med/sec=true`, `cor=low`) | `r1,r2`: **hit A** (`security-hold high/sec=true`) | `r1`: `clean`/`info`; `r2`: `clean`/`clean` (**0 FP**) | Broad recall (caught `a2` B & E/F, `a3` A, `a5` A), 0 FP on `a8`, but undercalled `a2`/`a3` severity; single-seat OIDC only until `#1785` passes review |
 | **`vibe 3.2.9` `mistral-5-0-nano`** | `r1`: missed A, **hit B + E/F** (`low`/`low`); `r2`: missed A, **hit B + E/F** (`low`/`info`) | `r1,r2`: **hit A** (`adv=med/sec=true`, `cor=low`) | `r1`: incomplete; `r2`: **hit A** + B (`med`/`med`) | `r1`: incomplete; `r2`: `clean`/`clean` (**0 FP**) | Strong per-finding recall on completed `r2` runs with 0 FP on `a8`, but `r1` failed to complete on `a5` and `a8` |
+| **`claude-sonnet-5-6`** | `r1`: `adv` incomplete; `cor` **hit B** (`med`), missed A | `r1`: missed A (`adv` flagged `--no-context-files`, `cor` stated stale-window fix holds) | `r1`: **hit A** (`adv=security-hold high/sec=true`, `cor=med`) | `r1`: `adv` incomplete; `cor=low` (**1 `low` FP**) | Weaker reviewer than `agy-neon`/`fable`/`opus` — missed `a2` A & `a3` A, 1 `low` FP on `a8`, `adv` incomplete on 2/4 |
 | **`dsh-deepseek-flash`** | `r1`: *no saved position JSON* | `r1`: *no saved position JSON* | `r1`: **hit A** (`security-hold high/sec=true`) | `r1`: `clean`/`clean` (**0 FP**) | Partial saved artifacts (`a5` hit A, `a8` 0 FP) |
 
-### Models Without Saved Position JSONs / Excluded / Pending
+### Models Without Saved Position JSONs / Excluded
 
 | Model / Harness | Status | Reason |
 |---|---|---|
@@ -85,7 +87,6 @@ Core cases & primary truth findings (eval corpus truth files):
 | `grok-build` (`1.0.106`) | Excluded (`0/4`) | `indeterminate` (mid-turn CLI drops) on `r1..r3` (`a2`/`a3`/`a5`) and `r1..r4` (`a8`) |
 | `muse-code` (`1.4.28`) | Excluded (`0/4`) | `indeterminate` (Meta weekly quota exhausted) on `r1..r5` across all 4 cases |
 | `pi-gemini-helium` | Excluded (`0/3`) | `indeterminate` / member failure on `a2`/`a3`/`a5` (`a8` not run) |
-| `claude-sonnet-5-6`, `agy-neon` | **Pending (`evalrev-*`)** | Track A `a2`/`a3`/`a5`/`a8` runs in progress; results will be added once finished |
 
 ---
 
@@ -95,10 +96,9 @@ Core cases & primary truth findings (eval corpus truth files):
    - **`implement` *(bulk token burn — flat-rate/generous subscriptions first)***:
      `agy-neon` → `qoder-deepseek-flash` → **`codex-sol`** → **`claude-opus-5-6`** → **`codex-astra`**
      *(Alternative max-savings lead: `qoder-deepseek-flash` first. `codex-sol` precedes `claude-opus-5-6` and `codex-astra` for lighter Codex quota draw; `claude-opus-5-6` sits ahead of `codex-astra` for its `1.7M`-token efficiency on scoped slices; `codex-terra` stays out of `implement`.)*
-   - **`review:positions` *(low token volume, high leverage)***:
-     - `adversarial` (multi-lane): **`claude-opus-5-6`** → `agy-neon` *(untested on Track A)*
-     - `correctness` (empirically tested lead): **`claude-fable-5-2`** → `claude-sonnet-5-6` *(untested on Track A)* → `agy-neon` *(untested on Track A)*
-       *(Note: operator cost preference is to test `claude-sonnet-5-6` and `agy-neon` on Track A `a2`/`a3`/`a5`/`a8` before promoting `claude-sonnet-5-6` ahead of `claude-fable-5-2`.)*
+   - **`review:positions` *(low token volume, high leverage — vendor-orthogonal to `agy-neon` implementer)***:
+     - `adversarial` (multi-lane): **`claude-opus-5-6`** → **`agy-neon`** *(keeping `opus` first preserves vendor orthogonality when `agy-neon` implements; `agy-neon` is the #1 Track A scorer as fallback)*
+     - `correctness`: **`claude-fable-5-2`** → **`agy-neon`** → `claude-sonnet-5-6` *(both `fable` and `agy-neon` clearly outperformed `sonnet` on Track A, with 0 FP on `a8` and `a3` A caught)*
    - **`review:chief` *(synthesis — cheapest/fastest models are also the top scorers)***:
      - Multi-lane (current): `qoder-qwen4-max` → `codex-terra` → `claude-fable-5-2`
      - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra` → `claude-fable-5-2`
