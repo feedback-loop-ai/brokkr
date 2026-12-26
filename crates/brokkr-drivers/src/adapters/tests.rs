@@ -5692,7 +5692,7 @@ fn the_dsh_launch_hold_needs_every_confirmation_before_it_publishes() {
         let file = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
         let result = dir.path().join("result.json");
         let delivers = case.ends_with("delivered result");
-        let mut body = "#!/bin/sh\n".to_string();
+        let mut body = "#!/bin/sh\nset -e\nPATH=\"/usr/bin:/bin${PATH:+:$PATH}\"\n".to_string();
         if emits_init {
             body.push_str(init);
         }
@@ -8658,7 +8658,7 @@ fn the_dsh_driver_promotes_the_seats_branch_out_of_the_private_store() {
         dir.path(),
         "dsh",
         &format!(
-            "#!/bin/sh\nset -e\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--patch\" ]; then patch=\"$a\"; fi\n  prev=\"$a\"\ndone\n\
+            "#!/bin/sh\nset -e\ncat >/dev/null\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--patch\" ]; then patch=\"$a\"; fi\n  prev=\"$a\"\ndone\n\
              store=$(grep -A 1 -e '--store' \"$patch\" | tail -n 1 | sed -e \"s/^ *- '//\" -e \"s/'$//\")\n\
              real=$(cat '{gitdir}/commondir')\nprintf '%s\\n' \"$store\" > '{gitdir}/commondir'\n\
              echo boxed > b.txt\ngit add b.txt\ngit commit -q -m 'seat commit'\n\
@@ -8683,7 +8683,11 @@ fn the_dsh_driver_promotes_the_seats_branch_out_of_the_private_store() {
 
     // A seat that committed nothing — a verify or review seat reusing the
     // same worktree — leaves the branch where it was and says nothing.
-    let idle = executable(dir.path(), "idle-dsh", "#!/bin/sh\nexit 0\n");
+    let idle = executable(
+        dir.path(),
+        "idle-dsh",
+        "#!/bin/sh\ncat >/dev/null\nexit 0\n",
+    );
     env.set("BROKKR_DSH_BIN", &idle);
     let quiet = invoke(
         AdapterKind::Dsh,

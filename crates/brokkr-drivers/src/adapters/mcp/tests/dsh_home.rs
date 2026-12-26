@@ -201,7 +201,7 @@ fn invoked(
 /// The recording shim, named under the shims' own directory.
 fn recording_shim(homes: &Homes, name: &str) -> String {
     let body = format!(
-        "#!/bin/sh\nprintf '%s' \"$DSH_HOME\" > '{}'\ncp \"$4\" '{}'\nexit 0\n",
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$DSH_HOME\" > '{}'\ncp \"$4\" '{}'\nexit 0\n",
         homes.bin.join("seen-home").display(),
         homes.bin.join("seen-overlay").display()
     );
@@ -798,7 +798,7 @@ fn a_binding_over_the_engine_homes_fixed_environment_refuses_before_any_start() 
     let homes = Homes::new();
     let started = homes.bin.join("started");
     let body = format!(
-        "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$DSH_HOME\" \"$GIT_CONFIG_PARAMETERS\" \
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s|%s|%s|%s' \"$DSH_HOME\" \"$GIT_CONFIG_PARAMETERS\" \
          \"$GIT_AUTHOR_NAME\" \"$API_TOKEN\" > '{}'\n",
         started.display()
     );
