@@ -95,14 +95,14 @@ Core cases & primary truth findings (eval corpus truth files):
 **Standing rule:** Never seat the same model as both `implement` and `review` (no self-review; keep implementer, adversarial reviewer, correctness reviewer, and chief on distinct models/vendors).
 
 1. **Orthogonal, Claude-free seat chains for primary delivery (`story-deliver-core-agy-heavy-boxed-v2`, zero Claude quota dependency)**:
-   - **`implement` *(DeepSeek / Codex — reserves `agy-neon` exclusively for review)***:
-     **`qoder-deepseek-flash`** → **`codex-sol`** → **`codex-astra`**
-     *(All 3 went 2/2 `done` on Track C with zero Claude dependency; `qoder-deepseek-flash` went 2/2 R1 PASS and keeps `agy-neon` strictly orthogonal on the review panel; `codex-terra` stays out of `implement`.)*
-   - **`review:positions` *(Agy + Codex — distinct from `implement` and from each other)***:
-     - `adversarial`: **`agy-neon`** → `agy-helium` *(`agy-neon` is the #1 Track A scorer at 3/3 primary recall and 0 FP on `a8`)*
+   - **`implement` *(Agy / DeepSeek — keeps #1 Track C implementer on `implement` and reserves Codex & Mistral exclusively for review)***:
+     **`agy-neon`** → **`qoder-deepseek-flash`**
+     *(Both went 2/2 R1 PASS on Track C with zero Claude dependency; `agy-neon` achieved `info`-only `c2` and 10+ merged production PRs.)*
+   - **`review:positions` *(Codex + Mistral — strictly orthogonal to `agy-neon` implementer)***:
+     - `adversarial`: **`codex-astra`** → **`codex-sol`** *(Nov 2026 #1 and #2 reviewers: `astra` 9/9 Mint & 3/4 Restack, `sol` 6/9 Mint & 4/4 Restack)*
      - `correctness`:
-       - Multi-lane (current): **`codex-sol`** → **`codex-terra`** → `agy-helium` *(distinct vendor from both `qoder-deepseek-flash` and `agy-neon`)*
-       - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: **`vibe-mistral-5-0-flash`** → `codex-sol` → `codex-terra` *(0 FP on `a8`, broad recall on Mistral subscription)*
+       - Multi-lane (current): **`codex-terra`** → **`codex-sol`** *(Dec 2026: `terra` 0 FP on `a8`, `a3` A + `a5` A hit)*
+       - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: **`vibe-mistral-5-0-flash`** → **`codex-terra`** → `codex-sol` *(0 FP on `a8`, broad recall on Mistral subscription)*
    - **`review:chief` *(synthesis — cheapest/fastest models are also the 4/4 winners)***:
      - Multi-lane (current): `qoder-qwen4-max` → `codex-terra`
      - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra`
