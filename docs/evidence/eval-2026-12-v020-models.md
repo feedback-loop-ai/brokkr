@@ -77,7 +77,7 @@ Cases: `a2-restack` (buggy), `a3-pi-ultra-mask` (buggy), `a5-grok-muse-secrets` 
      - `correctness`: **`claude-sonnet-5-6`** → `agy-neon` → `claude-fable-5-2` *(fast, low-cost Claude tier first, with `agy-neon` for orthogonal vendor diversity and `fable` as 0-FP fallback)*
    - **`review:chief` *(synthesis — cheapest/fastest models are also the top scorers)***:
      - Multi-lane (current): `qoder-qwen4-max` → `codex-terra` → `claude-fable-5-2`
-     - Single-lane / post-`#1785`: `qoder-qwen4-max` → `codex-terra` → **`vibe-mistral-5-0-flash`** → `claude-fable-5-2`
+     - Single-lane / post-`#1785`: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra` → `claude-fable-5-2`
      *(Both `qoder-qwen4-max` and `codex-terra` scored 4/4; `vibe 3.2.9` `mistral-5-0-flash` scored 3/3 on `b1`/`b3`/`b4`, outperforming `fable` on `b1`, and joins the multi-lane chain once PR `#1785` resolves concurrent Vibe OIDC. Never seat `vibe-mistral-5-0-nano` as `chief` after 2/4 Track B.)*
 2. **Retire `adversarial-grok` as a required seat** in `story-deliver-core-agy-heavy` until upstream `grok` CLI mid-session drops (~50–75%) are resolved.
 3. **Hold Mistral Vibe OIDC out of multi-lane concurrent recipes** until PR `#1785` resolves its `HIGH` security-hold finding (keep Vibe `3.2.9` `flash`/`nano` for single-lane or non-concurrent seats only).
