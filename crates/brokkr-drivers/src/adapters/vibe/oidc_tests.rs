@@ -243,3 +243,41 @@ exit 0
         child_rotated
     );
 }
+
+#[test]
+fn plan_sync_oidc_reverted_latches_sync_and_blocks_host_promotion() {
+    let initial = oidc_doc("REVERT-INIT-ACC", "REVERT-INIT-REF");
+    let rotated = oidc_doc("REVERT-NEW-ACC", "REVERT-NEW-REF");
+    let host_newer = oidc_doc("HOST-NEWER-ACC", "HOST-NEWER-REF");
+    let case = OidcCase::new(&initial);
+    let _env = case.lock_oidc_env();
+    let input = boxed_input(&case.root);
+    let argv = SeatArgv::parse_for(
+        AdapterKind::Vibe,
+        &strings(&["--model", OIDC_MODEL, "--thinking", "low"]),
+    );
+    let work_dir = case.root.join("work");
+    let mut launch = launch_ctx("vibe", &argv, work_dir.to_str().unwrap(), &input);
+    launch.secrets = AttemptSecrets::new(Vec::new());
+    let plan = Plan::build(&launch, false).unwrap();
+
+    // Rotate staged -> refresh (learns rotated), then revert staged -> refresh (latches Reverted).
+    fs::write(plan.vibe_home.join("oidc_tokens.json"), &rotated).unwrap();
+    launch.secrets.refresh();
+    fs::write(plan.vibe_home.join("oidc_tokens.json"), &initial).unwrap();
+    launch.secrets.refresh();
+    assert!(matches!(
+        launch.secrets.violation(),
+        Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
+    ));
+
+    // Propagate reversion onto OidcSync and verify host is never overwritten.
+    fs::write(case.vibe_dir.join("oidc_tokens.json"), &host_newer).unwrap();
+    plan.sync_oidc_reverted(&launch);
+    plan.sync_refreshed_oidc();
+    drop(plan);
+    assert_eq!(
+        fs::read(case.vibe_dir.join("oidc_tokens.json")).unwrap(),
+        host_newer
+    );
+}

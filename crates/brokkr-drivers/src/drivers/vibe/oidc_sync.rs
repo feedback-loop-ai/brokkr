@@ -554,9 +554,8 @@ impl OidcSync {
         if refreshed.len() as u64 > CREDENTIAL_LIMIT {
             return RefreshOutcome::NotRefreshed;
         }
-        let Ok(secrets) = parse_oidc(&refreshed, OIDC_FILE) else {
-            return RefreshOutcome::NotRefreshed;
-        };
+        let secrets =
+            parse_oidc(&refreshed, OIDC_FILE).expect("serialized refreshed OIDC doc is valid");
         match atomic_replace_private(&self.source_dir, &refreshed) {
             Ok(()) => RefreshOutcome::UpdatedHost((refreshed, secrets)),
             Err(err) => {

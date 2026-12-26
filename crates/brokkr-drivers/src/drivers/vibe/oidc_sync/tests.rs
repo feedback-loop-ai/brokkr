@@ -941,3 +941,108 @@ fn oversize_refreshed_doc_rejected_and_preflight_failure_sets_cooldown() {
         SyncOutcome::Unchanged
     );
 }
+
+#[test]
+fn atomic_replace_cleanup_and_reverted_lock_guards() {
+    // atomic_replace_private removes temp file and returns Err when rename fails (target is dir).
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(OIDC_FILE)).unwrap();
+    assert!(atomic_replace_private(dir.path(), b"bytes").is_err());
+    assert!(fs::read_dir(dir.path())
+        .unwrap()
+        .all(|e| e.unwrap().file_name() == OIDC_FILE));
+
+    // Reverted fast paths across coordinate_step_with, locked_pull_or_refresh, push_staged_to_host_locked, pull_host_into_staged_locked.
+    let now = 70_000.0;
+    let (_d, source, _staged, near, _digest, sync) = near_expiry_fixture(now);
+    let host_v2 = oidc_envelope(
+        "https://auth.example",
+        "cid",
+        "a-v2",
+        "r-v2",
+        Some(now + 7200.0),
+        None,
+    );
+    fs::write(source.join(OIDC_FILE), &host_v2).unwrap();
+    assert!(matches!(
+        sync.push_staged_to_host_locked(),
+        PushResult::NoChange
+    ));
+    sync.latch_reverted();
+    assert_eq!(
+        sync.coordinate_step_with(now, Instant::now(), &|_| None),
+        SyncOutcome::Unchanged
+    );
+    assert_eq!(
+        sync.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
+        SyncOutcome::Unchanged
+    );
+    assert!(matches!(
+        sync.push_staged_to_host_locked(),
+        PushResult::NoChange
+    ));
+    let secrets = parse_oidc(&host_v2, OIDC_FILE).unwrap();
+    assert!(!sync.pull_host_into_staged_locked(&host_v2, secrets, true));
+
+    // Deleted staged file & missing staged dir fail closed in locked_pull_or_refresh / push_staged_to_host.
+    let (_d2, source2, staged2, _near2, _dig2, sync2) = near_expiry_fixture(now);
+    fs::remove_file(staged2.join(OIDC_FILE)).unwrap();
+    assert!(matches!(
+        sync2.push_staged_to_host_locked(),
+        PushResult::NoChange
+    ));
+    assert_eq!(
+        sync2.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
+        SyncOutcome::Unchanged
+    );
+    fs::write(source2.join(OIDC_FILE), &near).unwrap();
+    fs::remove_dir_all(&staged2).unwrap();
+    assert_eq!(
+        sync2.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
+        SyncOutcome::Unchanged
+    );
+    // push_staged_to_host when staged lock fails (staged dir read-only without lock file).
+    let (_d3, _source3, staged3, _near3, _dig3, sync3) = near_expiry_fixture(now);
+    fs::write(staged3.join(OIDC_FILE), &host_v2).unwrap();
+    fs::remove_file(staged3.join(REFRESH_LOCK_FILE)).ok();
+    fs::set_permissions(&staged3, fs::Permissions::from_mode(0o500)).unwrap();
+    let res = sync3.push_staged_to_host();
+    fs::set_permissions(&staged3, fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(res, PushResult::NoChange));
+}
+
+#[test]
+fn locked_pull_or_refresh_covers_oversize_and_child_rotation_outcomes() {
+    let now = 80_000.0;
+    // Oversize refreshed doc rejected inside refresh_host_if_needed.
+    let (_d, _source, _staged, _near, _dig, sync) = near_expiry_fixture(now);
+    let huge = "z".repeat(CREDENTIAL_LIMIT as usize + 64);
+    assert_eq!(
+        sync.locked_pull_or_refresh(now, Instant::now(), true, &|_| Some(OidcTokenResponse {
+            access_token: huge.clone(),
+            refresh_token: Some("r-huge".to_owned()),
+            id_token: None,
+            expires_in: Some(3600.0),
+        })),
+        SyncOutcome::Unchanged
+    );
+
+    // Child rotated staged AND host moved -> PushResult::HostMoved inside locked_pull_or_refresh.
+    let (_d2, source2, staged2, _near2, _dig2, sync2) = near_expiry_fixture(now);
+    let child_doc = oidc_envelope("https://auth.example", "cid", "a-c", "r-c", None, None);
+    let host_doc = oidc_envelope("https://auth.example", "cid", "a-h", "r-h", None, None);
+    fs::write(staged2.join(OIDC_FILE), &child_doc).unwrap();
+    fs::write(source2.join(OIDC_FILE), &host_doc).unwrap();
+    assert_eq!(
+        sync2.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
+        SyncOutcome::HostMoved
+    );
+
+    // Child wrote unparseable staged doc -> PushResult::NoChange inside locked_pull_or_refresh.
+    let (_d3, _source3, staged3, _near3, _dig3, sync3) = near_expiry_fixture(now);
+    fs::write(staged3.join(OIDC_FILE), b"{not-json").unwrap();
+    assert_eq!(
+        sync3.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
+        SyncOutcome::Unchanged
+    );
+}
