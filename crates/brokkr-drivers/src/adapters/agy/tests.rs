@@ -780,6 +780,7 @@ fn each_launch_refusal_states_what_was_written_and_never_a_value() {
         (LaunchError::Owned("PWD"), "the seat binds a secret named PWD, which the engine owns for an agy seat (#1200)"),
         (LaunchError::Untargeted, "the seat's --allow carries a rule whose target is blank, has a blank at an end, or holds a control character or a parenthesis (#1200)"),
         (LaunchError::Unread("/w/.agents/plugins".into(), io()), "the agy seat's workspace path /w/.agents/plugins cannot be read, so whether it carries agy's configuration is unknown: entity not found (#1200)"),
+        (LaunchError::Unprotected("/tmp".into()), "/tmp in the agy seat's workspace chain is not a directory owned by the operator or root and writable by nobody else, so another user could plant agy configuration before agy starts; tighten its permissions or run the seat elsewhere (#1217)"),
         (LaunchError::Unsessioned(io()), "the engine's HOME for the agy seat was not made: hands session: entity not found"),
         (LaunchError::Unlocked(io()), "the engine's HOME for the agy seat was not made: its session's lock could not be taken: entity not found"),
         (LaunchError::Unowned, "the parent of the engine's HOME directories under the temporary directory is not a directory of this user's that nobody else may enter, so it holds no engine HOME for the agy seat (#1200)"),
@@ -1254,7 +1255,7 @@ fn a_workspace_carrying_agys_configuration_anywhere_above_is_refused_with_no_git
     let empty = tempfile::tempdir().unwrap();
     env.set("PATH", empty.path());
     for between in BETWEEN {
-        let root = tempfile::tempdir().unwrap();
+        let root = workspace_tempdir();
         let above = root.path().canonicalize().unwrap();
         let workdir = above.join("a/b/c");
         std::fs::create_dir_all(&workdir).unwrap();
@@ -1268,7 +1269,7 @@ fn a_workspace_carrying_agys_configuration_anywhere_above_is_refused_with_no_git
     }
     drop(env);
     // An entry of any type: a directory, a file, a dangling link.
-    let root = tempfile::tempdir().unwrap();
+    let root = workspace_tempdir();
     let repo = sub(&root.path().canonicalize().unwrap());
     std::fs::create_dir_all(repo.join(".agents/hooks.json")).unwrap();
     assert_eq!(checked(&repo), Some(repo.join(".agents/hooks.json")));
@@ -1307,7 +1308,7 @@ fn a_workspace_path_that_resolves_to_no_text_refuses_naming_nothing() {
 #[test]
 fn a_workspace_path_that_cannot_be_read_refuses_naming_it() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = workspace_tempdir();
     let lone = sub(&root.path().canonicalize().unwrap());
     std::fs::write(lone.join(".agents"), "").unwrap();
     assert_eq!(checked(&lone), None);
@@ -1390,7 +1391,7 @@ fn made_here() -> Vec<std::path::PathBuf> {
 impl World {
     fn new() -> World {
         let env = crate::env_guard::EnvGuard::lock();
-        let root = tempfile::tempdir().unwrap();
+        let root = workspace_tempdir();
         let dir = root.path().canonicalize().unwrap();
         std::fs::create_dir(dir.join("seat")).unwrap();
         operator_home(&dir);
@@ -1949,6 +1950,8 @@ fn the_engine_home_login_selection_carries_unified_and_refuses_empty() {
 }
 
 mod boxed;
+mod chain;
+pub(crate) use chain::workspace_tempdir;
 mod cleanup;
 mod effort;
 mod judged;

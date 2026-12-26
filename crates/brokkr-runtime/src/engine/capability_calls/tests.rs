@@ -80,7 +80,7 @@ printf '%s\n'   '{"event":"init","conversation_id":"748dd25c-0bb4-4139-8382-5ca1
 /// Re-enter this libtest as the production driver, piping its start and
 /// checkpoint stream without touching the test process's environment.
 fn driver_calls(harness: &Harness, bound: bool) -> Vec<Value> {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = crate::agy_tempdir::agy_safe_tempdir();
     let path = dir.path().join("harness");
     std::fs::write(&path, harness.script).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -101,6 +101,7 @@ fn driver_calls(harness: &Harness, bound: bool) -> Vec<Value> {
     let home_dir = dir.path().join("home");
     let work_dir = dir.path().join("work");
     std::fs::create_dir_all(&work_dir).unwrap();
+    std::fs::set_permissions(&work_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let agy_login = home_dir.join(".gemini/antigravity-cli/antigravity-oauth-token");
     std::fs::create_dir_all(agy_login.parent().unwrap()).unwrap();
     std::fs::write(&agy_login, "test-login").unwrap();
