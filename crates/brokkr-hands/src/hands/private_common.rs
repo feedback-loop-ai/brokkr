@@ -26,6 +26,7 @@ pub use store::{
     keep_store, keep_store_unsettled, stage_seat_store, stage_seat_store_for_box, BranchPolicy,
     SeatGitStore, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE,
 };
+pub(in crate::hands) use store::{CONFIG_FILE, HEAD_FILE};
 
 #[cfg(test)]
 pub(crate) mod slice2_tests;

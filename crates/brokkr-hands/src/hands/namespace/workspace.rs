@@ -15,7 +15,8 @@ use std::process::Command;
 use super::super::cpu::{CpuBudget, CpuBudgetError};
 use super::super::environment::box_environment;
 use super::super::private_common::{
-    same_path, worktree_name, ScopeRefusal, ALTERNATES_FILE, COMMONDIR_FILE, MASK_FILE,
+    same_path, worktree_name, ScopeRefusal, ALTERNATES_FILE, COMMONDIR_FILE, CONFIG_FILE,
+    HEAD_FILE, MASK_FILE,
 };
 use super::super::sealed::SealedExt;
 use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, SANDBOX_BUNDLE};
@@ -365,11 +366,13 @@ fn git_private(
     protected.exclude(store)?;
     // Shared object store is read-only; nothing else in `common` is mounted.
     namespace.mount_in_place(Mount::RoBind, &common.join("objects"));
+    // The `config` and `HEAD` mounted below are the staged copies, never the
+    // live files: git replaces those while the box runs.
     // Private common directory for the seat's new objects, refs, and reflogs.
     namespace.mount_in_place(Mount::Bind, store);
     namespace.mount(
         Mount::RoBind,
-        &common.join("config"),
+        &trusted.join(CONFIG_FILE),
         &namespace_path(&store.join("config")),
     );
     namespace.mount(
@@ -379,7 +382,7 @@ fn git_private(
     );
     namespace.mount(
         Mount::RoBind,
-        &common.join("HEAD"),
+        &trusted.join(HEAD_FILE),
         &namespace_path(&store.join("HEAD")),
     );
     namespace.mount(
