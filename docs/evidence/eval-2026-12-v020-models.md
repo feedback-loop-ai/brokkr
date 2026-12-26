@@ -100,7 +100,9 @@ Core cases & primary truth findings (eval corpus truth files):
      *(All 3 went 2/2 `done` on Track C with zero Claude dependency; `qoder-deepseek-flash` went 2/2 R1 PASS and keeps `agy-neon` strictly orthogonal on the review panel; `codex-terra` stays out of `implement`.)*
    - **`review:positions` *(Agy + Codex — distinct from `implement` and from each other)***:
      - `adversarial`: **`agy-neon`** → `agy-helium` *(`agy-neon` is the #1 Track A scorer at 3/3 primary recall and 0 FP on `a8`)*
-     - `correctness`: **`codex-terra`** → `agy-helium` *(caught `a3` A + `a5` A with 0 FP on `a8`; distinct vendor from both `qoder-deepseek-flash` and `agy-neon`)*
+     - `correctness`:
+       - Multi-lane (current): **`codex-sol`** → **`codex-terra`** → `agy-helium` *(distinct vendor from both `qoder-deepseek-flash` and `agy-neon`)*
+       - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: **`vibe-mistral-5-0-flash`** → `codex-sol` → `codex-terra` *(0 FP on `a8`, broad recall on Mistral subscription)*
    - **`review:chief` *(synthesis — cheapest/fastest models are also the 4/4 winners)***:
      - Multi-lane (current): `qoder-qwen4-max` → `codex-terra`
      - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra`
