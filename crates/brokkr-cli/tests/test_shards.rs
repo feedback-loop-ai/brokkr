@@ -471,11 +471,14 @@ const MODES: [(&[&str], &str, &str); 2] = [
 ];
 
 /// The shards' names, in plan order.
-const NAMES: [&str; 16] = [
-    "every library, run_pages and fleet::kept_tests skipped",
+const NAMES: [&str; 19] = [
+    "every library, run_pages, fleet::kept_tests and hands::git::tests skipped",
     "the libraries' run_pages tests",
     "the libraries' fleet::kept_tests tests",
-    "the it binaries, capability_broker skipped",
+    "the libraries' hands::git::tests sweep and census tests",
+    "the libraries' other hands::git::tests tests",
+    "the it binaries, capability_broker and heavy suites skipped",
+    "the it binaries' heavy suites",
     "the heap measurements",
     "the other own-process binaries",
     "the fleet heap view",
@@ -491,11 +494,14 @@ const NAMES: [&str; 16] = [
 ];
 
 /// The test mode's shard commands after `cargo`, as the plan prints them.
-const SHARDS: [&str; 16] = [
-    "--lib -- --skip run_pages:: --skip fleet::kept_tests::",
+const SHARDS: [&str; 19] = [
+    "--lib -- --skip run_pages:: --skip fleet::kept_tests:: --skip hands::git::tests::",
     "--lib -- run_pages::",
     "--lib -- fleet::kept_tests::",
-    "--test it -- --skip capability_broker::",
+    "--lib -- hands::git::tests::sweep:: hands::git::tests::census::",
+    "--lib -- hands::git::tests:: --skip hands::git::tests::sweep:: --skip hands::git::tests::census::",
+    "--test it -- --skip capability_broker:: --skip machine_proof:: --skip hands:: --skip store_ports_cli:: --skip init_doctor:: --skip init_stacks:: --skip writer_lease::",
+    "--test it -- machine_proof:: hands:: store_ports_cli:: init_doctor:: init_stacks:: writer_lease::",
     "--test heap_claude --test heap_codex --test heap_dsh --test heap_agy",
     "--bin brokkr --test driver_conformance --test transcript_surfaces --test hands_exits \
      --test secret_drop --test capability_launch --test operated_repo --test queued_launch --test snapshot_env \
@@ -547,11 +553,11 @@ const RUN_VIEW_REST: &str = "--test heap_run_view -- \
                              --skip the_detail_pane_holds_a_window_however_deep_the_scroll";
 
 /// Where [`NAMES`] holds the doctests, which the coverage mode never runs.
-const DOCTESTS: usize = 10;
+const DOCTESTS: usize = 13;
 
 /// Where [`NAMES`] holds the heap measurements, the one shard
 /// `--parallel-heaps` runs through its own launcher.
-const HEAPS: usize = 4;
+const HEAPS: usize = 7;
 
 /// The word the cargo stub knows the first shard by: its `run_pages::`
 /// skip, which no other shard's command holds, though the second runs the
@@ -560,7 +566,7 @@ const FIRST: &str = "--skip run_pages::";
 
 /// Where [`NAMES`] holds the broker's enabled suite's four parts, which
 /// only Linux compiles, so a macOS host never runs them.
-const LINUX_ONLY: [usize; 4] = [11, 12, 13, 14];
+const LINUX_ONLY: [usize; 4] = [14, 15, 16, 17];
 
 /// The real tree's shards are its whole suite, each target once: the
 /// plan passes the partition check in both modes and prints each shard's
@@ -813,7 +819,7 @@ fn a_failed_shard_or_an_empty_filter_fails_the_run_after_every_shard() {
     for (env, refusal) in [
         (
             ("STUB_FAIL", FIRST),
-            "test shards: every library, run_pages and fleet::kept_tests skipped failed with exit 101\n",
+            "test shards: every library, run_pages, fleet::kept_tests and hands::git::tests skipped failed with exit 101\n",
         ),
         (
             ("STUB_EMPTY", "-- capability_broker::"),
@@ -851,20 +857,20 @@ fn every_shards_summaries_are_read_and_an_unread_or_missing_one_refuses() {
     let real = metadata();
     let unread = "printed a test result: summary the guard cannot read, so no test is \
                   shown to have run";
-    let skipped = "the it binaries, capability_broker skipped";
+    let skipped = "the it binaries, capability_broker and heavy suites skipped";
     for (word, lines, shard, refusal) in [
         (SKIPPED, [UNREAD, ONE_TEST].concat(), skipped, unread),
         (SKIPPED, [ONE_TEST, UNKNOWN].concat(), skipped, unread),
         (
             FIRST,
             "running the library\n".to_string(),
-            "every library, run_pages and fleet::kept_tests skipped",
+            "every library, run_pages, fleet::kept_tests and hands::git::tests skipped",
             "printed no test result: summary, so no test is shown to have run",
         ),
         (
             FIRST,
             UNREAD.to_string(),
-            "every library, run_pages and fleet::kept_tests skipped",
+            "every library, run_pages, fleet::kept_tests and hands::git::tests skipped",
             unread,
         ),
     ] {
@@ -941,7 +947,7 @@ fn a_shard_whose_runner_dies_unrecorded_is_refused_and_its_logs_are_kept() {
     );
     for line in [
         shown.as_str(),
-        "\n==> every library, run_pages and fleet::kept_tests skipped: exit 0 after ",
+        "\n==> every library, run_pages, fleet::kept_tests and hands::git::tests skipped: exit 0 after ",
         "test shards: the heap measurements: no exit status recorded\n",
         "test shards: capability_broker, its enabled suite skipped, alone: not started\n",
     ] {
@@ -973,7 +979,7 @@ fn a_bound_status_with_an_unreadable_record_is_refused_by_name() {
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         format!(
-            "test shards: the bound record of every library, run_pages and fleet::kept_tests skipped could not be read, so it is not \
+            "test shards: the bound record of every library, run_pages, fleet::kept_tests and hands::git::tests skipped could not be read, so it is not \
              shown to have passed\n{unstarted}"
         )
     );
@@ -982,7 +988,7 @@ fn a_bound_status_with_an_unreadable_record_is_refused_by_name() {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
         stdout.contains(
-            "test shards: the bound record of every library, run_pages and fleet::kept_tests skipped could not be read\n"
+            "test shards: the bound record of every library, run_pages, fleet::kept_tests and hands::git::tests skipped could not be read\n"
         ),
         "{stdout}"
     );
@@ -1019,7 +1025,7 @@ fn a_record_that_cannot_be_written_still_ends_the_group_and_loses_the_shard() {
     assert_eq!(
         String::from_utf8_lossy(&run.stderr),
         format!(
-            "test shards: every library, run_pages and fleet::kept_tests skipped recorded no exit status (its runner ended with exit 1), \
+            "test shards: every library, run_pages, fleet::kept_tests and hands::git::tests skipped recorded no exit status (its runner ended with exit 1), \
              so it is not shown to have passed\n{unstarted}"
         )
     );
@@ -1079,7 +1085,7 @@ fn a_shard_status_record_that_is_not_one_line_byte_for_byte_is_refused() {
             assert_eq!(
                 stderr,
                 format!(
-                    "test shards: every library, run_pages and fleet::kept_tests skipped recorded no exit status (its runner ended with \
+                    "test shards: every library, run_pages, fleet::kept_tests and hands::git::tests skipped recorded no exit status (its runner ended with \
                      exit 137), so it is not shown to have passed\n{}",
                     not_started(&later)
                 ),
@@ -1254,7 +1260,7 @@ fn the_shards_wait_after_the_build_for_the_system_sets_preparation() {
         .map_or("", |(_, log)| log);
     assert!(
         shown.starts_with(
-            "server system set: 10 entries\ntest shards: runs every library, run_pages and fleet::kept_tests skipped:"
+            "server system set: 10 entries\ntest shards: runs every library, run_pages, fleet::kept_tests and hands::git::tests skipped:"
         ),
         "{stdout}"
     );
@@ -1372,7 +1378,7 @@ fn filters(command: &str) -> String {
 }
 
 /// Where [`NAMES`] holds each shard that runs `it`, in plan order.
-const IT_SHARDS: [usize; 6] = [3, 11, 12, 13, 14, 15];
+const IT_SHARDS: [usize; 7] = [5, 6, 14, 15, 16, 17, 18];
 
 /// The refusal of every package's `it` when the shard at `changed` filters
 /// `planted` and every other `it` shard filters as the table does.
@@ -1408,7 +1414,7 @@ fn the_broker_s_filters_partition_its_tests() {
     let skip = "only:capability_broker:: skip:capability_broker::enabled::";
     let sites = " only:capability_broker::enabled::sites::";
     let skipped = " skip:capability_broker::enabled::sites::";
-    for (word, owner) in [(skip, 15), (sites, 11), (skipped, 14)] {
+    for (word, owner) in [(skip, 18), (sites, 14), (skipped, 17)] {
         assert_eq!(table.matches(word).count(), 1, "{word}");
         assert!(filters(SHARDS[owner]).contains(word.trim()), "{word}");
     }
@@ -1416,16 +1422,16 @@ fn the_broker_s_filters_partition_its_tests() {
     let mut problems = vec![format!(
         "capability_broker, its enabled suite skipped, alone: more than one filter: {elsewhere}"
     )];
-    problems.extend(it_not_once(15, elsewhere));
+    problems.extend(it_not_once(18, elsewhere));
     for (planted, refused) in [
         (table.replace(skip, elsewhere), problems),
         (
             table.replace(sites, ""),
-            it_not_once(11, &filters(SHARDS[11]).replace(sites, "")),
+            it_not_once(14, &filters(SHARDS[14]).replace(sites, "")),
         ),
         (
             table.replace(skipped, ""),
-            it_not_once(14, &filters(SHARDS[14]).replace(skipped, "")),
+            it_not_once(17, &filters(SHARDS[17]).replace(skipped, "")),
         ),
     ] {
         assert_refused(
@@ -1619,7 +1625,7 @@ fn a_binary_past_the_bound_fails_by_name_and_the_next_shard_runs() {
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
         stdout.contains(
-            "test shards: every library, run_pages and fleet::kept_tests skipped: hang-0123abcd ran past 2 s\n"
+            "test shards: every library, run_pages, fleet::kept_tests and hands::git::tests skipped: hang-0123abcd ran past 2 s\n"
         ),
         "{stdout}"
     );
@@ -1881,7 +1887,7 @@ fn a_group_that_is_not_shown_ended_is_lost_and_names_its_members() {
         String::new()
     };
     let expected = format!(
-        "test shards: could not show every library, run_pages and fleet::kept_tests skipped's process group ended: process group \
+        "test shards: could not show every library, run_pages, fleet::kept_tests and hands::git::tests skipped's process group ended: process group \
          {leader} still has members{named}\n{later}"
     );
     assert_eq!(String::from_utf8_lossy(&run.stderr), expected);
@@ -1892,7 +1898,7 @@ fn a_group_that_is_not_shown_ended_is_lost_and_names_its_members() {
     );
     let stdout = String::from_utf8_lossy(&run.stdout);
     assert!(
-        stdout.contains("test shards: every library, run_pages and fleet::kept_tests skipped: could not show its process group ended\n"),
+        stdout.contains("test shards: every library, run_pages, fleet::kept_tests and hands::git::tests skipped: could not show its process group ended\n"),
         "{stdout}"
     );
     let work = kept_work(&scratch);
