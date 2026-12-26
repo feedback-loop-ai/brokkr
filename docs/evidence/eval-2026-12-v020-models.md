@@ -90,19 +90,19 @@ Core cases & primary truth findings (eval corpus truth files):
 
 ---
 
-## 4. Proposed Recipe Adjustments (Quality + Cost-Aware)
+## 4. Proposed Recipe Adjustments (Quality + Cost-Aware, Claude-Free Defaults)
 
-1. **Cost-aware seat chains for primary delivery (`story-deliver-core-agy-heavy-boxed`)**:
-   - **`implement` *(bulk token burn — flat-rate/generous subscriptions first)***:
-     `agy-neon` → `qoder-deepseek-flash` → **`codex-sol`** → **`claude-opus-5-6`** → **`codex-astra`**
-     *(Alternative max-savings lead: `qoder-deepseek-flash` first. `codex-sol` precedes `claude-opus-5-6` and `codex-astra` for lighter Codex quota draw; `claude-opus-5-6` sits ahead of `codex-astra` for its `1.7M`-token efficiency on scoped slices; `codex-terra` stays out of `implement`.)*
-   - **`review:positions` *(low token volume, high leverage — vendor-orthogonal to `agy-neon` implementer)***:
-     - `adversarial` (multi-lane): **`claude-opus-5-6`** → **`agy-neon`** *(keeping `opus` first preserves vendor orthogonality when `agy-neon` implements; `agy-neon` is the #1 Track A scorer as fallback)*
-     - `correctness`: **`claude-fable-5-2`** → **`agy-neon`** → `claude-sonnet-5-6` *(both `fable` and `agy-neon` clearly outperformed `sonnet` on Track A, with 0 FP on `a8` and `a3` A caught)*
-   - **`review:chief` *(synthesis — cheapest/fastest models are also the top scorers)***:
-     - Multi-lane (current): `qoder-qwen4-max` → `codex-terra` → `claude-fable-5-2`
-     - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra` → `claude-fable-5-2`
-     *(Both `qoder-qwen4-max` and `codex-terra` scored 4/4; `vibe 3.2.9` `mistral-5-0-flash` scored 3/3 on `b1`/`b3`/`b4`, outperforming `fable` on `b1`. Never seat `vibe-mistral-5-0-nano` as `chief` after 2/4 Track B.)*
+1. **Claude-free seat chains for primary delivery (`story-deliver-core-agy-heavy-boxed-v2`, zero Claude quota dependency)**:
+   - **`implement` *(bulk token burn — flat-rate/generous subscriptions)***:
+     `agy-neon` → `qoder-deepseek-flash` → **`codex-sol`** → **`codex-astra`**
+     *(All 4 went 2/2 `done` on Track C with zero Claude dependency; `codex-sol` precedes `codex-astra` for lighter Codex quota draw; `codex-terra` stays out of `implement`.)*
+   - **`review:positions` *(non-Claude empirical Track A winners)***:
+     - `adversarial`: **`agy-neon`** → `agy-helium` → `codex-terra` *(`agy-neon` is the #1 Track A scorer at 3/3 primary recall and 0 FP on `a8`; `agy-helium` and `codex-terra` both caught `a3` A at `security-hold high/sec=true` + `a5` A with 0 FP on `a8`)*
+     - `correctness`: **`agy-neon`** → `codex-terra` → `agy-helium`
+   - **`review:chief` *(synthesis — cheapest/fastest models are also the 4/4 winners)***:
+     - Multi-lane (current): `qoder-qwen4-max` → `codex-terra`
+     - Single-lane / post-`#1785` *(do not start until `#1785` passes a fresh review)*: `qoder-qwen4-max` → **`vibe-mistral-5-0-flash`** → `codex-terra`
+     *(Both `qoder-qwen4-max` and `codex-terra` scored 4/4; `vibe 3.2.9` `mistral-5-0-flash` scored 3/3 on `b1`/`b3`/`b4`. Never seat `vibe-mistral-5-0-nano` as `chief` after 2/4 Track B.)*
 2. **Retire `adversarial-grok` as a required seat** in `story-deliver-core-agy-heavy` until upstream `grok` CLI mid-session drops are resolved.
 3. **Hold Mistral Vibe OIDC out of active recipes** (including `story-deliver-core-agy-heavy-boxed-single`) until PR `#1785` passes a fresh review.
 4. **Ship the updated `agents/charters/implementer.md`** (`#1791`, clarifying that missing box-external verify tools must return `complete`, not `blocked`), which unlocked `codex-astra` and `codex-sol` from false-`blocked` to 4/4 shipped.
