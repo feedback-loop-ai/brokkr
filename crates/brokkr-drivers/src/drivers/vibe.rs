@@ -13,12 +13,15 @@ use crate::overrides::Override;
 
 pub(crate) mod launch;
 mod models;
+#[cfg(test)]
+pub(crate) mod oidc_sync;
+#[cfg(not(test))]
 mod oidc_sync;
 mod session;
 mod stage;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub(crate) const PROVIDER: &str = "vibe";
 pub(crate) const VERSION: &str = "3.2.7";

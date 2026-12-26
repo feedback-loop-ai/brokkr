@@ -426,6 +426,7 @@ dependencies = [
 name = "brokkr-drivers"
 version = "0.20.0"
 dependencies = [
+ "base64 0.23.1",
  "brokkr-core",
  "brokkr-hands",
  "brokkr-protocol",
@@ -438,6 +439,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "ureq",
  "uuid",
 ]
 
