@@ -192,9 +192,9 @@ fn a_question_admitted_on_the_table_leaves_a_drivers_status() {
 /// read.
 #[cfg(target_os = "linux")]
 #[test]
-fn an_attempt_leaves_a_child_in_the_asking_processs_own_session() {
+fn an_attempt_leaves_a_child_in_the_asking_process_session() {
     if !in_its_own_engine(
-        "process::tests::asking::an_attempt_leaves_a_child_in_the_asking_processs_own_session",
+        "process::tests::asking::an_attempt_leaves_a_child_in_the_asking_process_session",
     ) {
         return;
     }

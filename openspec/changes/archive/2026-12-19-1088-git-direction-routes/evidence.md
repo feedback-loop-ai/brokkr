@@ -3724,7 +3724,7 @@ visit:
 | a zombie is reaped whatever its mark | `a_question_leaves_the_status_of_a_driver_that_ran_before_it`, `a_question_leaves_a_driver_that_started_beside_it` |
 | an orphan is attributed whatever its mark | the second of those |
 | the leader lowers no limit | `a_descendant_a_question_leaves_is_ended_with_it` |
-| a child's session is not read | `an_attempt_leaves_a_child_in_the_asking_processs_own_session` |
+| a child's session is not read | `an_attempt_leaves_a_child_in_the_asking_process_session` |
 | a question holds `FORKING` alone; a driver does not take it | `questions_fork_beside_each_other_and_a_driver_beside_none`, for each |
 | the two directories' identities are not compared; a mount is never recognized | `an_admin_directory_a_mount_shows_in_the_named_store_is_a_linked_worktrees`, for each |
 | the canonical path is not compared | `a_symlink_to_the_admin_directory_does_not_make_the_named_store_common` |

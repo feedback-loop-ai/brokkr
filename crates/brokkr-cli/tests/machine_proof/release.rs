@@ -44,7 +44,7 @@ fn a_killed_engines_worktree_is_released_by_the_operator_and_a_conflicting_run_a
     let (work, _) = host.worktree("work", None);
     let (started, go, pid) = (work.join("started"), work.join("go"), work.join("seat.pid"));
     let waits = format!(
-        "echo $$ > '{}'; touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
+        "echo $$ $PPID > '{}'; touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done",
         pid.display(),
         started.display(),
         go.display()
@@ -58,9 +58,18 @@ fn a_killed_engines_worktree_is_released_by_the_operator_and_a_conflicting_run_a
     killed.child.wait().unwrap();
     // What the operator confirms before attesting it: the seat has ended.
     std::fs::write(&go, "").unwrap();
-    let seat = std::fs::read_to_string(&pid).unwrap().trim().to_string();
+    let pids = std::fs::read_to_string(&pid).unwrap();
+    let mut parts = pids.split_whitespace();
+    let seat = parts.next().unwrap().to_string();
+    let driver: i32 = parts.next().unwrap().parse().unwrap();
+    let driver_pid = rustix::process::Pid::from_raw(driver).unwrap();
     until("its seat ended", || {
+        // Another test's Git question makes this test binary a subreaper on
+        // Linux, so the orphaned driver becomes this process's zombie to reap
+        // once the seat exits (#1088).
+        let _ = rustix::process::waitpid(Some(driver_pid), rustix::process::WaitOptions::NOHANG);
         !Path::new("/proc").join(&seat).exists()
+            && rustix::process::test_kill_process_group(driver_pid) == Err(rustix::io::Errno::SRCH)
     });
 
     let mark = work.join("second.ran");
