@@ -208,6 +208,20 @@ fn lfs(f: &Fixture, seeded: bool) {
         );
     }
     f.config("lfs.repositoryformatversion", "0");
+    if std::process::Command::new("git-lfs")
+        .arg("version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        let status = std::process::Command::new("git-lfs")
+            .arg("update")
+            .current_dir(&f.repo)
+            .env("HOME", &f.home)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git-lfs update failed");
+    }
     f.global("[filter \"lfs\"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n");
     assert_eq!(f.repo.join(".git/lfs").exists(), seeded);
 }

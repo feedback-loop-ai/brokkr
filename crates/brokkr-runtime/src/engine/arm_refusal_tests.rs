@@ -884,8 +884,10 @@ fn spawn_fifo_config_writer(fixture: &brokkr_hands::hands::corpus::Fixture) {
 fn assert_refusal_evidence(case: brokkr_hands::hands::corpus::Refusal, parked_payload: &Value) {
     use brokkr_hands::hands::corpus::{CommandValue, Refusal as Case};
     let cause = &parked_payload["evidence"]["cause"];
-    let apfs_alias = matches!(case, Case::Alias)
-        && cause["refusal"] == 1
+    let apfs_alias = matches!(
+        case,
+        Case::Alias | Case::Bare(brokkr_hands::hands::corpus::Bare::Competing)
+    ) && cause["refusal"] == 1
         && parked_payload["evidence"]["arm_refused"]
             .as_str()
             .is_some_and(|p| p.ends_with("/z/.git"));
