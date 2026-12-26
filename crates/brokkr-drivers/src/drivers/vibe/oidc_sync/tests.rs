@@ -369,7 +369,11 @@ fn document_parsing_expiry_and_flat_refresh_edge_cases() {
         600.0
     )
     .is_none());
+}
 
+#[test]
+fn omitting_id_token_clears_stale_expiry_and_rejects_bad_jwts() {
+    let now = 5_000.0;
     // Omitting id_token on refresh clears stale id_token_expires_at so it does not re-trigger refresh.
     let near_both = oidc_envelope(
         "https://auth.example",
