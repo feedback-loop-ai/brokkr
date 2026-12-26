@@ -22,7 +22,9 @@ use std::path::{Path, PathBuf};
 use brokkr_store::ports::{
     lease_text, ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, DynJournal, Judgement,
 };
-use brokkr_store::{Attribution, Disposal, EntryId, EntryState, Generation, StoreError};
+use brokkr_store::{
+    Attribution, Disposal, EntryId, EntryState, Generation, QueueEntry, StoreError,
+};
 
 use super::lock::{take_port_dispatch, PortDispatcher};
 use crate::admission::capacity::{admit_port_entry, live_run_of, port_live_runs, Live};
@@ -152,8 +154,8 @@ fn reconcile_port(
     journal: &DynJournal,
     dispatcher: &PortDispatcher,
     local_path: Option<&Path>,
+    entries: &[QueueEntry],
 ) -> Result<(Vec<PortStarted>, Vec<EntryId>), LaunchError> {
-    let entries = journal.coordination().list_queue()?;
     let mut adopted = Vec::new();
     let mut reclaimed = Vec::new();
     let (worker, generation) = (dispatcher.worker.as_str(), dispatcher.generation);
@@ -251,8 +253,11 @@ fn reconcile_claimed_entry(
 
 /// Durably latch any unlatched (or moved) realm-map drift on waiting entries
 /// before claiming (decision 0068; `#430`).
-fn latch_port_realm_drift(journal: &DynJournal, worker: &str) -> Result<(), StoreError> {
-    let entries = journal.coordination().list_queue()?;
+fn latch_port_realm_drift(
+    journal: &DynJournal,
+    worker: &str,
+    entries: &[QueueEntry],
+) -> Result<(), StoreError> {
     let by = Attribution {
         operator: worker,
         reason: "realm drift latched during port dispatch",
@@ -264,7 +269,7 @@ fn latch_port_realm_drift(journal: &DynJournal, worker: &str) -> Result<(), Stor
         let Ok(launch) = QueuedLaunch::decode(&entry.payload) else {
             continue;
         };
-        if let Some(finding) = crate::admission::port_realm_latch(&entry, &launch) {
+        if let Some(finding) = crate::admission::port_realm_latch(entry, &launch) {
             let latched = journal
                 .coordination()
                 .queue_latch(entry.id, &finding, entry.seen(), by);
@@ -284,31 +289,57 @@ pub(super) fn latched_or_lost(latched: Result<(), StoreError>) -> Result<(), Sto
     }
 }
 
+fn waits_hold(journal: &DynJournal, candidate: &ClaimCandidate<'_>) -> bool {
+    for awaited in candidate.waits {
+        let events = match awaited.state.run() {
+            Some(run) => match journal.load_verified(run) {
+                Ok(events) => events,
+                Err(_) => return false,
+            },
+            None => Vec::new(),
+        };
+        if !crate::admission::wait_holds(awaited.wait, awaited.state.clone(), &events) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ensure_live_runs<'a>(
+    journal: &DynJournal,
+    live: &'a mut Option<Vec<Live>>,
+    census_err: &mut Option<EngineError>,
+    host: Option<&Host<'_>>,
+) -> Option<&'a [Live]> {
+    if host.is_none() {
+        return Some(&[]);
+    }
+    match live {
+        Some(runs) => Some(runs.as_slice()),
+        None => match port_live_runs(journal) {
+            Ok(runs) => Some(live.insert(runs).as_slice()),
+            Err(err) => {
+                *census_err = Some(err);
+                None
+            }
+        },
+    }
+}
+
 /// Full backend-agnostic admission judge (decision 0131 R2): enforces waits,
 /// `--dispatch` hold, realm-drift latches, `candidate.cooling`, and host
 /// capacity (run/provider/route/boxed ceilings and disk floors), failing closed
 /// on `Capacity::Unmeasured`.
 fn judge_candidate(
     journal: &DynJournal,
-    live: &[Live],
+    live: &mut Option<Vec<Live>>,
+    census_err: &mut Option<EngineError>,
     candidate: &ClaimCandidate<'_>,
     req: &PortPassRequest<'_>,
     tried: &BTreeSet<EntryId>,
 ) -> Judgement {
-    if tried.contains(&candidate.id) {
+    if census_err.is_some() || tried.contains(&candidate.id) || !waits_hold(journal, candidate) {
         return Judgement::Defer;
-    }
-    for awaited in candidate.waits {
-        let events = match awaited.state.run() {
-            Some(run) => match journal.load_verified(run) {
-                Ok(events) => events,
-                Err(_) => return Judgement::Defer,
-            },
-            None => Vec::new(),
-        };
-        if !crate::admission::wait_holds(awaited.wait, awaited.state.clone(), &events) {
-            return Judgement::Defer;
-        }
     }
     let Ok(queued) = QueuedLaunch::decode(candidate.payload) else {
         // Admit undecodable payloads so `start_claimed_entry` fails and
@@ -325,8 +356,11 @@ fn judge_candidate(
         }
         crate::admission::RealmCheck::Unreadable => return Judgement::Defer,
     }
+    let Some(live_slice) = ensure_live_runs(journal, live, census_err, req.host) else {
+        return Judgement::Defer;
+    };
     if admit_port_entry(
-        live,
+        live_slice,
         &queued,
         candidate.cooling,
         req.host,
@@ -370,11 +404,18 @@ type PortHooks<'a> = (
 );
 
 struct PassAcc {
-    live: Vec<Live>,
+    live: Option<Vec<Live>>,
     started: Vec<PortStarted>,
     adopted: Vec<PortStarted>,
     reclaimed: Vec<PortReclaimed>,
     tried: BTreeSet<EntryId>,
+}
+
+fn record_live(acc: &mut PassAcc, journal: &DynJournal, run_id: String) -> Result<(), LaunchError> {
+    if let Some(live) = &mut acc.live {
+        live.push(live_run_of(journal, run_id)?);
+    }
+    Ok(())
 }
 
 fn settle_claimed(
@@ -400,9 +441,7 @@ fn settle_claimed(
                 "linked by port dispatcher",
             );
             linked?;
-            if req.host.is_some() {
-                acc.live.push(live_run_of(journal, run_id.clone())?);
-            }
+            record_live(acc, journal, run_id.clone())?;
             let info = PortStarted {
                 entry: claimed.id,
                 run_id,
@@ -428,9 +467,7 @@ fn settle_claimed(
                     "adopted after post-commit start error",
                 );
                 linked?;
-                if req.host.is_some() {
-                    acc.live.push(live_run_of(journal, run_id.clone())?);
-                }
+                record_live(acc, journal, run_id.clone())?;
                 acc.adopted.push(PortStarted {
                     entry: claimed.id,
                     run_id,
@@ -495,17 +532,13 @@ fn run_port_pass_held(
     req: &PortPassRequest<'_>,
     (open_run_journal, on_started, notice): PortHooks<'_>,
 ) -> Result<PortPassReport, LaunchError> {
+    let entries = journal.coordination().list_queue()?;
     let (adopted, reconciled_reclaimed) =
-        reconcile_port(journal, dispatcher, req.local_path.as_deref())?;
-    latch_port_realm_drift(journal, &dispatcher.worker)?;
+        reconcile_port(journal, dispatcher, req.local_path.as_deref(), &entries)?;
+    latch_port_realm_drift(journal, &dispatcher.worker, &entries)?;
     let _ = journal.sync_pending_cooldowns()?;
-    let live = if req.host.is_some() {
-        port_live_runs(journal)?
-    } else {
-        Vec::new()
-    };
     let mut acc = PassAcc {
-        live,
+        live: None,
         started: Vec::new(),
         adopted,
         reclaimed: Vec::new(),
@@ -519,12 +552,23 @@ fn run_port_pass_held(
             generation: dispatcher.generation,
             now: &now,
         };
+        let mut census_err = None;
         let outcome = {
             let mut judge = |candidate: &ClaimCandidate<'_>| {
-                judge_candidate(journal, &acc.live, candidate, req, &acc.tried)
+                judge_candidate(
+                    journal,
+                    &mut acc.live,
+                    &mut census_err,
+                    candidate,
+                    req,
+                    &acc.tried,
+                )
             };
             journal.coordination().claim_next(&ask, &mut judge)?
         };
+        if let Some(err) = census_err {
+            return Err(err.into());
+        }
         match outcome {
             ClaimOutcome::Empty => break,
             ClaimOutcome::Deferred { judged } => {

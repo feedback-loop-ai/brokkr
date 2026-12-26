@@ -506,3 +506,24 @@ fn an_invalid_queue_realm_is_a_typed_refusal_over_http() {
         );
     });
 }
+
+#[test]
+fn empty_checked_claim_runs_check_with_zero_and_returns_empty() {
+    over_http(|journal: &Dyn<'_>| {
+        let c = journal.coordination();
+        let generation = c.dispatch_hold(7).unwrap();
+        let mut seen = Vec::new();
+        let outcome = c
+            .claim_next_checked(
+                &ask("w", generation),
+                &mut |_| panic!("judge must not run on empty queue"),
+                &mut |count| {
+                    seen.push(count);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(outcome, ClaimOutcome::Empty);
+        assert_eq!(seen, [0]);
+    });
+}

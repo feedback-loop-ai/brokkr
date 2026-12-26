@@ -353,7 +353,12 @@ impl HttpStore {
         check: ClaimCheck<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
         let ask = AskReq::of(ask);
-        let candidates = self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+        let candidates: Vec<WireCandidate> =
+            self.call(Op::Claim(ClaimOp::ClaimCandidates), &ask)?;
+        if candidates.is_empty() {
+            check(0)?;
+            return Ok(ClaimOutcome::Empty);
+        }
         let judged = judge_all(candidates, judge);
         check(judged.len() as u32)?;
         let reply: ClaimReply =
