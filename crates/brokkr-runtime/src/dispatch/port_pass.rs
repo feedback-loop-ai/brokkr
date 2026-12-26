@@ -289,6 +289,43 @@ pub(super) fn latched_or_lost(latched: Result<(), StoreError>) -> Result<(), Sto
     }
 }
 
+fn waits_hold(journal: &DynJournal, candidate: &ClaimCandidate<'_>) -> bool {
+    for awaited in candidate.waits {
+        let events = match awaited.state.run() {
+            Some(run) => match journal.load_verified(run) {
+                Ok(events) => events,
+                Err(_) => return false,
+            },
+            None => Vec::new(),
+        };
+        if !crate::admission::wait_holds(awaited.wait, awaited.state.clone(), &events) {
+            return false;
+        }
+    }
+    true
+}
+
+fn ensure_live_runs<'a>(
+    journal: &DynJournal,
+    live: &'a mut Option<Vec<Live>>,
+    census_err: &mut Option<EngineError>,
+    host: Option<&Host<'_>>,
+) -> Option<&'a [Live]> {
+    if host.is_none() {
+        return Some(&[]);
+    }
+    match live {
+        Some(runs) => Some(runs.as_slice()),
+        None => match port_live_runs(journal) {
+            Ok(runs) => Some(live.insert(runs).as_slice()),
+            Err(err) => {
+                *census_err = Some(err);
+                None
+            }
+        },
+    }
+}
+
 /// Full backend-agnostic admission judge (decision 0131 R2): enforces waits,
 /// `--dispatch` hold, realm-drift latches, `candidate.cooling`, and host
 /// capacity (run/provider/route/boxed ceilings and disk floors), failing closed
@@ -301,20 +338,8 @@ fn judge_candidate(
     req: &PortPassRequest<'_>,
     tried: &BTreeSet<EntryId>,
 ) -> Judgement {
-    if census_err.is_some() || tried.contains(&candidate.id) {
+    if census_err.is_some() || tried.contains(&candidate.id) || !waits_hold(journal, candidate) {
         return Judgement::Defer;
-    }
-    for awaited in candidate.waits {
-        let events = match awaited.state.run() {
-            Some(run) => match journal.load_verified(run) {
-                Ok(events) => events,
-                Err(_) => return Judgement::Defer,
-            },
-            None => Vec::new(),
-        };
-        if !crate::admission::wait_holds(awaited.wait, awaited.state.clone(), &events) {
-            return Judgement::Defer;
-        }
     }
     let Ok(queued) = QueuedLaunch::decode(candidate.payload) else {
         // Admit undecodable payloads so `start_claimed_entry` fails and
@@ -331,19 +356,8 @@ fn judge_candidate(
         }
         crate::admission::RealmCheck::Unreadable => return Judgement::Defer,
     }
-    let live_slice: &[Live] = if req.host.is_some() {
-        if live.is_none() {
-            match port_live_runs(journal) {
-                Ok(runs) => *live = Some(runs),
-                Err(err) => {
-                    *census_err = Some(err);
-                    return Judgement::Defer;
-                }
-            }
-        }
-        live.as_deref().unwrap_or(&[])
-    } else {
-        &[]
+    let Some(live_slice) = ensure_live_runs(journal, live, census_err, req.host) else {
+        return Judgement::Defer;
     };
     if admit_port_entry(
         live_slice,
