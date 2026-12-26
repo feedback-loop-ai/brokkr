@@ -252,6 +252,19 @@ fn warm_rejoin_retracts_root_on_unknown_session_or_history_tampering() {
     let store_home = plan_cold.home.clone();
     run_plan(plan_cold, &ctx_cold, Some(VERSION)).0.unwrap();
 
+    let assert_retracted = |shim: &Path, needle: &str| {
+        let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_warm);
+        ctx.session = Some(COLD_ID);
+        let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+        let (outcome, events) = run_plan(plan, &ctx, Some(VERSION));
+        assert!(matches!(outcome, Err(DriverError::MaskedGrok(ref w)) if w.contains(needle)));
+        assert!(events.iter().any(|e| {
+            e.0 == Step::RootRetracted
+                && e.1.pointer("/root_session/id").and_then(Value::as_str) == Some(COLD_ID)
+                && e.1.pointer("/root_session/persistent") == Some(&json!(false))
+        }));
+    };
+
     let unknown_shim = fixture.root.path().join("unknown-grok");
     write_exec(
         &unknown_shim,
@@ -266,18 +279,7 @@ exit 1
         ),
     );
     let input_warm = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
-    let mut ctx = launch_ctx(unknown_shim.to_str().unwrap(), &seat, workdir, &input_warm);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    let (outcome, events) = run_plan(plan, &ctx, Some(VERSION));
-    assert!(
-        matches!(outcome, Err(DriverError::MaskedGrok(ref w)) if w.contains("unknown session"))
-    );
-    assert!(events.iter().any(|e| {
-        e.0 == Step::RootRetracted
-            && e.1.pointer("/root_session/id").and_then(Value::as_str) == Some(COLD_ID)
-            && e.1.pointer("/root_session/persistent") == Some(&json!(false))
-    }));
+    assert_retracted(&unknown_shim, "unknown session");
 
     let noop_shim = fixture.root.path().join("noop-grok");
     write_exec(
@@ -291,13 +293,7 @@ printf '{{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":
 "#
         ),
     );
-    let mut ctx = launch_ctx(noop_shim.to_str().unwrap(), &seat, workdir, &input_warm);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    let (outcome, events) = run_plan(plan, &ctx, Some(VERSION));
-    assert!(matches!(outcome, Err(DriverError::MaskedGrok(ref w)) if w.contains("did not append")));
-    assert!(events.iter().any(|e| e.0 == Step::RootRetracted
-        && e.1.pointer("/root_session/persistent") == Some(&json!(false))));
+    assert_retracted(&noop_shim, "did not append");
 
     let rewrite_shim = fixture.root.path().join("rewrite-grok");
     write_exec(
@@ -314,21 +310,27 @@ printf '{{"type":"result","subtype":"success","duration_ms":5,"duration_api_ms":
 "#
         ),
     );
-    let mut ctx = launch_ctx(rewrite_shim.to_str().unwrap(), &seat, workdir, &input_warm);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    let (outcome, events) = run_plan(plan, &ctx, Some(VERSION));
-    assert!(
-        matches!(outcome, Err(DriverError::MaskedGrok(ref w)) if w.contains("altered pre-turn"))
-    );
-    assert!(events.iter().any(|e| e.0 == Step::RootRetracted
-        && e.1.pointer("/root_session/persistent") == Some(&json!(false))));
+    assert_retracted(&rewrite_shim, "altered pre-turn");
 }
 
-#[test]
-fn unqualified_offers_decline_cold_with_shared_kept_rejoin_tokens() {
+fn assert_cold_decline(
+    fixture: &LaunchFixture,
+    shim: &Path,
+    seat: &SeatArgv,
+    workdir: &str,
+    input: &Value,
+    expected_token: &str,
+) -> super::super::launch::Plan {
+    let mut ctx = launch_ctx(shim.to_str().unwrap(), seat, workdir, input);
+    ctx.session = Some(COLD_ID);
+    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+    assert_eq!(plan.turn.decline().map(|d| d.token()), Some(expected_token));
+    plan
+}
+
+fn cold_kept_setup(tag: &str) -> (LaunchFixture, PathBuf, PathBuf, SeatArgv, PathBuf) {
     let fixture = LaunchFixture::new();
-    let kept_home = keyed_seat_home(fixture.root.path(), "kept-grok-declines");
+    let kept_home = keyed_seat_home(fixture.root.path(), tag);
     let shim = fixture.root.path().join("fake-grok");
     write_exec(&shim, &grok_kept_shim_script(SERVED));
     let workdir = fixture.workdir.to_str().unwrap();
@@ -336,21 +338,28 @@ fn unqualified_offers_decline_cold_with_shared_kept_rejoin_tokens() {
         AdapterKind::Grok,
         &strings(&["-m", MODEL, "--reasoning-effort", "high"]),
     );
-
     let input_cold = sealed_kept_input(Some(&kept_home), None);
     let ctx_cold = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_cold);
     let plan_cold = stage_plan(&ctx_cold, false, &fixture.operator, COLD_ID).unwrap();
     let store_home = plan_cold.home.clone();
     run_plan(plan_cold, &ctx_cold, Some(VERSION)).0.unwrap();
+    (fixture, kept_home, shim, seat, store_home)
+}
+
+#[test]
+fn unqualified_offers_decline_cold_with_shared_kept_rejoin_tokens() {
+    let (fixture, kept_home, shim, seat, store_home) = cold_kept_setup("kept-grok-declines");
+    let workdir = fixture.workdir.to_str().unwrap();
 
     // Missing kept_session_home at sealed standing -> instance-changed
     let input_no_home = sealed_kept_input(None, Some((COLD_ID, &store_home, VERSION)));
-    let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_no_home);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("instance-changed")
+    assert_cold_decline(
+        &fixture,
+        &shim,
+        &seat,
+        workdir,
+        &input_no_home,
+        "instance-changed",
     );
 
     // Missing declared root_session -> unsupported-resume
@@ -360,76 +369,58 @@ fn unqualified_offers_decline_cold_with_shared_kept_rejoin_tokens() {
         .as_object_mut()
         .unwrap()
         .remove("declared_root_session_kind");
-    let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_no_root);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("unsupported-resume")
+    assert_cold_decline(
+        &fixture,
+        &shim,
+        &seat,
+        workdir,
+        &input_no_root,
+        "unsupported-resume",
     );
 
     // Wrong standing -> restrictions-unavailable
     let mut input_wrong_standing =
         sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
     input_wrong_standing["boundary"] = json!("other");
-    let mut ctx = launch_ctx(
-        shim.to_str().unwrap(),
+    assert_cold_decline(
+        &fixture,
+        &shim,
         &seat,
         workdir,
         &input_wrong_standing,
-    );
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("restrictions-unavailable")
+        "restrictions-unavailable",
     );
 
     // Originating version mismatch -> unverified-harness
     let input_old_ver = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, "1.0.99")));
-    let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_old_ver);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("unverified-harness")
+    assert_cold_decline(
+        &fixture,
+        &shim,
+        &seat,
+        workdir,
+        &input_old_ver,
+        "unverified-harness",
     );
 
     // Different attempt workdir -> instance-changed
     let other_work = fixture.root.path().join("other-work");
     fs::create_dir(&other_work).unwrap();
     let input_warm = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
-    let mut ctx = launch_ctx(
-        shim.to_str().unwrap(),
+    let plan = assert_cold_decline(
+        &fixture,
+        &shim,
         &seat,
         other_work.to_str().unwrap(),
         &input_warm,
-    );
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("instance-changed")
+        "instance-changed",
     );
     assert!(plan.argv.windows(2).any(|w| w == ["-s", REPLACEMENT_ID]));
 }
 
 #[test]
 fn observed_version_drift_and_modified_history_decline_cold_with_shared_tokens() {
-    let fixture = LaunchFixture::new();
-    let kept_home = keyed_seat_home(fixture.root.path(), "kept-grok-drift");
-    let shim = fixture.root.path().join("fake-grok");
-    write_exec(&shim, &grok_kept_shim_script(SERVED));
+    let (fixture, kept_home, shim, seat, store_home) = cold_kept_setup("kept-grok-drift");
     let workdir = fixture.workdir.to_str().unwrap();
-    let seat = SeatArgv::parse_for(
-        AdapterKind::Grok,
-        &strings(&["-m", MODEL, "--reasoning-effort", "high"]),
-    );
-    let input_cold = sealed_kept_input(Some(&kept_home), None);
-    let ctx_cold = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_cold);
-    let plan_cold = stage_plan(&ctx_cold, false, &fixture.operator, COLD_ID).unwrap();
-    let store_home = plan_cold.home.clone();
-    run_plan(plan_cold, &ctx_cold, Some(VERSION)).0.unwrap();
     let input_warm = sealed_kept_input(Some(&kept_home), Some((COLD_ID, &store_home, VERSION)));
 
     // Observed installed version drift downgrades planned warm rejoin to cold replacement
@@ -454,12 +445,13 @@ fn observed_version_drift_and_modified_history_decline_cold_with_shared_tokens()
         .join(COLD_ID)
         .join("chat_history.jsonl");
     fs::write(&hist, format!("{}\n", assistant_history_line(SERVED))).unwrap();
-    let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input_warm);
-    ctx.session = Some(COLD_ID);
-    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
-    assert_eq!(
-        plan.turn.decline().map(|d| d.token()),
-        Some("instance-changed")
+    let plan = assert_cold_decline(
+        &fixture,
+        &shim,
+        &seat,
+        workdir,
+        &input_warm,
+        "instance-changed",
     );
     assert!(plan.argv.windows(2).any(|w| w == ["-s", REPLACEMENT_ID]));
 }
