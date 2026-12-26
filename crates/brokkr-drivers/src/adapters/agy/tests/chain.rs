@@ -97,13 +97,18 @@ fn a_writable_or_sticky_shared_ancestor_or_workdir_is_refused_naming_it() {
 /// A foreign-owned ancestor (tested via `unconfigured_for`), a symlink
 /// standing where a directory component was resolved, a missing directory,
 /// and an unreadable ancestor (`0o000`) all fail closed with exact variants.
-#[test]
-fn a_foreign_owned_ancestor_symlink_component_or_unreadable_dir_refuses() {
+fn workdir_fixture() -> (tempfile::TempDir, PathBuf, PathBuf, String) {
     let root = workspace_tempdir();
     let base = root.path().canonicalize().unwrap();
     let workdir = base.join("work");
     std::fs::create_dir(&workdir).unwrap();
     let resolved = home::resolved(workdir.to_str().unwrap()).unwrap();
+    (root, base, workdir, resolved)
+}
+
+#[test]
+fn a_foreign_owned_ancestor_symlink_component_or_unreadable_dir_refuses() {
+    let (_root, base, workdir, resolved) = workdir_fixture();
 
     // Foreign-owned ancestor: the first directory from `/` down owned by the
     // real euid is rejected when judged for a different non-root effective uid.
@@ -162,11 +167,7 @@ fn a_foreign_owned_ancestor_symlink_component_or_unreadable_dir_refuses() {
 /// without agy's configuration files is admitted.
 #[test]
 fn an_existing_agents_entry_that_is_writable_or_symlink_refuses_while_private_clean_admits() {
-    let root = workspace_tempdir();
-    let base = root.path().canonicalize().unwrap();
-    let workdir = base.join("work");
-    std::fs::create_dir(&workdir).unwrap();
-    let resolved = home::resolved(workdir.to_str().unwrap()).unwrap();
+    let (_root, _base, workdir, resolved) = workdir_fixture();
     let agents = workdir.join(".agents");
 
     // Clean private `.agents` directory with an unrelated file is admitted.

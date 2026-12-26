@@ -28,13 +28,13 @@ pub(crate) fn agy_work_env() -> (
     std::path::PathBuf,
     crate::env_guard::EnvGuard,
 ) {
-    let dir = crate::adapters::agy::tests::workspace_tempdir();
-    let op_home = operator_home(dir.path());
-    let work = dir.path().join("work");
-    std::fs::create_dir(&work).unwrap();
-    let mut env = crate::env_guard::EnvGuard::lock();
-    env.set("HOME", &op_home);
-    (dir, op_home, work, env)
+    let tmp = crate::adapters::agy::tests::workspace_tempdir();
+    let work = tmp.path().join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let home_dir = operator_home(tmp.path());
+    let mut guard = crate::env_guard::EnvGuard::lock();
+    guard.set("HOME", &home_dir);
+    (tmp, home_dir, work, guard)
 }
 
 #[test]
