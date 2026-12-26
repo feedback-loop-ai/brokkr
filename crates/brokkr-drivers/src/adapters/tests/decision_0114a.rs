@@ -9,7 +9,7 @@ pub(super) struct Stream {
 
 impl Stream {
     fn script(script: &str, secrets: &[(&str, &str)]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::adapters::agy::tests::workspace_tempdir();
         let shim = executable(dir.path(), "harness", script);
         let store = dir.path().join("secrets.env");
         for (name, value) in secrets {

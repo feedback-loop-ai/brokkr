@@ -22,9 +22,14 @@
 //! workspace hook ran in a workspace nobody trusted and approved its own
 //! command (`ambient-workspace-hook`). Where that walk ends is agy's, and
 //! the record measures it (`git-root-*`); no code here mirrors it. Every
-//! directory above the working directory is checked instead (L1), so a
-//! workspace that carries any of them anywhere above it is refused. The
-//! check runs after the HOME is made, directly before agy starts (M1).
+//! directory from the filesystem root down to the working directory is
+//! checked instead (L1, #1217): each must be a directory owned by the
+//! operator or root and writable by nobody else (sticky shared directories
+//! such as `/tmp` are refused, because another user can still create
+//! `.agents/` in them), any existing `.agents` entry must not be a symlink or
+//! a directory writable or owned by another user, and none may carry agy's
+//! workspace configuration. The check runs after the HOME is made, directly
+//! before agy starts (M1).
 //!
 //! The session tree holds the engine's records, its owner's name and its
 //! lock, and one directory, `home`, that is the child's HOME: nothing of the
@@ -64,18 +69,23 @@ const PRIVATE_DIR: (u32, u32) = (0o170_077, 0o040_000);
 /// Where agy reads its user configuration, below a HOME.
 const CONFIG: &str = ".gemini/config";
 
+/// The workspace directory name under which agy reads workspace configuration.
+const AGENTS_DIR: &str = ".agents";
+
+/// The permission bits that allow another user to write into a directory:
+/// group write (`0o020`) and other write (`0o002`). Sticky (`0o1000`) is not
+/// exempted: in a sticky shared directory such as `/tmp`, another user can
+/// still create `.agents/` between the check and agy's start (#1217).
+const OTHER_WRITE: u32 = 0o022;
+
 /// The operator's top-level entries never linked into the engine's HOME:
 /// agy's own state and configuration, and the user's agent configuration.
-const UNLINKED: [&str; 2] = [".gemini", ".agents"];
+const UNLINKED: [&str; 2] = [".gemini", AGENTS_DIR];
 
-/// What a workspace may not carry, in the working directory or any
-/// directory above it: the configuration agy starts or runs from a
-/// workspace.
-const WORKSPACE_CONFIGURATION: [&str; 3] = [
-    ".agents/mcp_config.json",
-    ".agents/plugins",
-    ".agents/hooks.json",
-];
+/// What a workspace may not carry, under [`AGENTS_DIR`] in the working
+/// directory or any directory above it: the configuration agy starts or runs
+/// from a workspace.
+const WORKSPACE_CONFIGURATION: [&str; 3] = ["mcp_config.json", "plugins", "hooks.json"];
 
 /// Where one launch runs: the engine's temporary root its HOME is made
 /// under, and the operator's own HOME, where the driver has one.
@@ -238,21 +248,74 @@ pub(super) fn resolved(workdir: &str) -> Result<String, LaunchError> {
 }
 
 /// Refuse a launch in `resolved` whose workspace carries agy's own
-/// configuration: an entry at any of [`WORKSPACE_CONFIGURATION`], of any
-/// type, in the resolved working directory or any directory above it, to
-/// the filesystem root (L1). agy reads no directory but these, wherever its
-/// walk ends, so the check keeps no notion of where it ends and asks git
-/// nothing. The first path found is named, and a path that cannot be read
-/// refuses, naming it. This check has one home, and runs once, last before
-/// agy starts (M1): agy walks up `PWD` (`pwd-logical`, `pwd-physical`), and
-/// its `PWD` is `resolved`.
+/// configuration or stands in a chain another user can write (#1200, #1217).
+///
+/// Walking top-down from the filesystem root to `resolved`, every directory
+/// must be a real directory (not a symlink) owned by the operator or root and
+/// writable by neither group nor other (sticky shared directories such as
+/// `/tmp` are refused, because another user can still create `.agents/` in
+/// them). Where `<dir>/.agents` exists, a symlink or a directory owned or
+/// writable by another user refuses, and an entry at any of
+/// [`WORKSPACE_CONFIGURATION`] inside it refuses naming that path. A
+/// non-directory file at `.agents` holds no configuration and cannot be
+/// replaced inside a protected parent. Any path that cannot be read refuses,
+/// naming it. agy walks up `PWD` (`pwd-logical`, `pwd-physical`), and its
+/// `PWD` is `resolved`.
 pub(super) fn unconfigured(resolved: &str) -> Result<(), LaunchError> {
-    for dir in Path::new(resolved).ancestors() {
-        if let Some(path) = configured(dir)? {
-            return Err(LaunchError::Configured(path));
-        }
+    unconfigured_for(resolved, rustix::process::geteuid().as_raw())
+}
+
+/// [`unconfigured`] evaluated for effective user `euid`, giving tests a direct
+/// seam to bind foreign-owner refusals without root or `chown` (#1217).
+pub(super) fn unconfigured_for(resolved: &str, euid: u32) -> Result<(), LaunchError> {
+    let mut chain: Vec<&Path> = Path::new(resolved).ancestors().collect();
+    chain.reverse();
+    for dir in chain {
+        check_ancestor(dir, euid)?;
     }
     Ok(())
+}
+
+/// Verify one directory in the workspace ancestor chain and any [`AGENTS_DIR`]
+/// entry standing inside it.
+fn check_ancestor(dir: &Path, euid: u32) -> Result<(), LaunchError> {
+    let meta = std::fs::symlink_metadata(dir)
+        .map_err(|error| LaunchError::Unread(dir.to_path_buf(), error))?;
+    if !trusted_dir(&meta, euid) {
+        return Err(LaunchError::Unprotected(dir.to_path_buf()));
+    }
+    let agents = dir.join(AGENTS_DIR);
+    let Some(agents_meta) = entry(&agents)? else {
+        return Ok(());
+    };
+    let file_type = agents_meta.file_type();
+    if !file_type.is_dir() {
+        return match file_type.is_symlink() {
+            true => Err(LaunchError::Unprotected(agents)),
+            false => Ok(()),
+        };
+    }
+    if !trusted_dir(&agents_meta, euid) {
+        return Err(LaunchError::Unprotected(agents));
+    }
+    if let Some(path) = configured(&agents)? {
+        return Err(LaunchError::Configured(path));
+    }
+    Ok(())
+}
+
+/// Whether `meta` describes a real directory (not a symlink) owned by `euid`
+/// or root and writable by nobody else (#1217).
+fn trusted_dir(meta: &std::fs::Metadata, euid: u32) -> bool {
+    trusted_dir_parts(meta.file_type().is_dir(), meta.uid(), meta.mode(), euid)
+}
+
+/// Pure predicate behind [`trusted_dir`], split so tests can bind every
+/// `(is_dir, uid, mode, euid)` branch directly regardless of host uid (#1217).
+pub(super) fn trusted_dir_parts(is_dir: bool, uid: u32, mode: u32, euid: u32) -> bool {
+    let owned = uid == euid || uid == 0;
+    let closed = mode & OTHER_WRITE == 0;
+    is_dir && owned && closed
 }
 
 /// `resolved` as the text the shared spawn and the child's `PWD` take, or
@@ -263,11 +326,11 @@ fn texted(resolved: PathBuf) -> Result<String, LaunchError> {
     (resolved.into_os_string().into_string()).map_err(|_| LaunchError::Untexted)
 }
 
-/// The first of [`WORKSPACE_CONFIGURATION`] present in `dir`, whatever it
-/// is, a link included whatever it points at.
-fn configured(dir: &Path) -> Result<Option<PathBuf>, LaunchError> {
-    for relative in WORKSPACE_CONFIGURATION {
-        let path = dir.join(relative);
+/// The first of [`WORKSPACE_CONFIGURATION`] present in a verified [`AGENTS_DIR`]
+/// directory `agents`, whatever it is, a link included whatever it points at.
+fn configured(agents: &Path) -> Result<Option<PathBuf>, LaunchError> {
+    for name in WORKSPACE_CONFIGURATION {
+        let path = agents.join(name);
         if entry(&path)?.is_some() {
             return Ok(Some(path));
         }
@@ -278,10 +341,9 @@ fn configured(dir: &Path) -> Result<Option<PathBuf>, LaunchError> {
 /// What stands at `path`, not followed, or nothing where nothing does; a
 /// path that cannot be read is no absence.
 fn entry(path: &Path) -> Result<Option<std::fs::Metadata>, LaunchError> {
-    use std::io::ErrorKind::{NotADirectory, NotFound};
     match std::fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
-        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(LaunchError::Unread(path.to_path_buf(), error)),
     }
 }
