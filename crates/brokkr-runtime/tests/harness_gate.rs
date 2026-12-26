@@ -108,6 +108,22 @@ fn inline_claude_seat(class: &str, tools: Option<Value>) -> Value {
     seat
 }
 
+/// A hands-free reviewer whose second link is Claude, and the gate seat that
+/// names it.
+fn unboxed_reviewer(fixture: &HarnessFixture) -> Value {
+    fixture.write_json(
+        "agents/reviewer.json",
+        &json!({
+            "description": "unboxed reviewer",
+            "charter": "charters/reviewer.md",
+            "models": ["sol", "opus"],
+            "efforts": {"sol": "high", "opus": "high"},
+            "limits": {"max_attempts": 2, "timeout_seconds": 60}
+        }),
+    );
+    json!({"agent": "reviewer", "class": "gate", "results": ["clean"]})
+}
+
 #[test]
 fn inline_claude_gate_without_write_permission_is_refused_under_harness() {
     let fixture = HarnessFixture::new();
@@ -345,18 +361,8 @@ fn inline_claude_gate_with_tools_allow_requires_write_granting_template() {
 #[test]
 fn a_gate_composing_bypass_permissions_is_refused_at_compile() {
     let fixture = HarnessFixture::new();
-    fixture.write_json(
-        "agents/reviewer.json",
-        &json!({
-            "description": "unboxed reviewer",
-            "charter": "charters/reviewer.md",
-            "models": ["sol", "opus"],
-            "efforts": {"sol": "high", "opus": "high"},
-            "limits": {"max_attempts": 2, "timeout_seconds": 60}
-        }),
-    );
+    let agent_seat = unboxed_reviewer(&fixture);
     let inline = inline_claude_seat("gate", Some(json!({"allow": ["git"]})));
-    let agent = json!({"agent": "reviewer", "class": "gate", "results": ["clean"]});
     let refusal = |site: &str| {
         format!(
             "bundle: seat {site} composes `--permission-mode bypassPermissions` from the \
@@ -374,7 +380,7 @@ fn a_gate_composing_bypass_permissions_is_refused_at_compile() {
             driver.extend(&modes);
             adapter["driver"] = json!(driver);
         });
-        for (seat, site) in [(&inline, "'review'"), (&agent, "'review' gate link 2")] {
+        for (seat, site) in [(&inline, "'review'"), (&agent_seat, "'review' gate link 2")] {
             let err = fixture
                 .compile(seat.clone(), Boundary::Harness)
                 .expect_err("bypassPermissions can never launch")
@@ -387,21 +393,7 @@ fn a_gate_composing_bypass_permissions_is_refused_at_compile() {
 #[test]
 fn agent_claude_gate_without_hands_requires_write_granting_driver_template() {
     let fixture = HarnessFixture::new();
-    fixture.write_json(
-        "agents/reviewer.json",
-        &json!({
-            "description": "unboxed reviewer",
-            "charter": "charters/reviewer.md",
-            "models": ["sol", "opus"],
-            "efforts": {"sol": "high", "opus": "high"},
-            "limits": {"max_attempts": 2, "timeout_seconds": 60}
-        }),
-    );
-    let agent_seat = json!({
-        "agent": "reviewer",
-        "class": "gate",
-        "results": ["clean"]
-    });
+    let agent_seat = unboxed_reviewer(&fixture);
     fixture
         .compile(agent_seat.clone(), Boundary::Harness)
         .expect("shipped claude driver composes acceptEdits");
