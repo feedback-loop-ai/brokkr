@@ -81,10 +81,10 @@ pub(super) enum TableError {
     #[cfg(not(target_os = "linux"))]
     #[error("ps could not be run: {0}")]
     Ps(std::io::Error),
-    #[cfg(any(test, not(target_os = "linux")))]
+    #[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
     #[error("ps exited {0}")]
     Status(std::process::ExitStatus),
-    #[cfg(any(test, not(target_os = "linux")))]
+    #[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
     #[error("the ps row {row:?} could not be read")]
     Unparsed { row: String },
     #[error("the table has no row for the engine itself (pid {pid})")]
@@ -666,7 +666,7 @@ fn ps(args: &[&str]) -> Result<std::process::Output, TableError> {
 /// The rows `ps` printed. A nonzero status is a table that was not read,
 /// whatever it printed, and every row must parse. Compiled for Linux's
 /// tests too, which stand it in as the table macOS reads.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
 pub(super) fn listed(output: std::process::Output) -> Result<Vec<Entry>, TableError> {
     if !output.status.success() {
         return Err(TableError::Status(output.status));
@@ -689,7 +689,7 @@ pub(super) fn listed(output: std::process::Output) -> Result<Vec<Entry>, TableEr
 /// start time, or with one that is not `lstart`'s date (BSD `ps` prints
 /// `-` for a process it cannot inspect), is not read whole: its stamp
 /// names no process, so a recorded one would read as gone (#403).
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
 pub(super) fn parse_ps(line: &str) -> Option<Entry> {
     let mut fields = line.split_whitespace();
     let pid = fields.next()?.parse().ok()?;
@@ -715,7 +715,7 @@ pub(super) fn parse_ps(line: &str) -> Option<Entry> {
 /// and the meter's usage from the `rss` and `time` after them. A row with
 /// any other count of words after the stamp is handed whole to `lstart`,
 /// which refuses it.
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
 fn stamped<'a>(words: &'a [&'a str]) -> (&'a [&'a str], Option<Sample>) {
     match words.split_at_checked(5) {
         Some((start, [])) => (start, None),
@@ -726,7 +726,7 @@ fn stamped<'a>(words: &'a [&'a str]) -> (&'a [&'a str], Option<Sample>) {
 
 /// Is `words` a start time as `ps` prints `lstart` under `LC_ALL=C`, by
 /// `%c`: weekday, month, day, `hh:mm:ss`, year?
-#[cfg(any(test, not(target_os = "linux")))]
+#[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
 fn lstart(words: &[&str]) -> bool {
     const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
     const MONTHS: [&str; 12] = [
@@ -778,6 +778,7 @@ pub(super) fn kill_listed(
     let rows = match rows {
         Ok(rows) => rows,
         // `ps -p` lists nothing, and exits 1, when the pid is gone.
+        #[cfg(any(test, all(not(target_os = "linux"), not(target_os = "macos"))))]
         Err(TableError::Status(status)) if status.code() == Some(1) => Vec::new(),
         Err(error) => return Err(std::io::Error::other(error)),
     };

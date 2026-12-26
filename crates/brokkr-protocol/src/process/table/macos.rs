@@ -11,15 +11,25 @@ const PROC_ALL_PIDS: u32 = 1;
 /// `PROC_FLAG_INEXIT` from `<sys/proc_info.h>`: process is in `exit()`.
 const PROC_FLAG_INEXIT: u32 = 4;
 
+#[repr(C)]
+struct TimebaseInfo {
+    num: u32,
+    den: u32,
+}
+
+extern "C" {
+    fn mach_timebase_info(info: *mut TimebaseInfo) -> libc::c_int;
+}
+
 fn mach_timebase() -> (u64, u64) {
-    let mut info = MaybeUninit::<libc::mach_timebase_info>::zeroed();
+    let mut info = MaybeUninit::<TimebaseInfo>::zeroed();
     // SAFETY: `info` is a valid out-pointer for `mach_timebase_info`.
-    let rc = unsafe { libc::mach_timebase_info(info.as_mut_ptr()) };
+    let rc = unsafe { mach_timebase_info(info.as_mut_ptr()) };
     if rc == 0 {
         // SAFETY: `mach_timebase_info` initialized `info` on success (0).
         let info = unsafe { info.assume_init() };
-        if info.denom != 0 {
-            return (u64::from(info.numer), u64::from(info.denom));
+        if info.den != 0 {
+            return (u64::from(info.num), u64::from(info.den));
         }
     }
     (1, 1)
