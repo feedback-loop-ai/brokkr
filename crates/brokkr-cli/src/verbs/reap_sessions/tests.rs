@@ -62,34 +62,31 @@ fn write_terminal_run(db: &Path, run_id: &str, reference: &brokkr_view::Transcri
     let mut store = Store::open(db).unwrap();
     let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
     store.create_run(run_id, "feat", "self", &manifest).unwrap();
-    for (event_type, payload) in [
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": manifest}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "implement"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({
-                "effect_id": "eff1",
-                "attempt_id": "att1",
-                "checkpoint": {"step": "session-finished", "transcript": reference}
-            }),
-        ),
-        (EventType::RunCompleted, json!({"outcome": "shipped"})),
-    ] {
-        store
-            .append_next(run_id, event_type, payload, None, None)
-            .unwrap();
-    }
+    let mut push = |ty, payload| {
+        store.append_next(run_id, ty, payload, None, None).unwrap();
+    };
+    push(
+        EventType::RunStarted,
+        json!({"feature": "feat", "manifest": manifest}),
+    );
+    push(EventType::PhaseEntered, json!({"phase": "implement"}));
+    push(
+        EventType::EffectRequested,
+        json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
+    );
+    push(
+        EventType::EffectStarted,
+        json!({"effect_id": "eff1", "attempt_id": "att1"}),
+    );
+    push(
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "eff1",
+            "attempt_id": "att1",
+            "checkpoint": {"step": "session-finished", "transcript": reference}
+        }),
+    );
+    push(EventType::RunCompleted, json!({"outcome": "shipped"}));
 }
 
 #[test]
@@ -230,46 +227,61 @@ fn reaped_sessions_show_typed_reaped_notice_across_surfaces() {
         format!("the kept session files for this transcript were reaped at {NOW}");
 
     for (run_id, reference) in [("run-dsh", dsh_ref), ("run-agy", agy_ref)] {
-        let subject = brokkr_view::Subject {
-            run: run_id.to_string(),
-            key: "eff1".to_string(),
-            reference: Some(reference),
-            provenance: LegacyProvenance::Absent,
-            legacy_id: None,
-            tab: 0,
-            realm: None,
-            working: false,
-        };
-        let read = local_transcript::read_local(&subject, None);
-        assert_eq!(read.unavailable, Some(Unavailable::Reaped));
-        assert_eq!(read.explanation.as_deref(), Some(expected_notice.as_str()));
-        assert_eq!(read.notices, vec![expected_notice.clone()]);
-        assert_eq!(local_transcript::further_notices(&read).count(), 0);
-
-        // TUI participant refused_lines uses typed `status     reaped`.
-        let tui_lines = tui::refused_lines(&read, Unavailable::Reaped);
-        let joined: String = tui_lines
-            .iter()
-            .map(|l| l.to_string())
-            .collect::<Vec<_>>()
-            .join("\n");
-        assert!(joined.contains("status     reaped"), "{joined}");
-        assert!(joined.contains(&expected_notice), "{joined}");
-
-        // Browser UI presentation & transcript routes.
-        let pres = ui::handle(&db, &format!("/api/presentation/{run_id}/eff1"));
-        assert_eq!(pres.status, "200 OK");
-        let pres_doc: Value = serde_json::from_str(&pres.body).unwrap();
-        assert_eq!(pres_doc["admitted"], json!(false));
-        assert_eq!(pres_doc["reason"], json!("reaped"));
-        assert_eq!(pres_doc["explanation"], json!(expected_notice));
-
-        let tr = ui::handle(&db, &format!("/api/transcript/{run_id}/eff1"));
-        assert_eq!(tr.status, "404 Not Found");
-        let tr_doc: Value = serde_json::from_str(&tr.body).unwrap();
-        assert_eq!(tr_doc["unavailable"], json!("reaped"));
-        assert_eq!(tr_doc["notices"], json!([expected_notice]));
+        assert_reaped_surfaces(&db, run_id, reference, &expected_notice);
     }
+}
+
+fn assert_reaped_surfaces(
+    db: &Path,
+    run_id: &str,
+    reference: brokkr_view::Transcript,
+    expected_notice: &str,
+) {
+    let subject = brokkr_view::Subject {
+        run: run_id.to_owned(),
+        key: "eff1".to_owned(),
+        reference: Some(reference),
+        provenance: LegacyProvenance::Absent,
+        legacy_id: None,
+        tab: 0,
+        realm: None,
+        working: false,
+    };
+    let read = local_transcript::read_local(&subject, None);
+    assert_eq!(read.unavailable, Some(Unavailable::Reaped));
+    assert_eq!(read.explanation.as_deref(), Some(expected_notice));
+    assert_eq!(read.notices, [expected_notice]);
+    assert_eq!(local_transcript::further_notices(&read).count(), 0);
+
+    // TUI participant refused_lines uses typed `status     reaped`.
+    let joined = tui::refused_lines(&read, Unavailable::Reaped)
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        joined.contains("status     reaped") && joined.contains(expected_notice),
+        "{joined}"
+    );
+
+    // Browser UI presentation & transcript routes.
+    let pres = ui::handle(db, &format!("/api/presentation/{run_id}/eff1"));
+    assert_eq!(pres.status, "200 OK");
+    let pres_doc: Value = serde_json::from_str(&pres.body).unwrap();
+    assert_eq!(
+        (
+            &pres_doc["admitted"],
+            &pres_doc["reason"],
+            &pres_doc["explanation"]
+        ),
+        (&json!(false), &json!("reaped"), &json!(expected_notice))
+    );
+
+    let tr = ui::handle(db, &format!("/api/transcript/{run_id}/eff1"));
+    assert_eq!(tr.status, "404 Not Found");
+    let tr_doc: Value = serde_json::from_str(&tr.body).unwrap();
+    assert_eq!(tr_doc["unavailable"], json!("reaped"));
+    assert_eq!(tr_doc["notices"], json!([expected_notice]));
 }
 
 #[test]

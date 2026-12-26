@@ -1711,36 +1711,32 @@ fn seed_reap_run(db: &Path, run_id: &str, reference: &brokkr_view::Transcript, c
     let mut store = Store::open(db).unwrap();
     let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
     store.create_run(run_id, "feat", "self", &manifest).unwrap();
-    let mut events = vec![
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": manifest}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "implement"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-        (
-            EventType::EffectCheckpointed,
-            json!({
-                "effect_id": "eff1",
-                "attempt_id": "att1",
-                "checkpoint": {"step": "session-finished", "transcript": reference}
-            }),
-        ),
-    ];
+    let mut emit = |ty, data| {
+        store.append_next(run_id, ty, data, None, None).unwrap();
+    };
+    emit(
+        EventType::RunStarted,
+        json!({"feature": "feat", "manifest": manifest}),
+    );
+    emit(EventType::PhaseEntered, json!({"phase": "implement"}));
+    emit(
+        EventType::EffectRequested,
+        json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
+    );
+    emit(
+        EventType::EffectStarted,
+        json!({"effect_id": "eff1", "attempt_id": "att1"}),
+    );
+    emit(
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "eff1",
+            "attempt_id": "att1",
+            "checkpoint": {"step": "session-finished", "transcript": reference}
+        }),
+    );
     if complete {
-        events.push((EventType::RunCompleted, json!({"outcome": "shipped"})));
-    }
-    for (event_type, payload) in events {
-        store
-            .append_next(run_id, event_type, payload, None, None)
-            .unwrap();
+        emit(EventType::RunCompleted, json!({"outcome": "shipped"}));
     }
 }
 

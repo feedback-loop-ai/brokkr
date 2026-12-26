@@ -65,21 +65,20 @@ fn append_run(
 ) {
     let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
     store.create_run(run_id, "feat", "self", &manifest).unwrap();
-    let mut events: Vec<(EventType, Value)> = vec![
-        (
-            EventType::RunStarted,
-            json!({"feature": "feat", "manifest": manifest}),
-        ),
-        (EventType::PhaseEntered, json!({"phase": "implement"})),
-        (
-            EventType::EffectRequested,
-            json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
-        ),
-        (
-            EventType::EffectStarted,
-            json!({"effect_id": "eff1", "attempt_id": "att1"}),
-        ),
-    ];
+    let mut events = Vec::new();
+    events.push((
+        EventType::RunStarted,
+        json!({"feature": "feat", "manifest": manifest}),
+    ));
+    events.push((EventType::PhaseEntered, json!({"phase": "implement"})));
+    events.push((
+        EventType::EffectRequested,
+        json!({"effect_id": "eff1", "seat": "implement", "phase": "implement"}),
+    ));
+    events.push((
+        EventType::EffectStarted,
+        json!({"effect_id": "eff1", "attempt_id": "att1"}),
+    ));
     for checkpoint in checkpoints {
         events.push((
             EventType::EffectCheckpointed,

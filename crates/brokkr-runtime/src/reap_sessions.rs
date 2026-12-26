@@ -195,11 +195,7 @@ impl ReapReport {
         for item in &self.removed {
             let path = safe(&item.path.display().to_string());
             let reason = safe(&item.reason.to_string());
-            let outcome = match (item.bytes, item.lower_bound) {
-                (Some(bytes), true) => format!("at least {bytes} bytes"),
-                (Some(bytes), false) => format!("{bytes} bytes"),
-                (None, _) => gone.to_string(),
-            };
+            let outcome = format_outcome(item.bytes, item.lower_bound, gone);
             out.push_str(&format!(
                 "reap-sessions: {verb} {path}: {outcome} ({reason})\n"
             ));
@@ -268,12 +264,20 @@ fn reap_with(
     Ok(report)
 }
 
-struct ReapOps<'a, C, R, T> {
+struct ReapOps<'a> {
     state_dir: &'a Path,
     options: &'a ReapOptions<'a>,
-    count: &'a C,
-    remove: &'a R,
-    record_tombstone: &'a T,
+    count: &'a dyn Fn(&Path) -> Result<Option<Counted>, TreeError>,
+    remove: &'a dyn Fn(&Path) -> Result<Option<u64>, TreeError>,
+    record_tombstone: &'a dyn Fn(&Path, KeptKind, &str, &str) -> io::Result<()>,
+}
+
+fn format_outcome(bytes: Option<u64>, lower_bound: bool, gone: &str) -> String {
+    match bytes {
+        Some(n) if lower_bound => format!("at least {n} bytes"),
+        Some(n) => format!("{n} bytes"),
+        None => gone.to_owned(),
+    }
 }
 
 fn root_io(path: &Path) -> impl FnOnce(Errno) -> ReapError + '_ {
@@ -311,18 +315,13 @@ fn list_entry_names(root_fd: &OwnedFd, root_path: &Path) -> Result<Vec<String>, 
     read_dir_names(root_fd).map_err(root_io(root_path))
 }
 
-fn reap_root<C, R, T>(
+fn reap_root(
     kind: KeptKind,
     root_path: &Path,
     index: &JournalIndex,
-    ops: &ReapOps<'_, C, R, T>,
+    ops: &ReapOps<'_>,
     report: &mut ReapReport,
-) -> Result<(), ReapError>
-where
-    C: Fn(&Path) -> Result<Option<Counted>, TreeError>,
-    R: Fn(&Path) -> Result<Option<u64>, TreeError>,
-    T: Fn(&Path, KeptKind, &str, &str) -> io::Result<()>,
-{
+) -> Result<(), ReapError> {
     let Some(root_fd) = open_root(root_path)? else {
         return Ok(());
     };
@@ -465,19 +464,15 @@ fn acquire_entry_lock(
     }
 }
 
-fn act_on_entry<C, R, T>(
+fn act_on_entry(
     root_fd: BorrowedFd<'_>,
     kind: KeptKind,
     name: String,
     path: PathBuf,
     reason: RemovalReason,
-    ops: &ReapOps<'_, C, R, T>,
+    ops: &ReapOps<'_>,
     report: &mut ReapReport,
-) where
-    C: Fn(&Path) -> Result<Option<Counted>, TreeError>,
-    R: Fn(&Path) -> Result<Option<u64>, TreeError>,
-    T: Fn(&Path, KeptKind, &str, &str) -> io::Result<()>,
-{
+) {
     let Some(_held) = acquire_entry_lock(root_fd, kind, &name, &path, report) else {
         return;
     };
@@ -488,16 +483,14 @@ fn act_on_entry<C, R, T>(
     }
 }
 
-fn measure_entry<C>(
+fn measure_entry(
     kind: KeptKind,
     name: String,
     path: PathBuf,
     reason: RemovalReason,
-    count: &C,
+    count: &dyn Fn(&Path) -> Result<Option<Counted>, TreeError>,
     report: &mut ReapReport,
-) where
-    C: Fn(&Path) -> Result<Option<Counted>, TreeError>,
-{
+) {
     match count(&path) {
         Ok(counted) => report.removed.push(ReapedEntry {
             kind,
@@ -516,17 +509,14 @@ fn measure_entry<C>(
     }
 }
 
-fn remove_entry<C, R, T>(
+fn remove_entry(
     kind: KeptKind,
     name: String,
     path: PathBuf,
     reason: RemovalReason,
-    ops: &ReapOps<'_, C, R, T>,
+    ops: &ReapOps<'_>,
     report: &mut ReapReport,
-) where
-    R: Fn(&Path) -> Result<Option<u64>, TreeError>,
-    T: Fn(&Path, KeptKind, &str, &str) -> io::Result<()>,
-{
+) {
     match (ops.remove)(&path) {
         Ok(bytes) => {
             if let Err(err) = (ops.record_tombstone)(ops.state_dir, kind, &name, ops.options.now) {
