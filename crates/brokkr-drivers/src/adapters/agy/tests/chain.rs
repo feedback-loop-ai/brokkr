@@ -167,7 +167,7 @@ fn a_foreign_owned_ancestor_symlink_component_or_unreadable_dir_refuses() {
 /// without agy's configuration files is admitted.
 #[test]
 fn an_existing_agents_entry_that_is_writable_or_symlink_refuses_while_private_clean_admits() {
-    let (_root, _base, workdir, resolved) = workdir_fixture();
+    let (_root, base, workdir, resolved) = workdir_fixture();
     let agents = workdir.join(".agents");
 
     // Clean private `.agents` directory with an unrelated file is admitted.
