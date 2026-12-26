@@ -374,6 +374,10 @@ fn assert_corrupt_and_bad_fold_fail_closed(
     e2: brokkr_store::EntryId,
 ) {
     let mut noop = |_: &str| {};
+    // Add a second queued candidate so a census failure on the first candidate
+    // also exercises the short-circuit `census_err.is_some()` branch on the next.
+    let e2_payload = journal.coordination().queue_entry(e2).unwrap().payload;
+    let e3 = enqueue_at(journal, &e2_payload, 5, "2026-12-06T00:00:02Z");
     // Create an unlinked live run so `reconcile_port` does not touch it and
     // `port_live_runs` is what must propagate the `load_verified` error.
     let unlinked = "run-corrupt-census";
@@ -395,10 +399,12 @@ fn assert_corrupt_and_bad_fold_fail_closed(
         err,
         launch::LaunchError::Engine(EngineError::Store(_))
     ));
-    assert_eq!(
-        journal.coordination().queue_entry(e2).unwrap().state,
-        EntryState::Queued
-    );
+    for id in [e2, e3] {
+        assert_eq!(
+            journal.coordination().queue_entry(id).unwrap().state,
+            EntryState::Queued
+        );
+    }
 
     fs::write(&events_file, &orig).unwrap();
     let bad_fold = "run-bad-fold";

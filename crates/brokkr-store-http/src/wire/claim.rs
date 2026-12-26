@@ -275,3 +275,16 @@ impl From<WireEntryPin> for EntryPin {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_claim_outcome_decodes_from_wire() {
+        assert!(matches!(
+            ClaimOutcome::from(WireClaimOutcome::Empty),
+            ClaimOutcome::Empty
+        ));
+    }
+}
