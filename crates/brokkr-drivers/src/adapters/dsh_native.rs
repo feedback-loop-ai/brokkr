@@ -723,7 +723,7 @@ fn validate_engine_home(
     };
     if !leaf
         .to_str()
-        .is_some_and(|name| name.starts_with("engine-home-"))
+        .is_some_and(|name| name.starts_with(brokkr_protocol::adapter_data::DSH_ENTRY_PREFIX))
     {
         return Err(WrongHomePrefix);
     }

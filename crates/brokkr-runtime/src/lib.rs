@@ -23,6 +23,7 @@ mod lock_identity;
 mod phase_name;
 pub mod places;
 pub mod realms;
+pub mod reap_sessions;
 mod run_lock;
 pub(crate) mod snapshot;
 pub mod sweep;

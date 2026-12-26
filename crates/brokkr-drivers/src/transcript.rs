@@ -257,11 +257,21 @@ fn fresh_under(base: &Path, prefix: &str) -> std::io::Result<tempfile::TempDir> 
 /// the engine's protected capability root and outside the operator's dsh
 /// home, so no directory dsh's Node lookup walks above a staged profile is
 /// the operator's dsh tree, and none is a shared, world-writable one.
-const ENGINE_HOMES: [&str; 4] = [".local", "state", "brokkr", "dsh-homes"];
+const ENGINE_HOMES: [&str; 4] = [
+    ".local",
+    "state",
+    "brokkr",
+    brokkr_protocol::adapter_data::DSH_HOMES_DIR,
+];
 
 /// Where kept agy conversation transcripts live below the operator's `HOME`,
 /// beside [`ENGINE_HOMES`] (#1227).
-pub(crate) const AGY_CONVERSATIONS: [&str; 4] = [".local", "state", "brokkr", "agy-conversations"];
+pub(crate) const AGY_CONVERSATIONS: [&str; 4] = [
+    ".local",
+    "state",
+    "brokkr",
+    brokkr_protocol::adapter_data::AGY_CONVERSATIONS_DIR,
+];
 
 /// The dsh home one launch is served from (decision 0065 slice two, U1c2;
 /// requirements SI2 and MB1). A launch without the engine's isolation
@@ -368,7 +378,8 @@ impl DshHome {
             return Err(DshHomeError::WorkdirCredentials);
         }
         let base = Self::engine_homes_base_under(user).ok_or(DshHomeError::Homeless)?;
-        let staged = fresh_under(&base, "engine-home-").map_err(DshHomeError::Unstaged)?;
+        let staged = fresh_under(&base, brokkr_protocol::adapter_data::DSH_ENTRY_PREFIX)
+            .map_err(DshHomeError::Unstaged)?;
         // Dropped unkept on the refusal, so a home dsh cannot be named is gone.
         let path = staged.path().to_str().ok_or(DshHomeError::NotUtf8)?.into();
         let _ = staged.keep();

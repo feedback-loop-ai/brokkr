@@ -209,12 +209,15 @@ pub struct brokkr_protocol::adapter_data::UnmeasuredResume
 impl core::fmt::Display for brokkr_protocol::adapter_data::UnmeasuredResume
 pub fn brokkr_protocol::adapter_data::UnmeasuredResume::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const brokkr_protocol::adapter_data::ACCESS: &str
+pub const brokkr_protocol::adapter_data::AGY_CONVERSATIONS_DIR: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS: &str
 pub const brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::ClaudeRejoinStanding; 4]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
 pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
+pub const brokkr_protocol::adapter_data::DSH_ENTRY_PREFIX: &str
+pub const brokkr_protocol::adapter_data::DSH_HOMES_DIR: &str
 pub const brokkr_protocol::adapter_data::DSH_REJOIN_STANDINGS: [brokkr_protocol::adapter_data::DshRejoinStanding; 2]
 pub const brokkr_protocol::adapter_data::KEPT_SESSION_HOME: &str
 pub const brokkr_protocol::adapter_data::MUSE_BINARY_FLAG: &str
