@@ -644,9 +644,15 @@ pub(super) fn birth(_pid: Pid) -> Option<u64> {
 #[cfg(not(target_os = "linux"))]
 const COLUMNS: &str = "pid=,ppid=,pgid=,stat=,lstart=,rss=,time=";
 
+#[cfg(target_os = "macos")]
+const PS: &str = "/bin/ps";
+
+#[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
+const PS: &str = "ps";
+
 #[cfg(not(target_os = "linux"))]
 fn ps(args: &[&str]) -> Result<std::process::Output, TableError> {
-    std::process::Command::new("ps")
+    std::process::Command::new(PS)
         .args(args)
         .env("LC_ALL", "C")
         .stdin(std::process::Stdio::null())

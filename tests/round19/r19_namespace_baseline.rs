@@ -104,6 +104,13 @@ fn in_box(root: &Path, repo: &Path, reach: &Sealed, script: &str) -> Result<Exec
     let spec = HandsSpec::default();
     let limit = Duration::from_secs(30);
     let ran = execute(&spec, repo, &artifacts, reach, &session, script, limit)?;
+    if ran.exit_code != 0
+        && !ran.timed_out
+        && ran.stdout.is_empty()
+        && ran.stderr.trim_start().starts_with("bwrap:")
+    {
+        return Err(ran.stderr.trim().replace('\n', " "));
+    }
     assert_eq!(ran.exit_code, 0, "the box body failed: {}", ran.render());
     assert!(!ran.timed_out, "the box body timed out: {}", ran.render());
     Ok(ran)
