@@ -76,9 +76,17 @@ fn refusals_one_and_two_name_the_entry_or_alias() {
     }
     for case in [Refusal::Alias, Refusal::Bare(Bare::Competing)] {
         let f = Layout::Refusal(case).build();
-        let expected = GitPinError::Arm(ArmRefusal::DotGitAlias {
-            path: canonical_path(&f.repo.join("z/.GIT")),
-        });
+        let expected = if case == Refusal::Alias && f.repo.join("z/.git").symlink_metadata().is_ok()
+        {
+            // On a case-insensitive filesystem (APFS), `z/.GIT` is seen as `z/.git`.
+            GitPinError::Arm(ArmRefusal::InvalidNestedEntry {
+                path: canonical_path(&f.repo.join("z/.git")),
+            })
+        } else {
+            GitPinError::Arm(ArmRefusal::DotGitAlias {
+                path: canonical_path(&f.repo.join("z/.GIT")),
+            })
+        };
         assert_eq!(arm_fixture(&f, &f.repo).unwrap_err(), expected, "{case:?}");
     }
 }

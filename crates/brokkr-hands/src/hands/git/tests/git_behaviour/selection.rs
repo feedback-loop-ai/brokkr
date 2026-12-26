@@ -13,6 +13,16 @@ fn discovery_skips_inert_markers_but_stops_at_an_invalid_gitfile() {
         if kind == Entry::Invalid {
             let out = f.output(&start, ABS_GIT);
             assert!(failed_line(&out, false).contains("invalid gitfile format"));
+        } else if kind == Entry::Fifo {
+            let out = f.output(&start, ABS_GIT);
+            if out.status.success() {
+                Plain::at(&f, &start)
+                    .check(Probe::GitDir, Observation::Directory(f.repo.join(".git")));
+            } else {
+                // Git 2.56+ refuses a non-regular `.git` entry during discovery
+                // instead of skipping past it.
+                assert!(failed_line(&out, false).contains("not a regular file"));
+            }
         } else {
             Plain::at(&f, &start).check(Probe::GitDir, Observation::Directory(f.repo.join(".git")));
         }

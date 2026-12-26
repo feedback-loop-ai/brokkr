@@ -3,7 +3,7 @@
 Status: proposed. The commission is intent, not a specification (operator ruling, 2026-12-18); this record decides what to build.
 Change: `2026-12-19-1088-git-direction-routes`.
 Issue: refs [#1088](https://github.com/feedback-loop-ai/brokkr/issues/1088). Base `d089a694b3`, the head of round `1088b19`.
-Decision: [0168](../../../docs/decisions/0168-nested-git-indirections.md), amended in place and kept `proposed` (D16). No new number is taken: main's `0168` is another decision, and landing renumbers this branch's, not this round.
+Decision: [0168](../../../../docs/decisions/0168-nested-git-indirections.md), amended in place and kept `proposed` (D16). No new number is taken: main's `0168` is another decision, and landing renumbers this branch's, not this round.
 
 ## Visits
 

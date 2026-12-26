@@ -681,10 +681,13 @@ fn a_target_no_shard_runs_or_two_shards_run_is_refused_by_name() {
         ],
     );
     let split = table.replace(
-        " test:it skip:capability_broker::\n",
-        " test:it skip:capability_broker::observer::\n",
+        " test:it skip:capability_broker:: skip:machine_proof:: skip:hands:: skip:store_ports_cli:: skip:init_doctor:: skip:init_stacks:: skip:writer_lease::\n",
+        " test:it skip:capability_broker::observer:: skip:machine_proof:: skip:hands:: skip:store_ports_cli:: skip:init_doctor:: skip:init_stacks:: skip:writer_lease::\n",
     );
-    let unsplit = it_not_once(3, "skip:capability_broker::observer::");
+    let unsplit = it_not_once(
+        5,
+        "skip:capability_broker::observer:: skip:machine_proof:: skip:hands:: skip:store_ports_cli:: skip:init_doctor:: skip:init_stacks:: skip:writer_lease::",
+    );
     assert_refused(
         &real,
         &split,

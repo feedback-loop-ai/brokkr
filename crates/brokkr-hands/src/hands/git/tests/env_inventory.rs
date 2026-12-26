@@ -242,6 +242,12 @@ pub(super) const REVIEWED: [(&str, GitEnvVar); 234] = [
     ("GIT_TRANSPORT_HELPER_DEBUG", OtherGit),
     ("GIT_URL", OtherGit),
     ("GIT_USER_AGENT", OtherGit),
+    ("GIT_HTTP_MAX_RETRIES", OtherGit),
+    ("GIT_HTTP_MAX_RETRY_TIME", OtherGit),
+    ("GIT_HTTP_RETRY_AFTER", OtherGit),
+    ("GIT_REFERENCE_BACKEND", OtherGit),
+    ("GIT_TEST_FSMONITOR_TOKEN", OtherGit),
+    ("GIT_TEST_MAINT_AUTO_DETACH", OtherGit),
     ("GIT_WORK_TREE", Direction(WorkTree)),
 ];
 

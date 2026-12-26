@@ -186,11 +186,16 @@ fn close_reports_lost_scope_before_refused_shapes_and_walk_additions() {
     let alias = f.repo.join("z/.GIT");
     std::fs::create_dir_all(alias.parent().unwrap()).unwrap();
     std::fs::write(&alias, "gitdir: x\n").unwrap();
+    let expected = if alias.with_file_name(".git").symlink_metadata().is_ok() {
+        // On a case-insensitive filesystem (APFS), `z/.GIT` is `.git`, so
+        // `a/nested/.git` precedes it in canonical order.
+        canonical(&nested)
+    } else {
+        canonical(&alias)
+    };
     assert_eq!(
         pins.verify_entry(),
-        Err(GitPinError::DirectionChanged {
-            path: canonical(&alias)
-        })
+        Err(GitPinError::DirectionChanged { path: expected })
     );
 }
 

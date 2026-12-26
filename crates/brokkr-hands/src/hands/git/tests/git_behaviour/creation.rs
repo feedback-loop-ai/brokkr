@@ -572,8 +572,26 @@ fn template_configuration_uses_the_new_git_directory_and_worktree() {
     }
 }
 
+fn git_supports_optional_prefix(f: &Fixture) -> bool {
+    let out = f.output(
+        &f.repo,
+        &[
+            "-c",
+            "core.hooksPath=:(optional)missing-hooks",
+            "rev-parse",
+            "--git-path",
+            "hooks",
+        ],
+    );
+    out.status.success() && !String::from_utf8_lossy(&out.stdout).contains(":(optional)")
+}
+
 #[test]
 fn optional_hooks_fall_back_to_default_then_select_the_new_child() {
+    let probe = Layout::Ordinary(Ordinary::Plain).build();
+    if !git_supports_optional_prefix(&probe) {
+        return;
+    }
     use crate::hands::git::corpus::{CommandValue, Encoding, Setting};
     for (case, name) in [
         (Refusal::Setting(Setting::HooksOptional), "h"),
@@ -610,6 +628,10 @@ fn optional_hooks_fall_back_to_default_then_select_the_new_child() {
 
 #[test]
 fn optional_template_uses_the_literal_path_only_while_the_destination_is_absent() {
+    let probe = Layout::Ordinary(Ordinary::Plain).build();
+    if !git_supports_optional_prefix(&probe) {
+        return;
+    }
     for present in [false, true] {
         let f = Layout::Ordinary(Ordinary::Uninitialized).build();
         let target = f.root.join("template");

@@ -109,8 +109,10 @@ fn namespace_bwrap() -> Option<PathBuf> {
 
 fn brokkr_binary() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    let candidate = exe.parent()?.parent()?.join("brokkr");
-    candidate.is_file().then_some(candidate)
+    exe.ancestors().skip(1).find_map(|dir| {
+        let candidate = dir.join("brokkr");
+        candidate.is_file().then_some(candidate)
+    })
 }
 
 fn boxed_ready() -> Option<PathBuf> {

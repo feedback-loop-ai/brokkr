@@ -1,0 +1,118 @@
+//! In-process macOS process table reads via `libproc` (`proc_listpids` and
+//! `proc_pidinfo`), avoiding two `/bin/ps` forks per Git question (#1088).
+
+use std::mem::{size_of, MaybeUninit};
+use std::time::Duration;
+
+use super::{Entry, Identity, Sample, TableError};
+
+/// `PROC_ALL_PIDS` from `<libproc.h>`.
+const PROC_ALL_PIDS: u32 = 1;
+/// `PROC_FLAG_INEXIT` from `<sys/proc_info.h>`: process is in `exit()`.
+const PROC_FLAG_INEXIT: u32 = 4;
+
+fn mach_timebase() -> (u64, u64) {
+    let mut info = MaybeUninit::<libc::mach_timebase_info>::zeroed();
+    // SAFETY: `info` is a valid out-pointer for `mach_timebase_info`.
+    let rc = unsafe { libc::mach_timebase_info(info.as_mut_ptr()) };
+    if rc == 0 {
+        // SAFETY: `mach_timebase_info` initialized `info` on success (0).
+        let info = unsafe { info.assume_init() };
+        if info.denom != 0 {
+            return (u64::from(info.numer), u64::from(info.denom));
+        }
+    }
+    (1, 1)
+}
+
+fn entry_from_bsd(bsd: &libc::proc_bsdinfo, usage: Option<Sample>) -> Entry {
+    Entry {
+        id: Identity {
+            pid: bsd.pbi_pid as i32,
+            start: format!("{}.{:06}", bsd.pbi_start_tvsec, bsd.pbi_start_tvusec),
+        },
+        ppid: bsd.pbi_ppid as i32,
+        pgid: bsd.pbi_pgid as i32,
+        zombie: bsd.pbi_status == libc::SZOMB,
+        exiting: (bsd.pbi_flags & PROC_FLAG_INEXIT) != 0,
+        usage,
+    }
+}
+
+pub(super) fn read_pid(pid: i32, timebase: (u64, u64)) -> Option<Entry> {
+    let all_size = size_of::<libc::proc_taskallinfo>() as libc::c_int;
+    let mut all = MaybeUninit::<libc::proc_taskallinfo>::zeroed();
+    // SAFETY: `all` has size `all_size` matching `PROC_PIDTASKALLINFO`.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTASKALLINFO,
+            0,
+            all.as_mut_ptr().cast(),
+            all_size,
+        )
+    };
+    if got == all_size {
+        // SAFETY: kernel wrote `all_size` bytes for `PROC_PIDTASKALLINFO`.
+        let all = unsafe { all.assume_init() };
+        let ticks = u128::from(all.ptinfo.pti_total_user) + u128::from(all.ptinfo.pti_total_system);
+        let nanos = (ticks * u128::from(timebase.0) / u128::from(timebase.1)) as u64;
+        let usage = Some(Sample {
+            rss: all.ptinfo.pti_resident_size,
+            cpu: Duration::from_nanos(nanos),
+        });
+        return Some(entry_from_bsd(&all.pbsd, usage));
+    }
+
+    let bsd_size = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    let mut bsd = MaybeUninit::<libc::proc_bsdinfo>::zeroed();
+    // SAFETY: `bsd` has size `bsd_size` matching `PROC_PIDTBSDINFO`.
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            bsd.as_mut_ptr().cast(),
+            bsd_size,
+        )
+    };
+    if got == bsd_size {
+        // SAFETY: kernel wrote `bsd_size` bytes for `PROC_PIDTBSDINFO`.
+        let bsd = unsafe { bsd.assume_init() };
+        return Some(entry_from_bsd(&bsd, None));
+    }
+    None
+}
+
+pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
+    // SAFETY: passing null buffer and 0 size queries the required byte size.
+    let needed = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if needed <= 0 {
+        return Err(TableError::Ps(std::io::Error::last_os_error()));
+    }
+    let pid_size = size_of::<libc::pid_t>();
+    let capacity = (needed as usize / pid_size) + 128;
+    let mut pids: Vec<libc::pid_t> = vec![0; capacity];
+    let buf_bytes = (pids.len() * pid_size) as libc::c_int;
+    // SAFETY: `pids` is writable for `buf_bytes` bytes.
+    let written =
+        unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, pids.as_mut_ptr().cast(), buf_bytes) };
+    if written < 0 {
+        return Err(TableError::Ps(std::io::Error::last_os_error()));
+    }
+    let count = (written as usize) / pid_size;
+    let timebase = mach_timebase();
+    let mut entries = Vec::with_capacity(count);
+    for &pid in &pids[..count] {
+        if pid > 0 {
+            if let Some(entry) = read_pid(pid, timebase) {
+                entries.push(entry);
+            }
+        }
+    }
+    let me = rustix::process::getpid().as_raw_nonzero().get();
+    if !entries.iter().any(|entry| entry.id.pid == me) {
+        return Err(TableError::NoSelf { pid: me });
+    }
+    Ok(entries)
+}
