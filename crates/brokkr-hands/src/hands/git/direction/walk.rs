@@ -136,13 +136,10 @@ fn record_nested_route(
     order: usize,
 ) -> Result<(), GitPinError> {
     let owner = BudgetOwner::Repository(top.to_path_buf());
+    let entry_place = Place::new(0, order, RecordClass::Entry);
     match resolve(&SpelledPath::observed(entry)) {
         Ok(_) => {
-            observer.record_spelling_route(
-                entry,
-                owner.clone(),
-                Place::new(0, order, RecordClass::Entry),
-            )?;
+            observer.record_spelling_route(entry, owner.clone(), entry_place)?;
         }
         Err(GitPinError::Io {
             errno: Some(libc::ELOOP),
@@ -157,11 +154,8 @@ fn record_nested_route(
         .and_then(|(path, _)| super::super::route::read_small_file(&path).ok().flatten());
     let target = bytes.and_then(|bytes| super::super::route::gitfile_target(entry, &bytes));
     if let Some(raw) = target {
-        observer.record_spelling_route(
-            &raw,
-            owner.clone(),
-            Place::new(0, order, RecordClass::Component),
-        )?;
+        let comp = Place::new(0, order, RecordClass::Component);
+        observer.record_spelling_route(&raw, owner.clone(), comp)?;
     }
     if let Some(dirs) = resolve_nested_git(entry)? {
         observer.record_commondir(&dirs.git_dir, owner, order)?;
@@ -237,9 +231,8 @@ impl<'a, 'b> Walker<'a, 'b> {
         let nested_top = canonical_entry(dir);
         let toplevel = ask_toplevel(&nested_top, self.ctx)?;
         if canonical_entry(&toplevel) != nested_top {
-            if let Some(observer) = self.observer.as_deref_mut() {
-                observer.nested_worktree.push(canonical_entry(entry));
-            }
+            let observer = self.observer.as_deref_mut().expect("observer present");
+            observer.nested_worktree.push(canonical_entry(entry));
         }
         let region = RegionArm {
             top: nested_top,
@@ -457,7 +450,9 @@ fn directory_entered(answers: &DataAnswers, rel: &[u8]) -> bool {
     }
     answers.stage.tracked.iter().any(|tracked| {
         tracked.as_slice() == rel
-            || (tracked.starts_with(rel) && tracked.len() > rel.len() && tracked[rel.len()] == b'/')
+            || tracked
+                .strip_prefix(rel)
+                .is_some_and(|rest| rest.starts_with(b"/"))
     })
 }
 
@@ -549,3 +544,7 @@ pub(super) fn walk_close(
     }
     Ok(finish_scope(walker))
 }
+
+#[cfg(test)]
+#[path = "tests_walk.rs"]
+mod tests_walk;

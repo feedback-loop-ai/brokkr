@@ -393,13 +393,8 @@ impl<'a> Observer<'a> {
         });
         self.meta(&canonical)
             .map_err(|error| route::entry_io(&canonical, error))?;
-        self.record(
-            canonical.clone(),
-            Record::Present,
-            None,
-            owner.clone(),
-            place,
-        )?;
+        let root_owner = owner.clone();
+        self.record(canonical.clone(), Record::Present, None, root_owner, place)?;
         if scope == Scope::Template {
             self.template_root = Some(canonical.clone());
             self.template_roots.push(canonical.clone());
@@ -475,19 +470,16 @@ impl<'a> Observer<'a> {
                 self.visit_data_link(path, &meta, &spelled_child, owner, place)
             }
             Classified::Descend(Scope::Store) => {
+                let content = Place::new(place.phase, place.repository, RecordClass::Content);
                 self.record(
                     canonical_entry(path),
                     Record::Present,
                     None,
                     owner.clone(),
-                    Place::new(place.phase, place.repository, RecordClass::Content),
+                    content,
                 )?;
-                self.observe_alternates(
-                    &spelled_child,
-                    owner.clone(),
-                    place,
-                    &BudgetOwner::Repository(spelled.to_path_buf()),
-                )
+                let repo_owner = BudgetOwner::Repository(spelled.to_path_buf());
+                self.observe_alternates(&spelled_child, owner.clone(), place, &repo_owner)
             }
             Classified::Descend(child_scope) => {
                 self.visit_descend(path, &spelled_child, child_scope, scope, owner, place)
@@ -518,12 +510,8 @@ impl<'a> Observer<'a> {
             data::classify(Scope::Admin, name, FileKind::Symlink),
             Classified::DataLink(data::DataName::Objects)
         ) {
-            self.observe_alternates(
-                spelled_child,
-                owner.clone(),
-                place,
-                &BudgetOwner::Repository(spelled_child.to_path_buf()),
-            )?;
+            let repo_owner = BudgetOwner::Repository(spelled_child.to_path_buf());
+            self.observe_alternates(spelled_child, owner.clone(), place, &repo_owner)?;
         }
         Ok(())
     }
@@ -551,12 +539,13 @@ impl<'a> Observer<'a> {
                 true,
             );
         }
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
         self.record(
             canonical_entry(path),
             Record::Present,
             None,
             owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
+            content,
         )?;
         self.walk_children(path, spelled_child, child_scope, owner, place)
     }
@@ -580,12 +569,13 @@ impl<'a> Observer<'a> {
                 true,
             );
         }
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
         self.record(
             canonical_entry(path),
             Record::Present,
             None,
             owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
+            content,
         )?;
         self.walk_children(path, spelled_child, Scope::Modules, owner, place)
     }
@@ -693,20 +683,15 @@ impl<'a> Observer<'a> {
             }
         }
         let alternates = objects_spelled.join("info/alternates");
-        let resolution = self.record_spelling_route(
-            &alternates,
-            file_owner.clone(),
-            Place::new(place.phase, place.repository, RecordClass::Content),
-        )?;
+        let content = Place::new(place.phase, place.repository, RecordClass::Content);
+        let resolution = self.record_spelling_route(&alternates, file_owner.clone(), content)?;
         let Resolution::Reached { path, kind } = resolution else {
             return Ok(());
         };
         if self.dry_run || !kind.is_file() {
             return Ok(());
         }
-        let Some(bytes) = route::read_regular_bounded(path.as_path())? else {
-            return Ok(());
-        };
+        let bytes = route::read_regular_bounded(path.as_path())?.unwrap_or_default();
         for line in bytes.split(|&byte| byte == b'\n') {
             let line = line.strip_suffix(b"\r").unwrap_or(line);
             if line.is_empty() || line.starts_with(b"#") {
@@ -722,24 +707,22 @@ impl<'a> Observer<'a> {
                 continue;
             }
             let spelling = NextStepFile::Alternates.target(&alternates, &raw);
-            let resolution = self.record_spelling_route(
-                &spelling,
-                destination_owner.clone(),
-                Place::new(place.phase, place.repository, RecordClass::Resolution),
-            )?;
+            let res_place = Place::new(place.phase, place.repository, RecordClass::Resolution);
+            let resolution =
+                self.record_spelling_route(&spelling, destination_owner.clone(), res_place)?;
             self.alternate_destinations.push(resolution.path().clone());
             if let Ok(meta) = std::fs::metadata(&spelling) {
                 if meta.file_type().is_dir() {
                     let canonical = route::canonical_target(&spelling);
-                    self.observe_alternates(
-                        &canonical,
-                        file_owner.clone(),
-                        place,
-                        destination_owner,
-                    )?;
+                    let owner = file_owner.clone();
+                    self.observe_alternates(&canonical, owner, place, destination_owner)?;
                 }
             }
         }
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "tests_observe.rs"]
+mod tests_observe;

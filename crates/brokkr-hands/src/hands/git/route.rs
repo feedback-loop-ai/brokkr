@@ -165,8 +165,7 @@ impl Walker {
         let path = spelled.path();
         walker.prepend(path);
         if path.is_relative() {
-            let cwd = std::env::current_dir()
-                .map_err(|error| CanonicalPath(PathBuf::from("/")).failure(error))?;
+            let cwd = std::env::current_dir().map_err(root_failure)?;
             walker.prepend(&cwd);
         }
         let resolution = walker.finish(leaf)?;
@@ -198,8 +197,7 @@ impl Walker {
                 CanonicalPath(path.clone()).failure(io::Error::from_raw_os_error(libc::ELOOP))
             );
         }
-        let target =
-            fs::read_link(&path).map_err(|error| CanonicalPath(path.clone()).failure(error))?;
+        let target = read_link_at(&path)?;
         self.hops += 1;
         self.prepend(&target);
         self.steps.push(Step::Link {
@@ -260,9 +258,29 @@ impl Walker {
     }
 }
 
+fn root_failure(error: io::Error) -> GitPinError {
+    CanonicalPath(PathBuf::from("/")).failure(error)
+}
+
+fn read_link_at(path: &Path) -> Result<PathBuf, GitPinError> {
+    fs::read_link(path).map_err(|error| CanonicalPath(path.to_path_buf()).failure(error))
+}
+
 pub(in crate::hands) fn entry_io(path: &Path, error: io::Error) -> GitPinError {
     match CanonicalPath::of(path) {
         Ok(location) => location.failure(error),
+        Err(failure) => failure,
+    }
+}
+
+pub(super) fn entry_io_context(path: &Path, what: &str, error: io::Error) -> GitPinError {
+    match CanonicalPath::of(path) {
+        Ok(location) => GitPinError::Io {
+            path: location,
+            kind: error.kind(),
+            errno: error.raw_os_error(),
+            detail: format!("{what}: {error}"),
+        },
         Err(failure) => failure,
     }
 }
@@ -307,30 +325,54 @@ pub(super) fn read_small_line(path: &Path) -> Result<Option<Vec<u8>>, GitPinErro
     Ok((!line.is_empty()).then(|| line.to_vec()))
 }
 
+fn open_file_meta(path: &Path, flags: i32) -> io::Result<(fs::File, Metadata)> {
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)?;
+    let meta = file.metadata()?;
+    Ok((file, meta))
+}
+
+fn open_or_missing(path: &Path, flags: i32) -> Result<Option<(fs::File, Metadata)>, GitPinError> {
+    match open_file_meta(path, flags) {
+        Ok(opened) => Ok(Some(opened)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(entry_io(path, error)),
+    }
+}
+
+fn read_bounded_bytes(path: &Path, reader: &mut dyn Read) -> Result<Vec<u8>, GitPinError> {
+    let mut bytes = Vec::new();
+    reader
+        .take(DIRECTION_FILE_BYTE_LIMIT + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| entry_io(path, error))?;
+    Ok(bytes)
+}
+
+fn read_small_opened(
+    path: &Path,
+    opened: Option<(fs::File, Metadata)>,
+) -> Result<Option<Vec<u8>>, GitPinError> {
+    let Some((mut file, meta)) = opened else {
+        return Ok(None);
+    };
+    if !meta.is_file() || meta.len() > DIRECTION_FILE_BYTE_LIMIT {
+        return Ok(None);
+    }
+    let bytes = read_bounded_bytes(path, &mut file)?;
+    Ok((bytes.len() as u64 <= DIRECTION_FILE_BYTE_LIMIT).then_some(bytes))
+}
+
 /// Read only a resolved regular file. Check both the opened length and
 /// the actual read, including a one-byte lookahead for a growing file.
 pub(super) fn read_small_file(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
     let Some((path, _)) = reached(Walker::walk(&SpelledPath::observed(path), Leaf::Entry)?)? else {
         return Ok(None);
     };
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
-        .open(&path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(entry_io(&path, error)),
-    };
-    let meta = file.metadata().map_err(|error| entry_io(&path, error))?;
-    if !meta.is_file() || meta.len() > DIRECTION_FILE_BYTE_LIMIT {
-        return Ok(None);
-    }
-    let mut bytes = Vec::new();
-    file.take(DIRECTION_FILE_BYTE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| entry_io(&path, error))?;
-    Ok((bytes.len() as u64 <= DIRECTION_FILE_BYTE_LIMIT).then_some(bytes))
+    let flags = libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK;
+    read_small_opened(&path, open_or_missing(&path, flags)?)
 }
 
 fn irregular(path: &Path) -> GitPinError {
@@ -352,33 +394,18 @@ pub(super) fn refuse_irregular(path: &Path) -> Result<(), GitPinError> {
     }
 }
 
-/// Read a regular file without blocking, following a final symlink as Git
-/// does, with the direction file cap enforced before reading its bytes.
-/// A FIFO or other non-regular file refuses immediately.
-pub(in crate::hands) fn read_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
-    let file = match fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-    {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(entry_io(path, error)),
-    };
-    let meta = file.metadata().map_err(|error| entry_io(path, error))?;
-    if !meta.file_type().is_file() {
-        return Err(irregular(path));
-    }
-    if meta.len() > DIRECTION_FILE_BYTE_LIMIT {
+fn read_regular_from(
+    path: &Path,
+    meta_len: u64,
+    reader: &mut dyn Read,
+) -> Result<Option<Vec<u8>>, GitPinError> {
+    if meta_len > DIRECTION_FILE_BYTE_LIMIT {
         return Err(GitPinError::DirectionEntryTooLarge {
             path: path.to_path_buf(),
             limit: DIRECTION_FILE_BYTE_LIMIT as usize,
         });
     }
-    let mut bytes = Vec::new();
-    file.take(DIRECTION_FILE_BYTE_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|error| entry_io(path, error))?;
+    let bytes = read_bounded_bytes(path, reader)?;
     if bytes.len() as u64 > DIRECTION_FILE_BYTE_LIMIT {
         return Err(GitPinError::DirectionEntryTooLarge {
             path: path.to_path_buf(),
@@ -386,6 +413,20 @@ pub(in crate::hands) fn read_regular_bounded(path: &Path) -> Result<Option<Vec<u
         });
     }
     Ok(Some(bytes))
+}
+
+/// Read a regular file without blocking, following a final symlink as Git
+/// does, with the direction file cap enforced before reading its bytes.
+/// A FIFO or other non-regular file refuses immediately.
+pub(in crate::hands) fn read_regular_bounded(path: &Path) -> Result<Option<Vec<u8>>, GitPinError> {
+    let flags = libc::O_NONBLOCK | libc::O_CLOEXEC;
+    let Some((mut file, meta)) = open_or_missing(path, flags)? else {
+        return Ok(None);
+    };
+    if !meta.file_type().is_file() {
+        return Err(irregular(path));
+    }
+    read_regular_from(path, meta.len(), &mut file)
 }
 
 pub(in crate::hands) fn strip_line_ending(mut bytes: &[u8]) -> &[u8] {
