@@ -842,7 +842,7 @@ fn push_refuses_reverted_or_latched_docs_and_queues_pushed_secrets() {
 }
 
 #[test]
-fn watcher_waits_for_staged_lock_and_pushes_child_rotation_without_double_refresh() {
+fn watcher_skips_held_staged_lock_and_pushes_child_rotation_without_double_refresh() {
     let now = 40_000.0;
     let t0 = Instant::now();
     let (_dir, source, staged, _near, _digest, sync) = near_expiry_fixture(now);
@@ -857,27 +857,34 @@ fn watcher_waits_for_staged_lock_and_pushes_child_rotation_without_double_refres
 
     // Simulate child holding staged refresh lock mid-refresh.
     let child_lock = lock_refresh(&staged).unwrap();
-    let sync_watcher = Arc::clone(&sync);
     let refresh_calls = Arc::new(AtomicUsize::new(0));
     let calls_watcher = Arc::clone(&refresh_calls);
-    let watcher = thread::spawn(move || {
-        sync_watcher.locked_pull_or_refresh(now, t0, true, &|_| {
-            calls_watcher.fetch_add(1, Ordering::SeqCst);
-            Some(OidcTokenResponse {
-                access_token: "a-watcher".to_owned(),
-                refresh_token: Some("r-watcher".to_owned()),
-                id_token: None,
-                expires_in: Some(3600.0),
-            })
+    let refresh = move |_: &RefreshRequest| {
+        calls_watcher.fetch_add(1, Ordering::SeqCst);
+        Some(OidcTokenResponse {
+            access_token: "a-watcher".to_owned(),
+            refresh_token: Some("r-watcher".to_owned()),
+            id_token: None,
+            expires_in: Some(3600.0),
         })
-    });
+    };
 
-    // Child finishes writing its rotated token before releasing the staged lock.
-    thread::sleep(Duration::from_millis(30));
+    // Non-blocking try_lock on staged_home must return Unchanged immediately
+    // without blocking or holding the host lock, and sync_to_host must also skip.
+    assert_eq!(
+        sync.locked_pull_or_refresh(now, t0, true, &refresh),
+        SyncOutcome::Unchanged
+    );
+    assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
+    assert!(try_lock_refresh(&source).is_some());
+
     fs::write(staged.join(OIDC_FILE), &child_rotated).unwrap();
+    assert!(!sync.sync_to_host());
     drop(child_lock);
 
-    let outcome = watcher.join().unwrap();
+    // Once child releases the staged lock, the next step pushes the child's
+    // rotation to host without performing a double refresh.
+    let outcome = sync.locked_pull_or_refresh(now, t0, true, &refresh);
     assert_eq!(outcome, SyncOutcome::PushedToHost);
     assert_eq!(refresh_calls.load(Ordering::SeqCst), 0);
     assert_eq!(fs::read(source.join(OIDC_FILE)).unwrap(), child_rotated);
@@ -913,6 +920,36 @@ fn host_write_failure_preserves_rotated_token_in_staged_and_retries_on_push() {
     // Once host dir is writable again, sync_to_host promotes the preserved rotated token.
     assert!(sync.sync_to_host());
     assert_eq!(fs::read(source.join(OIDC_FILE)).unwrap(), staged_bytes);
+
+    // Reverting staged back to D1 after a newer D2 supersedes it must be caught.
+    let (_dir2, source2, staged2, _near2, _digest2, sync2) = near_expiry_fixture(now);
+    fs::write(source2.join(REFRESH_LOCK_FILE), b"").unwrap();
+    fs::set_permissions(&source2, fs::Permissions::from_mode(0o500)).unwrap();
+    assert!(sync2.prepare_for_turn_with(now, &|_| {
+        Some(OidcTokenResponse {
+            access_token: "a-d1".to_owned(),
+            refresh_token: Some("r-d1".to_owned()),
+            id_token: None,
+            expires_in: Some(3600.0),
+        })
+    }));
+    fs::set_permissions(&source2, fs::Permissions::from_mode(0o700)).unwrap();
+    let d1 = fs::read(staged2.join(OIDC_FILE)).unwrap();
+    let d2 = oidc_envelope(
+        "https://auth.example",
+        "c",
+        "a-d2",
+        "r-d2",
+        Some(now + 7200.0),
+        None,
+    );
+    fs::write(staged2.join(OIDC_FILE), &d2).unwrap();
+    assert!(sync2.sync_to_host());
+    assert_eq!(fs::read(source2.join(OIDC_FILE)).unwrap(), d2);
+    // Reversion D1 -> D2 -> D1 is refused and latches reverted.
+    fs::write(staged2.join(OIDC_FILE), &d1).unwrap();
+    assert!(!sync2.sync_to_host());
+    assert_eq!(fs::read(source2.join(OIDC_FILE)).unwrap(), d2);
 }
 
 #[test]
@@ -954,10 +991,11 @@ fn oversize_refreshed_doc_rejected_and_preflight_failure_sets_cooldown() {
 
 #[test]
 fn atomic_replace_cleanup_and_reverted_lock_guards() {
-    // atomic_replace_private removes temp file and returns Err when rename fails (target is dir).
+    // atomic_replace_private removes temp file and returns IsADirectory when target is a dir.
     let dir = tempfile::tempdir().unwrap();
     fs::create_dir(dir.path().join(OIDC_FILE)).unwrap();
-    assert!(atomic_replace_private(dir.path(), b"bytes").is_err());
+    let err = atomic_replace_private(dir.path(), b"bytes").unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::IsADirectory);
     assert!(fs::read_dir(dir.path())
         .unwrap()
         .all(|e| e.unwrap().file_name() == OIDC_FILE));
@@ -1055,4 +1093,71 @@ fn locked_pull_or_refresh_covers_oversize_and_child_rotation_outcomes() {
         sync3.locked_pull_or_refresh(now, Instant::now(), false, &|_| None),
         SyncOutcome::Unchanged
     );
+}
+
+#[test]
+fn push_refuses_mismatched_issuer_or_client_id_and_deduplicates_pending_masks() {
+    let now = 90_000.0;
+
+    // 1. Tampered issuer (SSRF / refresh-token exfiltration attempt) is refused and latches reverted.
+    let (_d1, source1, staged1, near1, _dig1, sync1) = near_expiry_fixture(now);
+    let evil_issuer = oidc_envelope(
+        "https://attacker.example",
+        "c",
+        "a-evil",
+        "r-evil",
+        Some(1.0),
+        None,
+    );
+    fs::write(staged1.join(OIDC_FILE), &evil_issuer).unwrap();
+    assert!(!sync1.sync_to_host());
+    assert_eq!(fs::read(source1.join(OIDC_FILE)).unwrap(), near1);
+    // Subsequent valid rotation is also blocked because tampering latched reverted.
+    let legit = oidc_envelope(
+        "https://auth.example",
+        "c",
+        "a-legit",
+        "r-legit",
+        Some(now + 3600.0),
+        None,
+    );
+    fs::write(staged1.join(OIDC_FILE), &legit).unwrap();
+    assert!(!sync1.sync_to_host());
+    assert_eq!(fs::read(source1.join(OIDC_FILE)).unwrap(), near1);
+
+    // 2. Tampered client_id is refused and never overwrites host.
+    let (_d2, source2, staged2, near2, _dig2, sync2) = near_expiry_fixture(now);
+    let evil_client = oidc_envelope(
+        "https://auth.example",
+        "evil-client",
+        "a-evil-c",
+        "r-evil-c",
+        Some(1.0),
+        None,
+    );
+    fs::write(staged2.join(OIDC_FILE), &evil_client).unwrap();
+    assert!(!sync2.sync_to_host());
+    assert_eq!(fs::read(source2.join(OIDC_FILE)).unwrap(), near2);
+
+    // 3. Unparseable OidcDocument (e.g. non-standard envelope key) fails same_oidc_identity closed.
+    assert!(!same_oidc_identity(
+        &near2,
+        br#"{"version":1,"entries":{"other":"{}"}}"#
+    ));
+    assert!(!same_oidc_identity(
+        br#"{"version":1,"entries":{"other":"{}"}}"#,
+        &near2
+    ));
+
+    // 4. Repeated HostMoved for the same staged digest only queues pending_masks once.
+    let (_d3, source3, staged3, _near3, _dig3, sync3) = near_expiry_fixture(now);
+    let host_moved = oidc_envelope("https://auth.example", "c", "a-hm", "r-hm", None, None);
+    let staged_rot = oidc_envelope("https://auth.example", "c", "a-sr", "r-sr", None, None);
+    fs::write(source3.join(OIDC_FILE), &host_moved).unwrap();
+    fs::write(staged3.join(OIDC_FILE), &staged_rot).unwrap();
+    assert!(matches!(sync3.push_staged_to_host(), PushResult::HostMoved));
+    let first_masks = sync3.drain_masks();
+    assert!(!first_masks.is_empty());
+    assert!(matches!(sync3.push_staged_to_host(), PushResult::HostMoved));
+    assert!(sync3.drain_masks().is_empty());
 }

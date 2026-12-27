@@ -295,18 +295,39 @@ fn http_refresh_checked(
     (!response.access_token.trim().is_empty()).then_some(response)
 }
 
-pub(super) fn lock_refresh(dir: &Path) -> io::Result<File> {
-    let lock_path = dir.join(REFRESH_LOCK_FILE);
-    let file = OpenOptions::new()
+fn same_oidc_identity(host_bytes: &[u8], staged_bytes: &[u8]) -> bool {
+    let (Some(host_doc), Some(staged_doc)) = (
+        OidcDocument::parse(host_bytes),
+        OidcDocument::parse(staged_bytes),
+    ) else {
+        return false;
+    };
+    let (host, staged) = (host_doc.entry(), staged_doc.entry());
+    field_str(host, "issuer") == field_str(staged, "issuer")
+        && field_str(host, "client_id") == field_str(staged, "client_id")
+}
+
+fn open_refresh_lock(dir: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
         .custom_flags(libc::O_NOFOLLOW)
         .mode(0o600)
-        .open(&lock_path)?;
+        .open(dir.join(REFRESH_LOCK_FILE))
+}
+
+pub(super) fn lock_refresh(dir: &Path) -> io::Result<File> {
+    let file = open_refresh_lock(dir)?;
     file.lock()?;
     Ok(file)
+}
+
+fn try_lock_refresh(dir: &Path) -> Option<File> {
+    let file = open_refresh_lock(dir).ok()?;
+    file.try_lock().ok()?;
+    Some(file)
 }
 
 fn read_regular_oidc(path: &Path) -> Option<Vec<u8>> {
@@ -362,9 +383,19 @@ fn read_valid_oidc(path: &Path) -> Option<ValidOidc> {
 struct SyncState {
     synced_digest: [u8; 32],
     seen_digests: HashSet<[u8; 32]>,
+    masked_digests: HashSet<[u8; 32]>,
+    pending_host_digest: Option<[u8; 32]>,
     pending_masks: Vec<(&'static str, Vec<u8>)>,
     last_proactive: Option<Instant>,
     reverted: bool,
+}
+
+impl SyncState {
+    fn queue_masks(&mut self, digest: [u8; 32], secrets: Vec<SecretMask>) {
+        if self.masked_digests.insert(digest) {
+            self.pending_masks.extend(secrets);
+        }
+    }
 }
 
 enum RefreshOutcome {
@@ -392,6 +423,8 @@ impl OidcSync {
             state: Mutex::new(SyncState {
                 synced_digest: initial_digest,
                 seen_digests,
+                masked_digests: HashSet::new(),
+                pending_host_digest: None,
                 pending_masks: Vec::new(),
                 last_proactive: None,
                 reverted: false,
@@ -476,13 +509,15 @@ impl OidcSync {
         can_proactive: bool,
         refresh: &dyn Fn(&RefreshRequest) -> Option<OidcTokenResponse>,
     ) -> SyncOutcome {
-        // Lock order everywhere: host lock (Level 1), then staged lock (Level 2).
-        // Acquiring the staged lock before redeeming a refresh token ensures we
-        // never race our own child while it holds the staged lock mid-refresh.
+        // Lock order everywhere: host lock (Level 1), then non-blocking staged
+        // lock (Level 2). Using `try_lock` on child-writable `staged_home`
+        // prevents a stalled or malicious child holding the staged lock from
+        // deadlocking parent-child stdout reading or starving sibling seats
+        // waiting on the host lock.
         let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
             return SyncOutcome::Unchanged;
         };
-        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+        let Some(_staged_lock) = try_lock_refresh(&self.staged_home) else {
             return SyncOutcome::Unchanged;
         };
         let Some(staged_now) = read_regular_oidc(&self.staged_home.join(OIDC_FILE)) else {
@@ -554,6 +589,10 @@ impl OidcSync {
         if refreshed.len() as u64 > CREDENTIAL_LIMIT {
             return RefreshOutcome::NotRefreshed;
         }
+        // Invariant: `OidcDocument::parse` + `into_bytes` preserves the JSON
+        // object/envelope structure and only succeeds when `access_token` is a
+        // non-empty string, which always satisfies `parse_oidc` (covered by
+        // `document_parsing_expiry_and_flat_refresh_edge_cases`).
         let secrets =
             parse_oidc(&refreshed, OIDC_FILE).expect("serialized refreshed OIDC doc is valid");
         match atomic_replace_private(&self.source_dir, &refreshed) {
@@ -578,11 +617,11 @@ impl OidcSync {
         if sha256(&staged_preview) == self.state.lock().expect("oidc sync state").synced_digest {
             return PushResult::NoChange;
         }
-        // Lock order: host lock (Level 1), then staged lock (Level 2).
+        // Lock order: host lock (Level 1), then non-blocking staged lock (Level 2).
         let Ok(_host_lock) = lock_refresh(&self.source_dir) else {
             return PushResult::NoChange;
         };
-        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+        let Some(_staged_lock) = try_lock_refresh(&self.staged_home) else {
             return PushResult::NoChange;
         };
         self.push_staged_to_host_locked()
@@ -598,7 +637,9 @@ impl OidcSync {
             if state.reverted || staged_digest == state.synced_digest {
                 return PushResult::NoChange;
             }
-            if state.seen_digests.contains(&staged_digest) {
+            if state.seen_digests.contains(&staged_digest)
+                && state.pending_host_digest != Some(staged_digest)
+            {
                 state.reverted = true;
                 return PushResult::NoChange;
             }
@@ -607,17 +648,21 @@ impl OidcSync {
         let StagedRead::Valid(secrets) = read_oidc_secrets(&staged) else {
             return PushResult::NoChange;
         };
-        // Queue pushed secrets before writing so every rotated token stays masked.
+        // Queue pushed secrets (deduplicated by digest) before writing so every
+        // rotated token stays masked without unbounded growth on retries.
         self.state
             .lock()
             .expect("oidc sync state")
-            .pending_masks
-            .extend(secrets);
+            .queue_masks(staged_digest, secrets);
         let Some(current) = read_regular_oidc(&self.source_dir.join(OIDC_FILE)) else {
             return PushResult::NoChange;
         };
         if sha256(&current) != expected_digest {
             return PushResult::HostMoved;
+        }
+        if !same_oidc_identity(&current, &staged) {
+            self.latch_reverted();
+            return PushResult::NoChange;
         }
         if atomic_replace_private(&self.source_dir, &staged).is_err() {
             return PushResult::NoChange;
@@ -625,6 +670,7 @@ impl OidcSync {
         let mut state = self.state.lock().expect("oidc sync state");
         state.synced_digest = staged_digest;
         state.seen_digests.insert(staged_digest);
+        state.pending_host_digest = None;
         PushResult::Pushed
     }
 
@@ -634,7 +680,7 @@ impl OidcSync {
         host_bytes: &[u8],
         secrets: Vec<(&'static str, Vec<u8>)>,
     ) -> bool {
-        let Ok(_staged_lock) = lock_refresh(&self.staged_home) else {
+        let Some(_staged_lock) = try_lock_refresh(&self.staged_home) else {
             return false;
         };
         self.pull_host_into_staged_locked(host_bytes, secrets, true)
@@ -662,17 +708,20 @@ impl OidcSync {
         }
         // Record secrets before exposing the refreshed file to the child so no
         // byte read by the child can escape redaction even across rapid rotations.
-        {
-            let mut state = self.state.lock().expect("oidc sync state");
-            state.pending_masks.extend(secrets);
-        }
+        self.state
+            .lock()
+            .expect("oidc sync state")
+            .queue_masks(host_digest, secrets);
         if atomic_replace_private(&self.staged_home, host_bytes).is_err() {
             return false;
         }
+        let mut state = self.state.lock().expect("oidc sync state");
+        state.seen_digests.insert(host_digest);
         if advance_synced {
-            let mut state = self.state.lock().expect("oidc sync state");
             state.synced_digest = host_digest;
-            state.seen_digests.insert(host_digest);
+            state.pending_host_digest = None;
+        } else {
+            state.pending_host_digest = Some(host_digest);
         }
         true
     }

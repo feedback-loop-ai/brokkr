@@ -290,15 +290,14 @@ impl Plan {
         }
     }
 
-    /// Latch a staged-credential reversion onto `OidcSync` so neither the
-    /// live watcher, exit sync, nor `Plan::drop` can promote a refused
-    /// document to the host.
+    /// Latch any staged-credential violation onto `OidcSync` so neither the
+    /// live watcher, exit sync, nor `Plan::drop` can promote a refused or
+    /// tampered document to the host (even when an earlier non-reversion
+    /// violation such as `InvalidContent` or `Symlink` masked a later
+    /// reversion in `AttemptSecrets`).
     pub(crate) fn sync_oidc_reverted(&self, ctx: &LaunchContext<'_>) {
         if let Some(sync) = &self.oidc_sync {
-            if matches!(
-                ctx.secrets.violation(),
-                Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
-            ) {
+            if ctx.secrets.violation().is_some() {
                 sync.latch_reverted();
             }
         }

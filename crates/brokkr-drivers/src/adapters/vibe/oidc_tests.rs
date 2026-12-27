@@ -248,36 +248,56 @@ exit 0
 fn plan_sync_oidc_reverted_latches_sync_and_blocks_host_promotion() {
     let initial = oidc_doc("REVERT-INIT-ACC", "REVERT-INIT-REF");
     let rotated = oidc_doc("REVERT-NEW-ACC", "REVERT-NEW-REF");
-    let host_newer = oidc_doc("HOST-NEWER-ACC", "HOST-NEWER-REF");
-    let case = OidcCase::new(&initial);
-    let _env = case.lock_oidc_env();
-    let input = boxed_input(&case.root);
-    let argv = SeatArgv::parse_for(
-        AdapterKind::Vibe,
-        &strings(&["--model", OIDC_MODEL, "--thinking", "low"]),
-    );
-    let work_dir = case.root.join("work");
-    let mut launch = launch_ctx("vibe", &argv, work_dir.to_str().unwrap(), &input);
-    launch.secrets = AttemptSecrets::new(Vec::new());
-    let plan = Plan::build(&launch, false).unwrap();
+    let v3_after_revert = oidc_doc("REVERT-V3-ACC", "REVERT-V3-REF");
+    let v3_after_invalid = oidc_doc("INVALID-V3-ACC", "INVALID-V3-REF");
 
-    // Rotate staged -> refresh (learns rotated), then revert staged -> refresh (latches Reverted).
-    fs::write(plan.vibe_home.join("oidc_tokens.json"), &rotated).unwrap();
-    launch.secrets.refresh();
-    fs::write(plan.vibe_home.join("oidc_tokens.json"), &initial).unwrap();
-    launch.secrets.refresh();
-    assert!(matches!(
-        launch.secrets.violation(),
-        Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
-    ));
+    let assert_violation_blocks_promotion =
+        |v3: &[u8], trigger_violation: &dyn Fn(&Plan, &AttemptSecrets)| {
+            let case = OidcCase::new(&initial);
+            let _env = case.lock_oidc_env();
+            let input = boxed_input(&case.root);
+            let argv = SeatArgv::parse_for(
+                AdapterKind::Vibe,
+                &strings(&["--model", OIDC_MODEL, "--thinking", "low"]),
+            );
+            let work_dir = case.root.join("work");
+            let mut launch = launch_ctx("vibe", &argv, work_dir.to_str().unwrap(), &input);
+            launch.secrets = AttemptSecrets::new(Vec::new());
+            let plan = Plan::build(&launch, false).unwrap();
 
-    // Propagate reversion onto OidcSync and verify host is never overwritten.
-    fs::write(case.vibe_dir.join("oidc_tokens.json"), &host_newer).unwrap();
-    plan.sync_oidc_reverted(&launch);
-    plan.sync_refreshed_oidc();
-    drop(plan);
-    assert_eq!(
-        fs::read(case.vibe_dir.join("oidc_tokens.json")).unwrap(),
-        host_newer
-    );
+            trigger_violation(&plan, &launch.secrets);
+
+            // Keep host at `initial`, write a brand-new valid `v3` to staged, and
+            // verify `sync_oidc_reverted` blocks promotion on both explicit sync and drop.
+            fs::write(plan.vibe_home.join("oidc_tokens.json"), v3).unwrap();
+            plan.sync_oidc_reverted(&launch);
+            plan.sync_refreshed_oidc();
+            drop(plan);
+            assert_eq!(
+                fs::read(case.vibe_dir.join("oidc_tokens.json")).unwrap(),
+                initial
+            );
+        };
+
+    // 1. Reverted violation.
+    assert_violation_blocks_promotion(&v3_after_revert, &|plan, secrets| {
+        fs::write(plan.vibe_home.join("oidc_tokens.json"), &rotated).unwrap();
+        secrets.refresh();
+        fs::write(plan.vibe_home.join("oidc_tokens.json"), &initial).unwrap();
+        secrets.refresh();
+        assert!(matches!(
+            secrets.violation(),
+            Some(crate::drivers::secret_mask::StagedRefreshError::Reverted { .. })
+        ));
+    });
+
+    // 2. Non-Reverted violation (`InvalidContent`) must also latch `OidcSync`.
+    assert_violation_blocks_promotion(&v3_after_invalid, &|plan, secrets| {
+        fs::write(plan.vibe_home.join("oidc_tokens.json"), b"{}").unwrap();
+        secrets.refresh();
+        assert!(matches!(
+            secrets.violation(),
+            Some(crate::drivers::secret_mask::StagedRefreshError::InvalidContent { .. })
+        ));
+    });
 }
