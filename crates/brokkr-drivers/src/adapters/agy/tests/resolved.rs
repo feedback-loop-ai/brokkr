@@ -142,7 +142,8 @@ fn concluded_after(
     std::fs::write(&result, "{\"result\":\"complete\"}").unwrap();
     let fed = exits(dir);
     before(fed.child());
-    let (mut fold, mut record, mut hold) = (AgyFold::new(FLASH, &[], &[]), Map::new(), cold_hold());
+    let (mut fold, mut record, mut hold) =
+        (AgyFold::new(FLASH, None, &[], &[]), Map::new(), cold_hold());
     let turn = turn_read(
         fed,
         reader,
@@ -375,7 +376,17 @@ fn every_refusal_that_names_a_status_names_it_whole_before_its_words() {
 /// in turn and then the verdict of an exit of 0: the live path every
 /// `model_unconfirmed` and `model_substituted` refusal is built on.
 fn refused_after(pin: &str, bindings: &[secret::BoundSecret], rows: &[&str]) -> PreSessionRefusal {
-    let mut fold = AgyFold::new(pin, &[], bindings);
+    refused_at_exit(pin, None, bindings, rows, 0)
+}
+
+fn refused_at_exit(
+    pin: &str,
+    effort: Option<&str>,
+    bindings: &[secret::BoundSecret],
+    rows: &[&str],
+    exit: i32,
+) -> PreSessionRefusal {
+    let mut fold = AgyFold::new(pin, effort, &[], bindings);
     let mut hold = cold_hold();
     for row in rows {
         if let Line::Stopped(refused) =
@@ -384,7 +395,7 @@ fn refused_after(pin: &str, bindings: &[secret::BoundSecret], rows: &[&str]) -> 
             return refused;
         }
     }
-    match fold.verdict(0, false) {
+    match fold.verdict(exit, false) {
         Verdict::Refused(refused) => refused,
         other => panic!("{other:?}"),
     }
@@ -401,12 +412,14 @@ fn refused_after(pin: &str, bindings: &[secret::BoundSecret], rows: &[&str]) -> 
 /// proved apart from that rule, and the row below proves it on a pin the
 /// launch admits. The pin is masked before the bound reads it, so neither
 /// the words nor the shared mask after them hold a byte of the value (Z1).
+fn masked_refusal(refused: &PreSessionRefusal, bindings: &[secret::BoundSecret]) -> String {
+    secret::mask_text(refused.words().as_bytes(), bindings)
+}
+
 #[test]
 fn a_bound_value_at_the_tail_of_a_long_pin_reaches_no_refusal_in_any_form() {
     let value = "Zq7W";
     let bindings = [crate::adapters::tests::binding("AT", value)];
-    let shown =
-        |refused: &PreSessionRefusal| secret::mask_text(refused.words().as_bytes(), &bindings);
     let (init, step, result) = turn_rows();
     let init = init.replace("gemini-3.8-flash-low", "gemini-x");
     let (unconfirmed, lead) = ("model_unconfirmed", "agy's result had status SUCCESS; ");
@@ -420,9 +433,10 @@ fn a_bound_value_at_the_tail_of_a_long_pin_reaches_no_refusal_in_any_form() {
         let (filler, pin) = ("p".repeat(length), format!("{}{value}", "p".repeat(length)));
         assert!(!crate::adapters::stream_turn::plain(&pin));
         let refused = refused_after(&pin, &bindings, rows);
+        let shown = masked_refusal(&refused, &bindings);
         let words = format!("{token}: {status}the seat pinned \"{filler}[se");
-        assert_eq!(shown(&refused), words, "{rows:?}");
-        assert!(!shown(&refused).contains(&value[..3]), "{rows:?}");
+        assert_eq!(shown, words, "{rows:?}");
+        assert!(!shown.contains(&value[..3]), "{rows:?}");
     }
 }
 
@@ -451,4 +465,44 @@ fn a_bound_value_at_the_tail_of_a_plain_pin_reaches_no_refusal_in_any_form() {
     );
     assert_eq!(shown, words);
     assert!(!shown.contains(&value[..3]), "{shown}");
+}
+
+/// The exit-1 `launch_refused` path names both the pinned model and any
+/// `--effort`, and masks each whole through `bindings` before
+/// `REFUSAL_TEXT_LIMIT` truncates the refusal (Z1, #1563).
+#[test]
+fn a_bound_value_at_the_tail_of_a_refused_pin_or_effort_reaches_no_launch_refusal() {
+    let value = "Zq7W";
+    let bindings = [crate::adapters::tests::binding("AT", value)];
+    let err_result = r#"{"event":"result","result":{"status":"ERROR"}}"#;
+    // Lead behind status ERROR is 31 + 49 = 80 chars, so 77-char filler + 4-char
+    // secret puts the 160-char bound one char into the secret without pre-masking.
+    let pin_filler = "p".repeat(77);
+    let pin = format!("{pin_filler}{value}");
+    let refused_pin = refused_at_exit(&pin, None, &bindings, &[err_result], 1);
+    let shown_pin = masked_refusal(&refused_pin, &bindings);
+    assert_eq!(
+        shown_pin,
+        format!(
+            "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it does \
+             not serve \"{pin_filler}[se"
+        )
+    );
+    assert!(!shown_pin.contains(&value[..3]));
+
+    // With short pin "gemini-4-argon" (14 chars), lead before effort value is
+    // 31 + 49 + 14 + 15 = 109 chars; 48-char filler + 4-char secret straddles 160.
+    let effort_filler = "e".repeat(48);
+    let effort = format!("{effort_filler}{value}");
+    let refused_effort =
+        refused_at_exit("gemini-4-argon", Some(&effort), &bindings, &[err_result], 1);
+    let shown_effort = masked_refusal(&refused_effort, &bindings);
+    assert_eq!(
+        shown_effort,
+        format!(
+            "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it does \
+             not serve \"gemini-4-argon\" with effort \"{effort_filler}[se"
+        )
+    );
+    assert!(!shown_effort.contains(&value[..3]));
 }
