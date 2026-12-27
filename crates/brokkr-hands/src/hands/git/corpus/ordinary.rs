@@ -252,7 +252,11 @@ mod lfs_tests {
         maybe_update_lfs(&f, "/nonexistent-git-lfs-1088", true);
 
         let mock = f.root.join("mock-git-lfs");
-        fs::write(&mock, "#!/bin/sh\nmkdir -p .git/lfs\nexit 0\n").unwrap();
+        fs::write(
+            &mock,
+            "#!/bin/sh\nif [ \"$1\" = update ]; then mkdir -p .git/lfs; fi\nexit 0\n",
+        )
+        .unwrap();
         fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
         let mock_str = mock.to_string_lossy().into_owned();
 
