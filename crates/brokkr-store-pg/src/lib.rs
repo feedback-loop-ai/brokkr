@@ -30,7 +30,7 @@ use brokkr_store::ports::StoredProjectionRun;
 use brokkr_store::ports::{
     read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply,
     CoordinationStore, DynJournal, EventLog, Judge, PortLockOutcome, PortStoreIdentity,
-    ProjectionParity, ProjectionStore, RunMetadata, VerifiedRun,
+    ProjectionParity, ProjectionStore, RunMetadata, RunStarter, VerifiedRun,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -77,6 +77,8 @@ mod fence_tests;
 mod kept_runs_tests;
 #[cfg(test)]
 mod mock_sql_tests;
+#[cfg(test)]
+mod origin_tests;
 #[cfg(test)]
 mod ports_tests;
 #[cfg(test)]

@@ -11,7 +11,7 @@ use brokkr_store::ports::{CoordinationStore, EventLog, PortLockOutcome, Projecti
 use brokkr_store::{NewEntry, StoreError};
 
 use super::{config, http_refusal, secret, token, Served};
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, ProjectionOp};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, Op, OriginOp, ProjectionOp};
 use crate::server::http::read_request;
 use crate::{HttpStore, HttpStoreError, Scope};
 
@@ -118,6 +118,7 @@ fn scope_required(op: Op) -> Scope {
             | LogOp::ListRunIds
             | LogOp::Identity,
         )
+        | Op::Origin(OriginOp::RunOriginHost)
         | Op::Projection(
             ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
         )
@@ -144,6 +145,7 @@ fn scope_required(op: Op) -> Scope {
             | LogOp::CreateRunWithEventsFenced
             | LogOp::AppendEnvelopes,
         )
+        | Op::Origin(OriginOp::CreateRunFrom | OriginOp::CreateRunFencedFrom)
         | Op::Projection(ProjectionOp::ApplyEnvelopes)
         | Op::Claim(
             ClaimOp::ClaimCandidates
@@ -200,6 +202,32 @@ fn every_route_enforces_its_scope_before_decoding() {
         r#"{"runs":null}"#,
     ));
     assert_eq!(status(&answer), "400", "{answer}");
+}
+
+#[test]
+fn an_origin_creation_is_a_closed_body_that_names_its_origin() {
+    let served = Served::start();
+    let worker = bearer(Scope::Worker);
+    let path = Op::Origin(OriginOp::CreateRunFrom).path();
+    let create = r#"{"run_id":"run-c","manifest":{"engine":"0.18.0","feature":"f","bundle_name":"fast"},"envelopes":[]}"#;
+    let body = |rest: &str| format!(r#"{{"body":{{"create":{create}{rest}}}}}"#);
+
+    for refused in [
+        body(""),
+        body(r#","origin_host":null"#),
+        body(r#","origin_host":"h","server_host":"s""#),
+    ] {
+        let answer = served.raw(&post(&path, Some(&worker), &refused));
+        assert_eq!(status(&answer), "400", "{refused}: {answer}");
+    }
+    assert_eq!(served.client(Scope::Read).list_run_ids().unwrap().len(), 0);
+
+    let answer = served.raw(&post(&path, Some(&worker), &body(r#","origin_host":"h""#)));
+    assert_eq!(status(&answer), "200", "{answer}");
+    assert_eq!(
+        served.client(Scope::Read).run_origin_host("run-c").unwrap(),
+        Some("h".to_string())
+    );
 }
 
 #[test]

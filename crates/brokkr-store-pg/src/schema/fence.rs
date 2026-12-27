@@ -172,7 +172,7 @@ fn verify_required_indexes_read_only(tx: &mut PgClient, kind: SchemaKind) -> Res
 }
 
 /// Fallback used when `init_schema` receives SQLSTATE `42501` (least-privilege
-/// DML role without `CREATE`): passes only when the v6 schema AND all required
+/// DML role without `CREATE`): passes only when the current schema AND all required
 /// indexes are already present (and no legacy indexes remain). Refuses with a
 /// typed [`PgError::IncompatibleSchema`] naming any missing or invalid index,
 /// and preserves the original `42501` error when the schema is uninitialized.

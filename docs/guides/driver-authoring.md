@@ -279,7 +279,10 @@ agree:
   cannot identify itself at all — each gets nothing. This one is not
   read out of the chain, because 0027 makes an adopted run deliberately
   indistinguishable inside it; the store answers it from bookkeeping an
-  export does not carry.
+  export does not carry. On PostgreSQL and on a journal reached through
+  `brokkr serve`, the bookkeeping is the origin the engine that started
+  the run stated, kept beside the run; an `fs:` journal keeps none, and
+  its seats get nothing.
 
 And what the engine does NOT check, because it cannot: **whose
 credential your provider will bill.** It compares journaled facts and

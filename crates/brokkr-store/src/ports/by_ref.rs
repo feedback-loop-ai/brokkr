@@ -14,6 +14,7 @@ use time::OffsetDateTime;
 use super::{
     ClaimLease, ClaimOutcome, ClaimRequest, CooldownApply, CoordinationStore, EventLog, Judge,
     KeptAsk, ListedRun, PortLockOutcome, PortStoreIdentity, ProjectionStore, RunMetadata,
+    RunStarter,
 };
 use crate::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -60,6 +61,20 @@ macro_rules! forward_event_log {
                 lease: ClaimLease<'_>,
             ) -> Result<(), StoreError> {
                 (**self).create_run_with_events_fenced(run_id, manifest, envelopes, lease)
+            }
+
+            fn create_run_from(
+                &self,
+                run_id: &str,
+                manifest: &Value,
+                envelopes: &[EventEnvelope],
+                starter: RunStarter<'_>,
+            ) -> Result<(), StoreError> {
+                (**self).create_run_from(run_id, manifest, envelopes, starter)
+            }
+
+            fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+                (**self).run_origin_host(run_id)
             }
 
             fn append_envelopes(

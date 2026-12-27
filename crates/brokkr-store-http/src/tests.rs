@@ -30,6 +30,7 @@ mod kept_runs;
 mod locks;
 mod locks_advisory;
 mod locks_session;
+mod origin;
 mod proof;
 mod queue;
 mod sync_pending;

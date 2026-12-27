@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 use super::{pstr, MockDb, SqlRes};
 
+pub(super) fn is_epoch_query(norm: &str) -> bool {
+    is_bump_epoch_sql(norm) || is_update_epoch_cooldown_sql(norm) || is_lock_epoch_share_sql(norm)
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct StartupParams {
     pub(super) user: String,

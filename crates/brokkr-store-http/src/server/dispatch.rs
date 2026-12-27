@@ -12,7 +12,7 @@ use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::page::Kept;
 use brokkr_store::ports::{
     folded_run, has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore,
-    EntryPin, EventLog, Judgement, KeptAsk, KeptRow,
+    EntryPin, EventLog, Judgement, KeptAsk, KeptRow, RunStarter,
 };
 use brokkr_store::{
     Attribution, CooldownRound, EntryId, Generation, NewEntry, NewLiftGrant, QueueRefusal,
@@ -27,12 +27,12 @@ use super::shipped::ShippedLog;
 use super::{Ports, Reply};
 use crate::body::{
     AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, CommandReq, EffectReq, Empty,
-    EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq, GrantReq, LeaseReq,
-    LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq, RoundReq,
-    RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
+    EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq, FromReq, GrantReq,
+    LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq,
+    RoundReq, RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
 use crate::lock_subject::{DecodedAdopt, DecodedSpawn};
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, OriginOp, ProjectionOp};
 use crate::wire::{
     cooldowns_of, waits_from, PortRefusal, Text, WireCandidate, WireCooldownApply, WireDisposal,
     WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
@@ -108,6 +108,7 @@ pub(super) fn checked_remote_log(
 #[derive(Debug)]
 pub(crate) enum WorkOp {
     Log(LogOp),
+    Origin(OriginOp),
     Projection(ProjectionOp),
     Claim(ClaimOp),
     AdoptPort(DecodedAdopt),
@@ -130,6 +131,7 @@ pub(crate) fn dispatch(
     let entry_pin = subjects.and_then(|s| s.entry_pin.as_ref());
     match op {
         WorkOp::Log(op) => log(ports, op, body, log_id, lost),
+        WorkOp::Origin(op) => origin(ports.event_log, op, body),
         WorkOp::Projection(op) => projection(ports, op, body, log_id, lost),
         WorkOp::Claim(op) => claim(ports.coordination, op, body),
         WorkOp::AdoptPort(req) => adopt_port(ports.coordination, req, entry_pin),
@@ -155,20 +157,23 @@ fn verified_stream(req: &StreamReq) -> Result<(), StoreError> {
     verify_chain_checked(&req.run_id, (0, ZERO_HASH), &req.envelopes)
 }
 
-fn create_fenced(ports: Ports<'_>, req: &FencedCreateReq) -> Result<(), StoreError> {
-    verified_stream(&req.stream)?;
-    let lease = ClaimLease {
-        entry: req.lease.entry(),
-        worker: &req.lease.worker,
-        generation: req.lease.generation(),
-    };
-    let stream = &req.stream;
-    ports.event_log.create_run_with_events_fenced(
-        &stream.run_id,
-        &stream.manifest,
-        &stream.envelopes,
-        lease,
-    )
+/// A run created over its verified stream, under `lease` when one is given,
+/// with the origin its caller stated and never this server's own: an
+/// operation that carries none records none (decision 0183 ruling 1).
+fn create_run(
+    log: &dyn EventLog,
+    stream: &StreamReq,
+    lease: Option<&LeaseReq>,
+    origin: Option<&str>,
+) -> Result<(), StoreError> {
+    verified_stream(stream)?;
+    let lease = lease.map(|lease| ClaimLease {
+        entry: lease.entry(),
+        worker: &lease.worker,
+        generation: lease.generation(),
+    });
+    let starter = RunStarter { lease, origin };
+    log.create_run_from(&stream.run_id, &stream.manifest, &stream.envelopes, starter)
 }
 
 fn load_pending(
@@ -245,13 +250,10 @@ fn log(
         LogOp::CreateRun => answer(body, |r: ManifestReq| {
             log.create_run(&r.run_id, &r.manifest)
         }),
-        LogOp::CreateRunWithEvents => answer(body, |r: StreamReq| {
-            verified_stream(&r)
-                .and_then(|()| log.create_run_with_events(&r.run_id, &r.manifest, &r.envelopes))
+        LogOp::CreateRunWithEvents => answer(body, |r: StreamReq| create_run(log, &r, None, None)),
+        LogOp::CreateRunWithEventsFenced => answer(body, |r: FencedCreateReq| {
+            create_run(log, &r.stream, Some(&r.lease), None)
         }),
-        LogOp::CreateRunWithEventsFenced => {
-            answer(body, |r: FencedCreateReq| create_fenced(ports, &r))
-        }
         LogOp::AppendEnvelopes => answer(body, |r: AppendReq| append(ports, r, lost)),
         LogOp::ImportRunStream => answer(body, |r: StreamReq| {
             verified_stream(&r)
@@ -269,6 +271,21 @@ fn log(
         LogOp::Identity => answer(body, |_: Empty| {
             Ok(Text(log.remote_log_id()?.unwrap_or(log_id)))
         }),
+    }
+}
+
+/// A run created with the origin its caller stated, and that origin read
+/// back as the backend recorded it (decision 0183 ruling 4).
+fn origin(log: &dyn EventLog, op: OriginOp, body: &[u8]) -> DispatchReply {
+    match op {
+        OriginOp::CreateRunFrom => answer(body, |r: FromReq<StreamReq>| {
+            create_run(log, &r.create, None, Some(&r.origin_host))
+        }),
+        OriginOp::CreateRunFencedFrom => answer(body, |r: FromReq<FencedCreateReq>| {
+            let FencedCreateReq { stream, lease } = &r.create;
+            create_run(log, stream, Some(lease), Some(&r.origin_host))
+        }),
+        OriginOp::RunOriginHost => answer(body, |r: RunReq| log.run_origin_host(&r.run_id)),
     }
 }
 

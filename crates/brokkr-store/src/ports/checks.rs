@@ -2,7 +2,55 @@
 
 use std::collections::BTreeSet;
 
-use crate::StoreError;
+use brokkr_core::envelope::{EventEnvelope, EventType};
+
+use crate::{EntryId, Generation, StoreError};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClaimLease<'a> {
+    pub entry: EntryId,
+    pub worker: &'a str,
+    pub generation: Generation,
+}
+
+/// Who starts a run, as the process that drives it states itself to
+/// [`super::EventLog::create_run_from`] (decision 0183 ruling 1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RunStarter<'a> {
+    /// The queue claim lease the run is created under, when the queue
+    /// handed its starter one.
+    pub lease: Option<ClaimLease<'a>>,
+    /// The fingerprint of the starter's machine and account, when it can
+    /// place itself.
+    pub origin: Option<&'a str>,
+}
+
+/// Counts returned by [`super::CoordinationStore::apply_cooldowns_counted`] so callers
+/// know both newly inserted rows and exact active held rows without guessing
+/// from request inputs (decision 0106 ruling 2; decision 0148).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CooldownApply {
+    /// Cooldown rows newly inserted by this call.
+    pub inserted: u64,
+    /// Active held cooldown rows stored for the supplied envelopes (whether
+    /// newly inserted by this call or already materialized for the same event).
+    pub active_held: u64,
+    /// Active held cooldown rows newly inserted by this call (excluding rows
+    /// already materialized before this call).
+    pub newly_inserted_held: u64,
+}
+
+/// Whether `envelopes` contains any terminal effect event that carries a
+/// `waits` payload field (fast pre-check avoiding unnecessary hashing or
+/// coordination write transactions on ordinary turns).
+pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
+    envelopes.iter().any(|envelope| {
+        matches!(
+            envelope.event_type,
+            EventType::EffectFailed | EventType::EffectIndeterminate
+        ) && envelope.payload.get("waits").is_some()
+    })
+}
 
 /// A held lock proof that the serving backend can no longer verify.
 #[derive(Debug, thiserror::Error)]

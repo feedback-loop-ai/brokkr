@@ -256,6 +256,7 @@ impl TryFrom<DecodedOp> for WorkOp {
         Ok(match decoded {
             DecodedOp::Lock(lock_op) => return Err(lock_op),
             DecodedOp::Log(op) => WorkOp::Log(op),
+            DecodedOp::Origin(op) => WorkOp::Origin(op),
             DecodedOp::Projection(op) => WorkOp::Projection(op),
             DecodedOp::Claim(op) => WorkOp::Claim(op),
             DecodedOp::AdoptPort(req) => WorkOp::AdoptPort(req),

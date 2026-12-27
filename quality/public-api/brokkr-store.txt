@@ -240,6 +240,7 @@ pub fn brokkr_store::ports::FsEventLog::root(&self) -> &std::path::Path
 impl brokkr_store::ports::EventLog for brokkr_store::ports::FsEventLog
 pub fn brokkr_store::ports::FsEventLog::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -254,6 +255,7 @@ pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::r
 pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 pub struct brokkr_store::ports::Journal<E, P, C>
 impl<E, P, C> brokkr_store::ports::Journal<E, P, C>
@@ -279,6 +281,7 @@ pub fn brokkr_store::ports::Journal<E, P, C>::new(E, P, C) -> core::result::Resu
 pub fn brokkr_store::ports::Journal<E, P, C>::reindex(&self) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run_fenced(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>, brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
+pub fn brokkr_store::ports::Journal<E, P, C>::started_here(&self, &str) -> core::result::Result<bool, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns(&self) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns_for(&self, &[alloc::string::String]) -> core::result::Result<u64, brokkr_store::StoreError>
 pub struct brokkr_store::ports::ListedRun
@@ -364,6 +367,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::try_lock_run(&self, &str) -> core:
 impl brokkr_store::ports::EventLog for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -378,6 +382,7 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> c
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
@@ -417,6 +422,9 @@ pub struct brokkr_store::ports::RunMetadata
 pub brokkr_store::ports::RunMetadata::created_at: alloc::string::String
 pub brokkr_store::ports::RunMetadata::feature: alloc::string::String
 pub brokkr_store::ports::RunMetadata::list_order: core::option::Option<u64>
+pub struct brokkr_store::ports::RunStarter<'a>
+pub brokkr_store::ports::RunStarter::lease: core::option::Option<brokkr_store::ports::ClaimLease<'a>>
+pub brokkr_store::ports::RunStarter::origin: core::option::Option<&'a str>
 pub struct brokkr_store::ports::Screened
 pub brokkr_store::ports::Screened::admitted: core::option::Option<brokkr_store::ports::Pending>
 pub brokkr_store::ports::Screened::judged: u32
@@ -550,6 +558,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::try_lock_run(&self, &str) -> core::
 impl brokkr_store::ports::EventLog for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -564,6 +573,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> co
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
@@ -921,6 +931,7 @@ pub fn alloc::boxed::Box<T>::try_lock_run(&self, &str) -> core::result::Result<b
 pub trait brokkr_store::ports::EventLog
 pub fn brokkr_store::ports::EventLog::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::EventLog::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -935,10 +946,12 @@ pub fn brokkr_store::ports::EventLog::read_stream(&self, &str, u64) -> core::res
 pub fn brokkr_store::ports::EventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::EventLog::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::EventLog::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::EventLog for brokkr_store::ports::FsEventLog
 pub fn brokkr_store::ports::FsEventLog::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -953,10 +966,12 @@ pub fn brokkr_store::ports::FsEventLog::read_stream(&self, &str, u64) -> core::r
 pub fn brokkr_store::ports::FsEventLog::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::EventLog for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -971,10 +986,12 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::read_stream(&self, &str, u64) -> c
 pub fn brokkr_store::ports::OwnedSqlitePorts::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::EventLog for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -989,10 +1006,12 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::read_stream(&self, &str, u64) -> co
 pub fn brokkr_store::ports::SqlitePorts<'_>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl<T: brokkr_store::ports::EventLog + ?core::marker::Sized> brokkr_store::ports::EventLog for &T
 pub fn &T::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn &T::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn &T::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -1007,10 +1026,12 @@ pub fn &T::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec
 pub fn &T::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn &T::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn &T::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn &T::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn &T::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl<T: brokkr_store::ports::EventLog + ?core::marker::Sized> brokkr_store::ports::EventLog for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::RunStarter<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::StoreError>
@@ -1025,6 +1046,7 @@ pub fn alloc::boxed::Box<T>::read_stream(&self, &str, u64) -> core::result::Resu
 pub fn alloc::boxed::Box<T>::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 pub trait brokkr_store::ports::ProjectionStore
 pub fn brokkr_store::ports::ProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>

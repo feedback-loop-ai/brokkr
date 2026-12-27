@@ -62,6 +62,26 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
         let rows = db.runs.keys().map(|k| vec![Some(k.clone())]).collect();
         return Ok((rows, "SELECT".into()));
     }
+    exec_run_origin(db, norm, params)
+}
+
+/// `brokkr_runs.origin_host`: written beside a run its creator placed, and
+/// read back as one nullable column, no row for no run.
+fn exec_run_origin(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
+    if norm == "UPDATE brokkr_runs SET origin_host = $2 WHERE run_id = $1" {
+        db.run_origin_hosts
+            .insert(pstr(params, 0).into(), pstr(params, 1).into());
+        return Ok((vec![], "UPDATE 1".into()));
+    }
+    if norm == "SELECT origin_host FROM brokkr_runs WHERE run_id = $1" {
+        let run_id = pstr(params, 0);
+        let rows = db
+            .runs
+            .get(run_id)
+            .map(|_| vec![vec![db.run_origin_hosts.get(run_id).cloned()]])
+            .unwrap_or_default();
+        return Ok((rows, "SELECT".into()));
+    }
     exec_proj(db, norm, params)
 }
 

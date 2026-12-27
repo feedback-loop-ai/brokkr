@@ -4,6 +4,7 @@ Status: accepted — operator ruled in chat 2026-12-16
 Date: 2026-12-10
 
 Built: built — Slice 2 (`--store https://…` and `brokkr serve`) is built, completing the HTTP store and server.
+Amended by: 0183
 
 ## Context
 

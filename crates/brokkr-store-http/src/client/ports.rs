@@ -10,28 +10,29 @@ use brokkr_core::page::Kept;
 use brokkr_store::ports::{
     read_verified_log_checked, CallbackCheckUnsupported, ClaimCheck, ClaimLease, ClaimOutcome,
     ClaimRequest, EventLog, Judge, Judgement, KeptAsk, ListedRun, PortLockOutcome, ProjectionStore,
-    RebuildCheck, RunMetadata,
+    RebuildCheck, RunMetadata, RunStarter,
 };
 use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
+use serde::Serialize;
 use serde_json::Value;
 
-use super::{HttpStore, Locked};
+use super::{http_store_error, HttpStore, Locked};
 use crate::body::{
     AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
-    LeaseReq, LinkReq, LockSubject, ManifestReq, PendingReadReq, ReadReq, RebuildReq, RunReq,
-    ShippedRun, StepReq, StreamReq,
+    FromReq, LeaseReq, LinkReq, LockSubject, ManifestReq, PendingReadReq, ReadReq, RebuildReq,
+    RunReq, ShippedRun, StepReq, StreamReq,
 };
-use crate::op::{ClaimOp, LogOp, Op, ProjectionOp};
+use crate::op::{ClaimOp, LogOp, Op, OriginOp, ProjectionOp};
 use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgement};
 use crate::HttpStoreError;
-
-/// Whether the server answered that it has no such operation.
+/// Whether the server answered that it has no such operation, which it does
+/// before reading a body or writing anything: a server that predates the
+/// operation.
 pub(crate) fn unknown_to_server(refused: &StoreError) -> bool {
-    let StoreError::Io(error) = refused else {
-        return false;
-    };
-    let answered = error.get_ref().and_then(|source| source.downcast_ref());
-    matches!(answered, Some(HttpStoreError::Status { status: 404, .. }))
+    matches!(
+        http_store_error(refused),
+        Some(HttpStoreError::Status { status: 404, .. })
+    )
 }
 
 /// How many times a judged claim is offered a queue that moved before it
@@ -93,6 +94,34 @@ pub(super) fn port_lock(locked: Locked) -> PortLockOutcome {
     }
 }
 
+impl HttpStore {
+    /// Create a run over `create`, the body its creation takes with no
+    /// origin, stating `origin` at `placed` when there is one (decision
+    /// 0183 ruling 4). A server that predates `placed` wrote nothing, so the
+    /// run is created at `plain` with no origin recorded and is offered no
+    /// session: the creation never fails for want of a place to record
+    /// where it came from.
+    fn create_from<Q: Serialize>(
+        &self,
+        plain: LogOp,
+        placed: OriginOp,
+        create: &Q,
+        origin: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let Some(origin) = origin else {
+            return self.call(Op::Log(plain), create);
+        };
+        let req = FromReq {
+            create,
+            origin_host: origin.to_string(),
+        };
+        match self.call(Op::Origin(placed), &req) {
+            Err(err) if unknown_to_server(&err) => self.call(Op::Log(plain), create),
+            answered => answered,
+        }
+    }
+}
+
 impl EventLog for HttpStore {
     fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
         let id: Text<uuid::Uuid> = self.call(Op::Log(LogOp::Identity), &Empty {})?;
@@ -113,10 +142,11 @@ impl EventLog for HttpStore {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.call(
-            Op::Log(LogOp::CreateRunWithEvents),
-            &stream(run_id, manifest, envelopes),
-        )
+        let starter = RunStarter {
+            lease: None,
+            origin: None,
+        };
+        self.create_run_from(run_id, manifest, envelopes, starter)
     }
 
     fn create_run_with_events_fenced(
@@ -126,11 +156,48 @@ impl EventLog for HttpStore {
         envelopes: &[EventEnvelope],
         claim: ClaimLease<'_>,
     ) -> Result<(), StoreError> {
+        let starter = RunStarter {
+            lease: Some(claim),
+            origin: None,
+        };
+        self.create_run_from(run_id, manifest, envelopes, starter)
+    }
+
+    fn create_run_from(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        starter: RunStarter<'_>,
+    ) -> Result<(), StoreError> {
+        let RunStarter {
+            lease: claim,
+            origin,
+        } = starter;
+        let stream = stream(run_id, manifest, envelopes);
+        let Some(claim) = claim else {
+            let (plain, placed) = (LogOp::CreateRunWithEvents, OriginOp::CreateRunFrom);
+            return self.create_from(plain, placed, &stream, origin);
+        };
         let req = FencedCreateReq {
-            stream: stream(run_id, manifest, envelopes),
+            stream,
             lease: lease(claim.entry, claim.worker, claim.generation),
         };
-        self.call(Op::Log(LogOp::CreateRunWithEventsFenced), &req)
+        let (plain, placed) = (
+            LogOp::CreateRunWithEventsFenced,
+            OriginOp::CreateRunFencedFrom,
+        );
+        self.create_from(plain, placed, &req, origin)
+    }
+
+    /// The origin the served log recorded. A server that predates the
+    /// operation records none, so its answer is read as none: the run is
+    /// offered no session, and nothing else about it fails.
+    fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        match self.call(Op::Origin(OriginOp::RunOriginHost), &run(run_id)) {
+            Err(err) if unknown_to_server(&err) => Ok(None),
+            answered => answered,
+        }
     }
 
     fn append_envelopes(
