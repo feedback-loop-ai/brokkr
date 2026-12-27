@@ -610,13 +610,13 @@ fn refusal(signalled: rustix::io::Result<()>) -> std::io::Result<()> {
         .map_or(Ok(()), Err)
 }
 
+mod platform;
+
 /// Reap `pid`, a zombie the engine adopted as a subreaper (`attempts`),
 /// so the pid is released, and by each driver's reaper (`reaper`) for its
 /// own. Never called on a child the engine or a driver spawned: those are
 /// reaped by their own handle.
 #[cfg(target_os = "linux")]
-mod platform;
-
 pub(super) use platform::reap;
 
 #[cfg(target_os = "macos")]

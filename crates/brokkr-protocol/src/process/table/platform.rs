@@ -11,6 +11,7 @@ use std::time::Duration;
 use super::{Entry, Identity, Sample, TableError};
 
 /// Reap one exited child without blocking.
+#[cfg(target_os = "linux")]
 pub(in crate::process) fn reap(pid: i32) {
     use rustix::process::{waitpid, Pid, WaitOptions};
     let _ = Pid::from_raw(pid).map(|pid| waitpid(Some(pid), WaitOptions::NOHANG));
