@@ -239,9 +239,9 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/snapshot.rs",
-        "sorted_dir_names",
-        "read_dir(",
-        "workspace tree SHA-256 read-only snapshot walks workspace and .git integrity directories, skipping caller-configured scratch exclusions, never run-state folders (#1570)",
+        "sorted_dir_names_with_flags",
+        "fs::open(",
+        "workspace tree SHA-256 read-only snapshot opens workspace and .git integrity directories with O_RDONLY | O_DIRECTORY | O_CLOEXEC (plus O_NOFOLLOW for walked subdirectories), skipping caller-configured scratch exclusions, never run-state folders (#1570, #1692)",
     ),
     ("brokkr-hands/src/hands/evidence.rs", "published", "read_dir(", "the artifact root's `sha256` digests, listed: no hands or scratch"),
     ("brokkr-hands/src/hands/evidence/observed.rs", "btrfs_members", "read_dir(", "/sys/fs/btrfs listed to find a mount's btrfs member block devices: no run state's folder"),
