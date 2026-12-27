@@ -1221,51 +1221,48 @@ fn floor_only_blank_tokenless_downgrades_to_silent_and_unverifiable_versions_war
         );
     }
 
+    let assert_unverifiable =
+        |adapter: Adapter, name: &str, raw: &[u8], banner: &str, reason: &str| {
+            let (row, healthy, presence, _) = run_real_fake_adapter(adapter, dir.path(), name, raw);
+            assert!(healthy, "{name}");
+            assert_eq!(presence, Presence::Available, "{name}");
+            assert_eq!(
+                row,
+                format!(
+                    "ok       codex: {banner} · {floor_serves}\n\
+                     warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later ({reason})\n\
+                     warn     codex: beta (model-beta) needs CLI 0.174.0 or later ({reason})"
+                ),
+                "{name}"
+            );
+        };
+
     // Floor-only adapter with non-semver token (`0.174` -> CannotCompare) warns per floor.
-    let (row, healthy, presence, _) =
-        run_real_fake_adapter(adapter.clone(), dir.path(), "short-ver", b"mytool 0.174\n");
-    assert!(healthy);
-    assert_eq!(presence, Presence::Available);
-    assert_eq!(
-        row,
-        format!(
-            "ok       codex: mytool 0.174 · {floor_serves}\n\
-             warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later (observed '0.174' cannot be compared)\n\
-             warn     codex: beta (model-beta) needs CLI 0.174.0 or later (observed '0.174' cannot be compared)"
-        )
+    assert_unverifiable(
+        adapter.clone(),
+        "short-ver",
+        b"mytool 0.174\n",
+        "mytool 0.174",
+        "observed '0.174' cannot be compared",
     );
 
     // Floor-only adapter with non-blank tokenless banner (`mytool dev`) warns per floor.
-    let (row, healthy, presence, _) =
-        run_real_fake_adapter(adapter.clone(), dir.path(), "dev-ver", b"mytool dev\n");
-    assert!(healthy);
-    assert_eq!(presence, Presence::Available);
-    assert_eq!(
-        row,
-        format!(
-            "ok       codex: mytool dev · {floor_serves}\n\
-             warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later (no version could be read from the binary's answer)\n\
-             warn     codex: beta (model-beta) needs CLI 0.174.0 or later (no version could be read from the binary's answer)"
-        )
+    assert_unverifiable(
+        adapter.clone(),
+        "dev-ver",
+        b"mytool dev\n",
+        "mytool dev",
+        "no version could be read from the binary's answer",
     );
 
     // Matching non-semver measured shape (`0.174`) leaves the provider row `ok`,
     // yet declared floors still warn on `CannotCompare`.
     let non_semver_measured = with_measured_versions(adapter, &["0.174"]);
-    let (row, healthy, presence, _) = run_real_fake_adapter(
+    assert_unverifiable(
         non_semver_measured,
-        dir.path(),
         "matching-non-semver",
         b"mytool 0.174\n",
-    );
-    assert!(healthy);
-    assert_eq!(presence, Presence::Available);
-    assert_eq!(
-        row,
-        format!(
-            "ok       codex: mytool 0.174 · {floor_serves}\n\
-             warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later (observed '0.174' cannot be compared)\n\
-             warn     codex: beta (model-beta) needs CLI 0.174.0 or later (observed '0.174' cannot be compared)"
-        )
+        "mytool 0.174",
+        "observed '0.174' cannot be compared",
     );
 }
