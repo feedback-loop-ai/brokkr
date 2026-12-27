@@ -471,7 +471,7 @@ const MODES: [(&[&str], &str, &str); 2] = [
 ];
 
 /// The shards' names, in plan order.
-const NAMES: [&str; 19] = [
+const NAMES: [&str; 20] = [
     "every library, run_pages, fleet::kept_tests and hands::git::tests skipped",
     "the libraries' run_pages tests",
     "the libraries' fleet::kept_tests tests",
@@ -491,11 +491,12 @@ const NAMES: [&str; 19] = [
     "capability_broker's enabled suite, its third part, alone",
     "capability_broker's enabled suite, the rest of it, alone",
     "capability_broker, its enabled suite skipped, alone",
+    "the libraries' direction_box_tests tests",
 ];
 
 /// The test mode's shard commands after `cargo`, as the plan prints them.
-const SHARDS: [&str; 19] = [
-    "--lib -- --skip run_pages:: --skip fleet::kept_tests:: --skip hands::git::tests::",
+const SHARDS: [&str; 20] = [
+    "--lib -- --skip run_pages:: --skip fleet::kept_tests:: --skip hands::git::tests:: --skip direction_box_tests::",
     "--lib -- run_pages::",
     "--lib -- fleet::kept_tests::",
     "--lib -- hands::git::tests::sweep:: hands::git::tests::census::",
@@ -517,6 +518,7 @@ const SHARDS: [&str; 19] = [
     ENABLED_THIRD,
     ENABLED_REST,
     "--test it -- capability_broker:: --skip capability_broker::enabled::",
+    "--lib -- direction_box_tests::",
 ];
 
 /// The broker's enabled suite's first part: the submodules libtest runs
@@ -566,7 +568,7 @@ const FIRST: &str = "--skip run_pages::";
 
 /// Where [`NAMES`] holds the broker's enabled suite's four parts, which
 /// only Linux compiles, so a macOS host never runs them.
-const LINUX_ONLY: [usize; 4] = [14, 15, 16, 17];
+const LINUX_ONLY: [usize; 5] = [14, 15, 16, 17, 19];
 
 /// The real tree's shards are its whole suite, each target once: the
 /// plan passes the partition check in both modes and prints each shard's
