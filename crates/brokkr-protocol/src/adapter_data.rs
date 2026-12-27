@@ -50,8 +50,9 @@ pub use transcript_kind::{
     DSH_HOMES_DIR,
 };
 pub use version::{
-    assess_harness_versions, compare_harness_version, parse_observed_version, recordable_version,
-    ObservedVersionReader, VersionCompatibility,
+    assess_harness_versions, compare_harness_version, compare_version_floor, is_plain_version,
+    parse_observed_version, recordable_version, ObservedVersionReader, VersionCompatibility,
+    VersionFloor,
 };
 
 use crate::native_controls::SealedBoundary;

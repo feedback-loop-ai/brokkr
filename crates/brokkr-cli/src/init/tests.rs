@@ -878,3 +878,64 @@ fn scaffold_descriptors_align_with_adapter_kind_and_protocol_grammar() {
         );
     }
 }
+
+/// Every scaffolded adapter's model entries (`id`, `min_cli_version`, and
+/// `measured`) match the shipped `adapters/<provider>.json` verbatim, and the
+/// loaded `model_min_cli_versions` agree (decision 0071 ruling 5; proposed
+/// decision 0181).
+#[test]
+fn scaffolded_model_entries_and_cli_floors_match_shipped_adapters() {
+    let shipped_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters");
+    let shipped_adapters = brokkr_runtime::Adapters::load(&shipped_dir).unwrap();
+    let base_grants = super::grants(None);
+    let mut saw_codex_astra_floor = false;
+
+    for entry in &super::adapters::DESCRIPTORS {
+        let name = entry.kind.command_name();
+        let scaffold_raw = super::adapters::declaration(entry.cli, &base_grants);
+        let scaffold_json: serde_json::Value = serde_json::from_str(&scaffold_raw).unwrap();
+        let shipped_json: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(shipped_dir.join(format!("{name}.json"))).unwrap(),
+        )
+        .unwrap();
+
+        let scaffold_models = scaffold_json["models"].as_object().unwrap();
+        assert!(!scaffold_models.is_empty(), "{name}");
+        for (alias, model_entry) in scaffold_models {
+            assert_eq!(
+                *model_entry, shipped_json["models"][alias],
+                "{name}: scaffold model entry for `{alias}` drifted from adapters/{name}.json"
+            );
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(format!("{name}.json")), &scaffold_raw).unwrap();
+        let loaded_scaffold = brokkr_runtime::Adapters::load(dir.path()).unwrap();
+        let scaffold_adapter = loaded_scaffold
+            .providers()
+            .find(|a| a.provider == name)
+            .unwrap();
+        let shipped_adapter = shipped_adapters
+            .providers()
+            .find(|a| a.provider == name)
+            .unwrap();
+        for alias in scaffold_models.keys() {
+            assert_eq!(
+                scaffold_adapter.model_min_cli_versions.get(alias),
+                shipped_adapter.model_min_cli_versions.get(alias),
+                "{name}: loaded min_cli_version for `{alias}` drifted"
+            );
+        }
+        if name == "codex" {
+            assert_eq!(
+                scaffold_adapter
+                    .model_min_cli_versions
+                    .get("astra")
+                    .map(String::as_str),
+                Some("0.177.1")
+            );
+            saw_codex_astra_floor = true;
+        }
+    }
+    assert!(saw_codex_astra_floor);
+}

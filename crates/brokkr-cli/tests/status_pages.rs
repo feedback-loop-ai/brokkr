@@ -148,6 +148,7 @@ fn render(adapter: &Adapter, dialects: &[ToolDialect]) -> Rendered {
         hint: _,
         driver: _,
         models: _,
+        model_min_cli_versions: _,
         // Which models may be seated where is the compile's to judge and
         // doctor's to list (decision 0075 ruling 5).
         provisional: _,

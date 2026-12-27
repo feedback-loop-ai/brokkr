@@ -184,6 +184,10 @@ pub brokkr_protocol::adapter_data::VersionCompatibility::CannotCompare
 pub brokkr_protocol::adapter_data::VersionCompatibility::Compatible
 pub brokkr_protocol::adapter_data::VersionCompatibility::Incompatible
 pub brokkr_protocol::adapter_data::VersionCompatibility::Same
+pub enum brokkr_protocol::adapter_data::VersionFloor
+pub brokkr_protocol::adapter_data::VersionFloor::CannotCompare
+pub brokkr_protocol::adapter_data::VersionFloor::Meets
+pub brokkr_protocol::adapter_data::VersionFloor::Older
 pub struct brokkr_protocol::adapter_data::HandsNotice
 impl brokkr_protocol::adapter_data::HandsNotice
 pub const brokkr_protocol::adapter_data::HandsNotice::MEMBERS: [&'static str; 2]
@@ -232,10 +236,12 @@ pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
 pub fn brokkr_protocol::adapter_data::assess_harness_versions<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> (brokkr_protocol::adapter_data::VersionCompatibility, alloc::vec::Vec<&'a str>)
 pub fn brokkr_protocol::adapter_data::compare_harness_version(&str, &str) -> brokkr_protocol::adapter_data::VersionCompatibility
+pub fn brokkr_protocol::adapter_data::compare_version_floor(&str, &str) -> brokkr_protocol::adapter_data::VersionFloor
 pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
 pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
 pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
+pub fn brokkr_protocol::adapter_data::is_plain_version(&str) -> bool
 pub fn brokkr_protocol::adapter_data::parse_observed_version(&[u8]) -> core::option::Option<alloc::string::String>
 pub fn brokkr_protocol::adapter_data::plain_dsh_session_id(&str) -> bool
 pub fn brokkr_protocol::adapter_data::recordable_version(&str) -> bool

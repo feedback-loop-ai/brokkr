@@ -445,6 +445,10 @@ pub struct Adapter {
     pub driver: Vec<String>,
     /// Abstract model name → concrete provider model id.
     pub models: BTreeMap<String, String>,
+    /// Issue #1715: per abstract model alias, the lowest harness CLI version
+    /// that model is measured to answer on (e.g. `astra` -> `"0.177.1"`).
+    /// `brokkr doctor` warns when the installed CLI is older than this floor.
+    pub model_min_cli_versions: BTreeMap<String, String>,
     /// Decision 0075 ruling 5: the models declared provisional.
     pub provisional: BTreeSet<String>,
     /// Decision 0041 ruling 3: the abstract model names this adapter is

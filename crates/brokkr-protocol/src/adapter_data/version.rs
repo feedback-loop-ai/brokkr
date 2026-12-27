@@ -6,6 +6,7 @@
 //! doctor` read the same version token and reach the same verdict without a
 //! second copy.
 
+use std::cmp::Ordering;
 use std::collections::BTreeSet;
 
 /// Whether `byte` is allowed in a version token: ASCII alphanumeric, `.`, `_`,
@@ -259,12 +260,16 @@ pub fn compare_harness_version(observed: &str, measured: &str) -> VersionCompati
     }
 }
 
-/// Normalized major version digit string of `version` when it is
-/// `major.minor.patch` in ASCII digits, optionally followed by a non-empty `-`
-/// or `+` suffix of version characters. Leading zeros are stripped (keeping
-/// `"0"` for all-zero majors) so any two well-formed versions compare without
-/// an integer-width ceiling.
-fn comparable_major(version: &str) -> Option<&str> {
+struct ComparableVersion<'a> {
+    major: &'a str,
+    minor: &'a str,
+    patch: &'a str,
+    suffix: &'a str,
+}
+
+/// Parse `version` as `major.minor.patch` in ASCII digits, optionally followed
+/// by a non-empty `-` or `+` suffix of version characters.
+fn parse_comparable(version: &str) -> Option<ComparableVersion<'_>> {
     let (major, rest) = version.split_once('.')?;
     let (minor, rest) = rest.split_once('.')?;
     let patch_end = rest.bytes().take_while(u8::is_ascii_digit).count();
@@ -275,11 +280,100 @@ fn comparable_major(version: &str) -> Option<&str> {
     if !suffix.is_empty() && !comparable_suffix(suffix) {
         return None;
     }
-    let trimmed = major.trim_start_matches('0');
+    Some(ComparableVersion {
+        major,
+        minor,
+        patch,
+        suffix,
+    })
+}
+
+/// Normalized major version digit string of `version` when it is
+/// `major.minor.patch` in ASCII digits, optionally followed by a non-empty `-`
+/// or `+` suffix of version characters. Leading zeros are stripped (keeping
+/// `"0"` for all-zero majors) so any two well-formed versions compare without
+/// an integer-width ceiling.
+fn comparable_major(version: &str) -> Option<&str> {
+    let parsed = parse_comparable(version)?;
+    let trimmed = parsed.major.trim_start_matches('0');
     Some(match trimmed.is_empty() {
         true => "0",
         false => trimmed,
     })
+}
+
+fn canonical_digits(part: &str) -> bool {
+    part == "0" || !part.starts_with('0')
+}
+
+fn parse_plain_version(version: &str) -> Option<ComparableVersion<'_>> {
+    if !recordable_version(version) {
+        return None;
+    }
+    let parsed = parse_comparable(version)?;
+    (parsed.suffix.is_empty()
+        && canonical_digits(parsed.major)
+        && canonical_digits(parsed.minor)
+        && canonical_digits(parsed.patch))
+    .then_some(parsed)
+}
+
+/// Whether `version` is a plain, canonical `major.minor.patch` version (no
+/// leading zeros on multi-digit components, no pre-release or build suffix,
+/// within [`recordable_version`]'s 80-byte bound). Used to validate a model's
+/// `min_cli_version` floor at adapter load (#1715; proposed decision 0181).
+pub fn is_plain_version(version: &str) -> bool {
+    parse_plain_version(version).is_some()
+}
+
+/// How an observed harness version compares against a model's declared minimum
+/// CLI version (`min_cli_version`, #1715).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VersionFloor {
+    /// The observed version meets or exceeds the declared floor.
+    Meets,
+    /// The observed version is older than the declared floor, including a
+    /// pre-release of the floor version itself (`0.177.1-rc.1` < `0.177.1`).
+    Older,
+    /// Either side is not a comparable version token.
+    CannotCompare,
+}
+
+fn cmp_digits(left: &str, right: &str) -> Ordering {
+    let left = left.trim_start_matches('0');
+    let right = right.trim_start_matches('0');
+    left.len().cmp(&right.len()).then_with(|| left.cmp(right))
+}
+
+/// Compare an observed harness version token against a model's declared
+/// `min_cli_version` floor (#1715; proposed decision 0181).
+///
+/// The observed side is parsed under the same comparable `major.minor.patch`
+/// grammar (gated by [`recordable_version`]) as [`compare_harness_version`],
+/// and the floor must satisfy [`is_plain_version`]. Numeric components compare
+/// as unbounded non-negative integers so `0.174.0 < 0.177.1` and
+/// `0.177.1 < 0.1000.0`. When the numeric triple equals the floor, a `-`
+/// pre-release suffix is [`VersionFloor::Older`] while a `+` build metadata
+/// suffix is [`VersionFloor::Meets`].
+pub fn compare_version_floor(observed: &str, floor: &str) -> VersionFloor {
+    let Some(obs) = recordable_version(observed)
+        .then(|| parse_comparable(observed))
+        .flatten()
+    else {
+        return VersionFloor::CannotCompare;
+    };
+    let Some(req) = parse_plain_version(floor) else {
+        return VersionFloor::CannotCompare;
+    };
+    match cmp_digits(obs.major, req.major)
+        .then_with(|| cmp_digits(obs.minor, req.minor))
+        .then_with(|| cmp_digits(obs.patch, req.patch))
+    {
+        Ordering::Less => VersionFloor::Older,
+        Ordering::Greater => VersionFloor::Meets,
+        Ordering::Equal if obs.suffix.starts_with('-') => VersionFloor::Older,
+        Ordering::Equal => VersionFloor::Meets,
+    }
 }
 
 fn comparable_suffix(suffix: &str) -> bool {
