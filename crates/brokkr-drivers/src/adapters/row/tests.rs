@@ -362,3 +362,18 @@ fn object_shape_distinguishes_records_from_other_and_missing_values() {
         assert!(!row.is_object(path), "{path}");
     }
 }
+
+#[test]
+fn ident_checks_plain_dsh_session_id_on_raw_bytes() {
+    let bindings = binding("sess");
+    let valid = json!({"type": "session", "sessionId": "session-1234"});
+    let captured = CapturedId::dsh_native_session(&Row::new(&valid, &bindings)).unwrap();
+    assert_eq!(captured.display, "[secret:S]ion-1234");
+    assert!(captured.ident.is_plain_dsh_session_id());
+
+    for bad in ["", "../escape", "-leading"] {
+        let row = json!({"type": "session", "sessionId": bad});
+        let captured = CapturedId::dsh_native_session(&Row::new(&row, &[])).unwrap();
+        assert!(!captured.ident.is_plain_dsh_session_id(), "{bad:?}");
+    }
+}

@@ -1775,6 +1775,7 @@ exit 7
 
 #[test]
 fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
+    use crate::adapters::row::Ident;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("seat");
     let sib_dir = root.join("--a-old--/session-0");
@@ -1812,13 +1813,14 @@ fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
         &[],
         &mut probe,
     )
-    .targeting(Some("session-1"), None)
+    .targeting(Some(&Ident::from_offered("session-1")), None)
     .drain(&mut |_| {});
     assert_eq!(turns, 1, "only offered session seq>26 row folds");
     assert_eq!(meta["output_tokens"], 42);
     assert_eq!(meta["input_tokens"], 100);
 
-    assert!(crate::adapters::find_dsh_transcript(&root, Some("session-missing")).is_none());
+    let missing = Ident::from_offered("session-missing");
+    assert!(crate::adapters::find_dsh_transcript(&root, Some(&missing)).is_none());
     let mut tail2 = crate::adapters::DshTail::default();
     let mut turns2 = 0u64;
     let mut meta2 = serde_json::Map::new();
@@ -1832,7 +1834,7 @@ fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
         &[],
         &mut probe2,
     )
-    .targeting(Some("session-missing"), None)
+    .targeting(Some(&missing), None)
     .drain(&mut |_| {});
     assert_eq!(turns2, 0);
     assert!(meta2.get("output_tokens").is_none());

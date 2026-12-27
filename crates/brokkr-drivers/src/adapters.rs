@@ -1725,7 +1725,7 @@ const DSH_DIRECTORY_ENTRIES: usize = 4096;
 /// not by which entry happened to come back first.
 fn find_dsh_transcript(
     root: &std::path::Path,
-    expected_session: Option<&str>,
+    expected_session: Option<&Ident>,
 ) -> Option<std::path::PathBuf> {
     for project in std::fs::read_dir(root).ok()?.flatten() {
         for session in std::fs::read_dir(project.path())
@@ -1749,7 +1749,7 @@ fn find_dsh_transcript(
 /// named session, that its header `id` matches `expected_session`.
 fn names_the_seats_own_session(
     candidate: &std::path::Path,
-    expected_session: Option<&str>,
+    expected_session: Option<&Ident>,
 ) -> bool {
     let Ok(file) = std::fs::File::open(candidate) else {
         return false;
@@ -1767,7 +1767,7 @@ fn names_the_seats_own_session(
     let row = Row::new(&event, &[]);
     row.is("/type", "session")
         && row.unsigned_count("/delegationDepth").unwrap_or(0) == 0
-        && expected_session.is_none_or(|id| row.is("/id", id))
+        && expected_session.is_none_or(|id| row.ident("/id").as_ref() == Some(id))
 }
 
 /// What the driver has read of the growing transcript so far: the open
@@ -1787,7 +1787,7 @@ struct DshFold<'a> {
     tail: &'a mut DshTail,
     root: &'a std::path::Path,
     first_seq: Option<u64>,
-    expected_session: Option<&'a str>,
+    expected_session: Option<&'a Ident>,
     confirmed_file: Option<&'a std::path::Path>,
     turns: &'a mut u64,
     session_meta: &'a mut Map<String, Value>,
@@ -1820,7 +1820,7 @@ impl<'a> DshFold<'a> {
 
     fn targeting(
         mut self,
-        expected_session: Option<&'a str>,
+        expected_session: Option<&'a Ident>,
         confirmed_file: Option<&'a std::path::Path>,
     ) -> Self {
         self.expected_session = expected_session;
@@ -3082,9 +3082,7 @@ fn fold_dsh_stream_event(
             CapturedId::init(event).filter(|identity| !identity.ident.is_offered(""))
         }
         crate::adapter_data::DshStreamMode::NativeJson(_) => CapturedId::dsh_native_session(event)
-            .filter(|identity| {
-                !identity.ident.is_offered("") && plain_dsh_session_id(&identity.display)
-            }),
+            .filter(|identity| identity.ident.is_plain_dsh_session_id()),
     };
     if let Some(identity) = captured {
         if watch.named(&identity.ident, &identity.display, hold, emit) {

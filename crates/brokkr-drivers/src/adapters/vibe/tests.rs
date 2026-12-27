@@ -20,6 +20,8 @@ use crate::env_guard::EnvGuard;
 use crate::native_controls::SERVING_INPUTS;
 use crate::secret::{self, BoundSecret, Secret};
 
+mod bound_words;
+
 const SESSION: &str = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
 const MODEL: &str = "mistral-large-4-0";
 

@@ -246,6 +246,11 @@ impl Ident {
         self.0 == handle
     }
 
+    /// Whether the raw identifier satisfies DSH's plain session-id grammar.
+    pub(super) fn is_plain_dsh_session_id(&self) -> bool {
+        crate::adapter_data::plain_dsh_session_id(&self.0)
+    }
+
     /// Admit only a plain thread to the rollout walk, independently of
     /// whether its file has appeared yet.
     pub(super) fn for_rollout(id: Self) -> Option<Self> {
@@ -270,6 +275,14 @@ pub(crate) struct CapturedId {
 }
 
 impl CapturedId {
+    #[cfg(test)]
+    pub(super) fn from_offered(handle: &str) -> Self {
+        Self {
+            ident: Ident::from_offered(handle),
+            display: handle.to_owned(),
+        }
+    }
+
     /// Whether this announced session identity is non-empty, shared by
     /// [`crate::adapters::LaunchHold::observe`] and Codex usage confirmation
     /// so both latch on the exact same event (decision 0071 ruling 5).
