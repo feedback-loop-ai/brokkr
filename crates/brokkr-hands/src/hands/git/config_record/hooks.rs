@@ -16,35 +16,18 @@ pub(super) enum HookOutcome {
 }
 
 fn route_owner(readers: &BTreeSet<ConfigReader>) -> BudgetOwner {
-    if readers
-        .iter()
-        .any(|reader| matches!(reader, ConfigReader::Shared | ConfigReader::Template(_)))
-    {
-        return BudgetOwner::SharedConfig;
+    let mut held: Option<&PathBuf> = None;
+    let mut region: Option<&PathBuf> = None;
+    for reader in readers {
+        match reader {
+            ConfigReader::Shared | ConfigReader::Template(_) => return BudgetOwner::SharedConfig,
+            ConfigReader::Held(module) => held = Some(held.map_or(module, |h| h.min(module))),
+            ConfigReader::Region(top) => region = Some(region.map_or(top, |r| r.min(top))),
+        }
     }
-    let mut held: Vec<&PathBuf> = readers
-        .iter()
-        .filter_map(|reader| match reader {
-            ConfigReader::Held(module) => Some(module),
-            _ => None,
-        })
-        .collect();
-    held.sort();
-    if let Some(module) = held.first() {
-        return BudgetOwner::Repository((*module).clone());
-    }
-    let mut regions: Vec<&PathBuf> = readers
-        .iter()
-        .filter_map(|reader| match reader {
-            ConfigReader::Region(top) => Some(top),
-            _ => None,
-        })
-        .collect();
-    regions.sort();
-    if let Some(top) = regions.first() {
-        return BudgetOwner::Repository((*top).clone());
-    }
-    BudgetOwner::SharedConfig
+    held.or(region)
+        .cloned()
+        .map_or(BudgetOwner::SharedConfig, BudgetOwner::Repository)
 }
 
 fn content_owner(canonical: &Path, regions: &[RegionSeed], held: &[PathBuf]) -> BudgetOwner {
@@ -112,23 +95,22 @@ pub(super) fn decide_hooks(
     if (bytes.starts_with(b"~") && !bytes.starts_with(b"~/")) || bytes.starts_with(b"%(prefix)") {
         return vec![HookOutcome::Refuse(RouteCause::UnsupportedForm)];
     }
-    let later = readers
-        .iter()
-        .any(|reader| !matches!(reader, ConfigReader::Region(_)));
     if bytes.starts_with(b"~") || bytes.starts_with(b"/") {
         let Some(hooks) = expand_value(observed, bytes) else {
             return vec![HookOutcome::Refuse(RouteCause::UnsupportedForm)];
         };
         return vec![target(hooks, readers, regions, held)];
     }
-    if later {
-        return vec![HookOutcome::Refuse(RouteCause::RelativeHooksPath)];
-    }
     let mut outcomes = Vec::new();
     for reader in readers {
-        if let ConfigReader::Region(top) = reader {
-            let hooks = top.join(super::bytes_os(bytes));
-            outcomes.push(target(hooks, readers, regions, held));
+        match reader {
+            ConfigReader::Region(top) => {
+                let hooks = top.join(super::bytes_os(bytes));
+                outcomes.push(target(hooks, readers, regions, held));
+            }
+            ConfigReader::Shared | ConfigReader::Held(_) | ConfigReader::Template(_) => {
+                return vec![HookOutcome::Refuse(RouteCause::RelativeHooksPath)];
+            }
         }
     }
     outcomes

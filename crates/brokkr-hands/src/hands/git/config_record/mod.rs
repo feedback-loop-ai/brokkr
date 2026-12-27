@@ -14,6 +14,8 @@ mod hooks;
 mod judgement;
 mod locations;
 mod pending;
+#[cfg(test)]
+mod tests;
 
 use super::refusal::RouteRefusal;
 pub(super) use discovery::{discover, Discovery, DiscoveryInputs};

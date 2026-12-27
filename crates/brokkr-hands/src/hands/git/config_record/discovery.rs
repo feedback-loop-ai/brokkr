@@ -198,7 +198,7 @@ impl<'a> Discovery<'a> {
             .owner_of(canonical, listing)
     }
 
-    fn possible_owners(
+    pub(super) fn possible_owners(
         &self,
         readers: &BTreeSet<ConfigReader>,
         canonical: &Path,
@@ -290,34 +290,22 @@ impl<'a> Discovery<'a> {
             }
         }
         if changed {
-            let refreshed = self.nodes.get(&key).map(|node| {
-                let listing = self.possible_owners(&node.readers, &node.canonical, true);
-                let record = self.possible_owners(&node.readers, &node.canonical, false);
-                (
-                    node.touched_paths.clone(),
-                    node.canonical.clone(),
-                    node.base.clone(),
-                    record,
-                    listing,
-                )
-            });
-            if let Some((touched, canonical, base, record, listing)) = refreshed {
-                self.pending
-                    .refresh_route(&touched, &canonical, &base, &record, &listing);
-            }
+            let node = self.nodes.get(&key).unwrap();
+            let listing = self.possible_owners(&node.readers, &node.canonical, true);
+            let record = self.possible_owners(&node.readers, &node.canonical, false);
+            let touched = node.touched_paths.clone();
+            let canonical = node.canonical.clone();
+            let base = node.base.clone();
+            self.pending
+                .refresh_route(&touched, &canonical, &base, &record, &listing);
             self.queue.push_back(key);
         }
         Ok(())
     }
 
     fn queue_pending_listing(&mut self, key: &(PathBuf, PathBuf)) -> Result<(), GitPinError> {
-        let Some(node) = self.nodes.get(key) else {
-            return Ok(());
-        };
+        let node = self.nodes.get(key).unwrap();
         let pair = (node.canonical.clone(), node.base.clone());
-        if self.pending.has_listing(&pair) {
-            return Ok(());
-        }
         let owners = self.possible_owners(&node.readers, &node.canonical, true);
         self.pending.add_listing(pair, owners);
         self.pending.check()
@@ -331,15 +319,13 @@ impl<'a> Discovery<'a> {
     }
 
     fn process_node(&mut self, key: &(PathBuf, PathBuf)) -> Result<(), GitPinError> {
-        let (spelling, canonical, listed, readers) = match self.nodes.get(key) {
-            Some(node) => (
-                node.spelling.clone(),
-                node.canonical.clone(),
-                node.listed,
-                node.readers.clone(),
-            ),
-            None => return Ok(()),
-        };
+        let node = self.nodes.get(key).unwrap();
+        let (spelling, canonical, listed, readers) = (
+            node.spelling.clone(),
+            node.canonical.clone(),
+            node.listed,
+            node.readers.clone(),
+        );
         if !listed {
             let regular = match resolve(&SpelledPath::observed(&spelling))?.resolution {
                 Resolution::Reached { ref path, ref kind } if kind.is_file() => {
@@ -350,23 +336,16 @@ impl<'a> Discovery<'a> {
             if regular {
                 self.queue_pending_listing(key)?;
                 self.list_node(key, &canonical)?;
-            } else if let Some(node) = self.nodes.get_mut(key) {
-                node.listed = true;
+            } else {
+                self.nodes.get_mut(key).unwrap().listed = true;
             }
         }
-        let (listed, entries, propagated) = match self.nodes.get(key) {
-            Some(node) => (node.listed, node.entries.clone(), node.propagated.clone()),
-            None => return Ok(()),
-        };
-        if !listed {
-            return Ok(());
-        }
+        let node = self.nodes.get(key).unwrap();
+        let (entries, propagated) = (node.entries.clone(), node.propagated.clone());
         let new_readers: BTreeSet<ConfigReader> =
             readers.difference(&propagated).cloned().collect();
         if !new_readers.is_empty() {
-            if let Some(node) = self.nodes.get_mut(key) {
-                node.propagated = readers.clone();
-            }
+            self.nodes.get_mut(key).unwrap().propagated = readers.clone();
             self.discover_includes(&spelling, &readers, &new_readers, &entries)?;
         }
         self.maybe_process_templates(key)
@@ -381,18 +360,15 @@ impl<'a> Discovery<'a> {
             .iter()
             .map(|entry| (entry.key.clone(), entry.value.clone(), entry.source.clone()))
             .collect();
-        if let Some(node) = self.nodes.get_mut(key) {
-            node.listed = true;
-            node.had_listing = true;
-            node.entries = parsed;
-        }
+        let node = self.nodes.get_mut(key).unwrap();
+        node.listed = true;
+        node.had_listing = true;
+        node.entries = parsed;
         Ok(())
     }
 
     fn maybe_process_templates(&mut self, key: &(PathBuf, PathBuf)) -> Result<(), GitPinError> {
-        let Some(node) = self.nodes.get(key) else {
-            return Ok(());
-        };
+        let node = self.nodes.get(key).unwrap();
         let shared = node
             .readers
             .iter()
@@ -402,9 +378,7 @@ impl<'a> Discovery<'a> {
         }
         let spelling = node.spelling.clone();
         let entries = node.entries.clone();
-        if let Some(node) = self.nodes.get_mut(key) {
-            node.shared_processed = true;
-        }
+        self.nodes.get_mut(key).unwrap().shared_processed = true;
         self.process_templates(&spelling, &entries)
     }
 
@@ -429,7 +403,7 @@ impl<'a> Discovery<'a> {
         Ok(())
     }
 
-    fn include_target(
+    pub(super) fn include_target(
         &mut self,
         spelling: &Path,
         readers: &BTreeSet<ConfigReader>,
@@ -488,7 +462,11 @@ impl<'a> Discovery<'a> {
         Ok(())
     }
 
-    fn template_value(&mut self, spelling: &Path, bytes: &[u8]) -> Result<(), GitPinError> {
+    pub(super) fn template_value(
+        &mut self,
+        spelling: &Path,
+        bytes: &[u8],
+    ) -> Result<(), GitPinError> {
         if bytes.starts_with(b":(optional)") {
             self.unsupported(spelling, RouteCause::OptionalPath)?;
             return Ok(());
@@ -623,7 +601,7 @@ impl<'a> Discovery<'a> {
         Ok(())
     }
 
-    fn process_worktree(
+    pub(super) fn process_worktree(
         &mut self,
         node_canonical: &Path,
         readers: &BTreeSet<ConfigReader>,
@@ -699,39 +677,26 @@ pub(in crate::hands::git) fn discover(
         step2,
     } = inputs;
     let observed = ObservedEnv::judge(&git.inherited)?;
-    let command_keys = command_scope_keys(&observed);
-    let mut discovery = Discovery {
+    let mut discovery = Discovery::new(
         git,
-        observed: &observed,
+        &observed,
         trust,
-        entry: entry.to_path_buf(),
-        regions: regions.to_vec(),
-        held: held.to_vec(),
-        nodes: BTreeMap::new(),
-        queue: VecDeque::new(),
-        command_keys,
-        command_rows: Vec::new(),
-        plan: ConfigPlan {
-            routes: Vec::new(),
-            listings: Vec::new(),
-            external_dirs: Vec::new(),
-            unsupported: Vec::new(),
-            worktree_enabled: Vec::new(),
-            region_listings: Vec::new(),
-        },
-        pending: PendingBudget::new(definite.clone(), budgets.clone()),
-        cached_own: step2.own.as_ref().map(|(path, listing)| {
-            (
-                path.as_path().to_path_buf(),
-                listing
-                    .entries()
-                    .iter()
-                    .map(|entry| (entry.key.clone(), entry.value.clone(), entry.source.clone()))
-                    .collect(),
-            )
-        }),
-        cached_report: Some((step2.entry.clone(), step2.report.clone())),
-    };
+        entry.to_path_buf(),
+        regions.to_vec(),
+        held.to_vec(),
+        PendingBudget::new(definite.clone(), budgets.clone()),
+    );
+    discovery.cached_own = step2.own.as_ref().map(|(path, listing)| {
+        (
+            path.as_path().to_path_buf(),
+            listing
+                .entries()
+                .iter()
+                .map(|entry| (entry.key.clone(), entry.value.clone(), entry.source.clone()))
+                .collect(),
+        )
+    });
+    discovery.cached_report = Some((step2.entry.clone(), step2.report.clone()));
     discovery.seed_listings()?;
     for location in global_locations(&observed) {
         discovery.enqueue(location, ConfigReader::Shared)?;
@@ -761,4 +726,62 @@ pub(in crate::hands::git) fn discover(
     discovery.process_queue()?;
     discovery.finish_nodes()?;
     Ok(discovery.plan)
+}
+
+impl<'a> Discovery<'a> {
+    fn new(
+        git: &'a GitEnvironment,
+        observed: &'a ObservedEnv<'a>,
+        trust: GitPinTrust,
+        entry: PathBuf,
+        regions: Vec<RegionSeed>,
+        held: Vec<PathBuf>,
+        pending: PendingBudget,
+    ) -> Self {
+        let command_keys = command_scope_keys(observed);
+        Self {
+            git,
+            observed,
+            trust,
+            entry,
+            regions,
+            held,
+            nodes: BTreeMap::new(),
+            queue: VecDeque::new(),
+            command_keys,
+            command_rows: Vec::new(),
+            plan: ConfigPlan {
+                routes: Vec::new(),
+                listings: Vec::new(),
+                external_dirs: Vec::new(),
+                unsupported: Vec::new(),
+                worktree_enabled: Vec::new(),
+                region_listings: Vec::new(),
+            },
+            pending,
+            cached_own: None,
+            cached_report: None,
+        }
+    }
+}
+
+#[cfg(test)]
+impl<'a> Discovery<'a> {
+    pub(super) fn new_for_test(
+        git: &'a GitEnvironment,
+        observed: &'a ObservedEnv<'a>,
+        entry: PathBuf,
+        regions: Vec<RegionSeed>,
+        held: Vec<PathBuf>,
+    ) -> Self {
+        Self::new(
+            git,
+            observed,
+            GitPinTrust::Namespace,
+            entry,
+            regions,
+            held,
+            PendingBudget::new(BTreeSet::new(), Budgets::default()),
+        )
+    }
 }

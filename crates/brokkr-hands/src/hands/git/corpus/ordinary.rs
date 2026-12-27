@@ -208,12 +208,18 @@ fn lfs(f: &Fixture, seeded: bool) {
         );
     }
     f.config("lfs.repositoryformatversion", "0");
-    if std::process::Command::new("git-lfs")
+    maybe_update_lfs(f, "git-lfs", seeded);
+    f.global("[filter \"lfs\"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n");
+    assert_eq!(f.repo.join(".git/lfs").exists(), seeded);
+}
+
+fn maybe_update_lfs(f: &Fixture, program: &str, seeded: bool) {
+    if std::process::Command::new(program)
         .arg("version")
         .output()
         .is_ok_and(|out| out.status.success())
     {
-        let status = std::process::Command::new("git-lfs")
+        let status = std::process::Command::new(program)
             .arg("update")
             .current_dir(&f.repo)
             .env("HOME", f.root.join("home"))
@@ -232,8 +238,30 @@ fn lfs(f: &Fixture, seeded: bool) {
             let _ = fs::remove_dir_all(f.repo.join(".git/lfs"));
         }
     }
-    f.global("[filter \"lfs\"]\n clean = git-lfs clean -- %f\n smudge = git-lfs smudge -- %f\n process = git-lfs filter-process\n required = true\n");
-    assert_eq!(f.repo.join(".git/lfs").exists(), seeded);
+}
+
+#[cfg(test)]
+mod lfs_tests {
+    use super::*;
+    use crate::hands::git::corpus::Layout;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn maybe_update_lfs_covers_missing_and_seeded_branches() {
+        let f = Layout::Ordinary(Ordinary::Plain).build();
+        maybe_update_lfs(&f, "/nonexistent-git-lfs-1088", true);
+
+        let mock = f.root.join("mock-git-lfs");
+        fs::write(&mock, "#!/bin/sh\nmkdir -p .git/lfs\nexit 0\n").unwrap();
+        fs::set_permissions(&mock, fs::Permissions::from_mode(0o755)).unwrap();
+        let mock_str = mock.to_string_lossy().into_owned();
+
+        maybe_update_lfs(&f, &mock_str, false);
+        assert!(!f.repo.join(".git/lfs").exists());
+
+        maybe_update_lfs(&f, &mock_str, true);
+        assert!(f.repo.join(".git/lfs").exists());
+    }
 }
 
 /// Commit incompressible data before adding the loose objects. A tiny store

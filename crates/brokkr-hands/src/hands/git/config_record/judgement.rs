@@ -13,7 +13,6 @@ pub(in crate::hands) fn decide_template(
     records: &BTreeMap<PathBuf, super::super::direction::record::ArmedEntry>,
 ) -> Option<(PathBuf, super::super::refusal::TemplateEntry)> {
     use super::super::refusal::TemplateEntry;
-    let mut best: Option<(PathBuf, TemplateEntry)> = None;
     for (path, entry) in records {
         let Ok(relative) = path.strip_prefix(root) else {
             continue;
@@ -35,19 +34,11 @@ pub(in crate::hands) fn decide_template(
                 None
             }
         });
-        let Some(kind) = kind else {
-            continue;
-        };
-        let candidate = (path.clone(), kind);
-        if best
-            .as_ref()
-            .map(|current| candidate.0 < current.0)
-            .unwrap_or(true)
-        {
-            best = Some(candidate);
+        if let Some(kind) = kind {
+            return Some((path.clone(), kind));
         }
     }
-    best
+    None
 }
 
 pub(in crate::hands) fn extension_enabled(

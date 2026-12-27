@@ -527,13 +527,10 @@ fn verify_gc_stale(layout: Layout, fixture: &super::Fixture, boundary: HandsBoun
 
 /// The complete applicable ordinary work for a layout and boundary.
 pub fn operations(layout: Layout, boundary: HandsBoundary) -> &'static [Operation] {
-    if !matches!(expect(layout, boundary), Expect::Arms) {
-        return &[];
-    }
-    match layout {
-        Layout::Ordinary(case) => ordinary_ops(case, boundary),
-        Layout::Route(case) => route_ops(case, boundary),
-        Layout::Refusal(_) => &[],
+    match (expect(layout, boundary), layout) {
+        (Expect::Arms, Layout::Ordinary(case)) => ordinary_ops(case, boundary),
+        (Expect::Arms, Layout::Route(case)) => route_ops(case, boundary),
+        _ => &[],
     }
 }
 
@@ -650,5 +647,104 @@ fn route_ops(case: Route, boundary: HandsBoundary) -> &'static [Operation] {
         | Route::SharedOrdering => BASIC,
         Route::HooksSubdir | Route::HooksGenerated => HOOKS,
         Route::FsMonitor => &[Commit, FsMonitorStatus],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn operations_edge_and_panic_branches() {
+        let mut f = Layout::Ordinary(Ordinary::Plain).build();
+
+        // env_prefix skips PATH when present in fixture.env.
+        f.env.insert("PATH".into(), "/usr/bin".into());
+        let prefix = env_prefix(&f);
+        assert!(prefix.starts_with("env -i PATH="));
+
+        // verify_noop fallback arm.
+        verify_noop(Layout::Ordinary(Ordinary::Plain), &f);
+
+        // route_ops overflow arm.
+        assert!(route_ops(
+            Route::Converging { overflow: true },
+            HandsBoundary::Namespace
+        )
+        .is_empty());
+        assert!(route_ops(
+            Route::ConvergingLate { overflow: true },
+            HandsBoundary::Namespace
+        )
+        .is_empty());
+
+        // verify_commit_kind unreachable arm & dirty FsMonitorStatus panic.
+        assert!(std::panic::catch_unwind(|| {
+            verify_commit_kind(Operation::Gc, Layout::Ordinary(Ordinary::Plain), &f);
+        })
+        .is_err());
+        std::fs::write(f.repo.join("untracked.txt"), "dirty").unwrap();
+        assert!(std::panic::catch_unwind(|| {
+            verify_commit_kind(
+                Operation::FsMonitorStatus,
+                Layout::Ordinary(Ordinary::Plain),
+                &f,
+            );
+        })
+        .is_err());
+
+        // verify_ignored, verify_added_worktree, verify_gc_stale panic arms.
+        assert!(std::panic::catch_unwind(|| {
+            verify_ignored(Operation::Commit, Layout::Ordinary(Ordinary::Plain), &f);
+        })
+        .is_err());
+        assert!(std::panic::catch_unwind(|| {
+            verify_added_worktree(Operation::Commit, Layout::Ordinary(Ordinary::Plain), &f);
+        })
+        .is_err());
+        assert!(std::panic::catch_unwind(|| {
+            verify_gc_stale(
+                Layout::Ordinary(Ordinary::Plain),
+                &f,
+                HandsBoundary::Namespace,
+            );
+        })
+        .is_err());
+
+        // verify_submodule with SubmoduleUpdate, RecursiveUpdate, uninitialized ('-'), and modified ('+').
+        let mod_f = Layout::Ordinary(Ordinary::Module).build();
+        verify_submodule(
+            Operation::SubmoduleUpdate,
+            Layout::Ordinary(Ordinary::Module),
+            &mod_f,
+        );
+        verify_submodule(
+            Operation::RecursiveUpdate,
+            Layout::Ordinary(Ordinary::Module),
+            &mod_f,
+        );
+        // Modify submodule HEAD to produce '+' status (hits false branch of `|| line.starts_with('-')`).
+        let sub_dir = mod_f.repo.join("lib");
+        std::fs::write(sub_dir.join("extra.txt"), "x").unwrap();
+        mod_f.run(&sub_dir, &["add", "extra.txt"]);
+        mod_f.run(&sub_dir, &["commit", "-m", "advance"]);
+        assert!(std::panic::catch_unwind(|| {
+            verify_submodule(
+                Operation::SubmoduleUpdate,
+                Layout::Ordinary(Ordinary::Module),
+                &mod_f,
+            );
+        })
+        .is_err());
+        // Deinit submodule to produce '-' status (hits true branch of `line.starts_with('-')`).
+        mod_f.run(&mod_f.repo, &["submodule", "deinit", "-f", "lib"]);
+        assert!(std::panic::catch_unwind(|| {
+            verify_submodule(
+                Operation::SubmoduleUpdate,
+                Layout::Ordinary(Ordinary::Module),
+                &mod_f,
+            );
+        })
+        .is_err());
     }
 }

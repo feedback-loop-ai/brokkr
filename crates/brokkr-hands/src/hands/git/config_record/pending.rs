@@ -63,10 +63,6 @@ impl PendingBudget {
         Ok(())
     }
 
-    pub(super) fn has_listing(&self, pair: &(PathBuf, PathBuf)) -> bool {
-        self.listings.contains_key(pair)
-    }
-
     pub(super) fn add_listing(&mut self, pair: (PathBuf, PathBuf), owners: BTreeSet<BudgetOwner>) {
         self.listings.insert(pair, owners);
     }
@@ -93,8 +89,6 @@ impl PendingBudget {
     }
 
     pub(super) fn check(&self) -> Result<(), GitPinError> {
-        let entries_total = self.records.len() + self.listings.len();
-        let bytes_total: u64 = self.records.values().map(|item| item.bytes).sum();
         let mut owners: BTreeSet<BudgetOwner> = BTreeSet::new();
         for item in self.records.values() {
             owners.extend(item.owners.iter().cloned());
@@ -106,9 +100,6 @@ impl PendingBudget {
             return Ok(());
         }
         let (capacity_entries, capacity_bytes) = self.budgets.remaining(&owners);
-        if entries_total <= capacity_entries && bytes_total <= capacity_bytes {
-            return Ok(());
-        }
         let mut entries = 0usize;
         let mut bytes = 0u64;
         for (path, item) in &self.records {
