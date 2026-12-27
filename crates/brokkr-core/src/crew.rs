@@ -21,7 +21,7 @@ pub const CREW_BYTES: usize = 128;
 /// `Option<Box<CrewLabel>>` so an unbound row pays one pointer instead of a
 /// 24-byte `Option<String>`, keeping fleet pages within their heap budget
 /// (decision 0089 ruling 9; decision 0136).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CrewLabel(String);
 

@@ -886,6 +886,22 @@ fn latest_never_skips_unreadable_newest_run_with_or_without_index() {
 
 #[test]
 fn pg_list_propagates_backend_io_error_instead_of_quarantining() {
+    // Without the table of kept rows, the runs' ids are listed first.
+    assert_list_fails_after(
+        "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC",
+        |srv| {
+            let table = "brokkr_kept_runs".to_string();
+            srv.db.lock().unwrap().omit_tables.insert(table);
+        },
+    );
+    assert_list_fails_after("SELECT r.run_id, k.kept_json FROM brokkr_runs r", |_| {});
+    // The kept rows' own listing fails too, after the look for their table.
+    assert_list_fails_after("SELECT column_name", |_| {});
+}
+
+/// The listing of one run whose store `prepare` made ready, the query after
+/// `listed` failing at the backend.
+fn assert_list_fails_after(listed: &str, prepare: impl Fn(&MockPgServer)) {
     let srv = MockPgServer::start();
     let pg_cfg = srv.config();
     let ev = started_and_completed_events_at(
@@ -899,9 +915,15 @@ fn pg_list_propagates_backend_io_error_instead_of_quarantining() {
         .import_run_stream("run-pg-1", &sample_manifest("feat-1"), &ev)
         .unwrap();
 
-    // Let list_run_ids succeed, then fail the very next per-run query with a PG backend error.
+    prepare(&srv);
+    srv.db.lock().unwrap().queries.clear();
+    json_runs(PortTarget::Postgres(&pg_cfg), None).unwrap();
+    let asked = srv.db.lock().unwrap().queries.clone();
+    let listing = asked.into_iter().find(|query| query.starts_with(listed));
+
+    // Let the listing succeed, then fail the very next per-run query with a PG backend error.
     srv.db.lock().unwrap().on_query = Some((
-        "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC".into(),
+        listing.expect("the runs are listed so"),
         Arc::new(|db| {
             db.force_next_error = Some(("08006".into(), "connection failure".into()));
         }),
@@ -950,6 +972,114 @@ fn assert_pg_doctor_complete_after_projection_error(rendered: &str) {
             && rendered.contains("opens (postgres, 0 queued, 0 active cooldowns)"),
         "expected coordination probe to still run after projection error, got:\n{rendered}"
     );
+}
+
+/// A PostgreSQL journal of a run that shipped, one that still runs, one that
+/// parked and one whose events do not read.
+fn four_endings() -> (MockPgServer, PgStore) {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let end = |tag: &str| format!("2026-11-28T10:{tag}:00Z");
+    for (tag, minute) in [
+        ("shipped", "05"),
+        ("running", "06"),
+        ("parked", "07"),
+        ("torn", "08"),
+    ] {
+        let (run, feature) = (format!("run-{tag}"), format!("feat-{tag}\nand more of it"));
+        let mut events = started_and_completed_events_at(&run, &feature, TIED_TS, &end(minute));
+        match tag {
+            "running" => events.truncate(1),
+            "parked" => {
+                let parked = NewEvent {
+                    event_type: EventType::RunParked,
+                    payload: json!({ "reason": "the operator decides" }),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: &end(minute),
+                };
+                let first = events[0].event_hash.clone();
+                events[1] = parked.seal(&run, 2, "ev-parked".into(), &first);
+            }
+            _ => {}
+        }
+        store
+            .import_run_stream(&run, &sample_manifest(&feature), &events)
+            .unwrap();
+    }
+    let mut db = srv.db.lock().unwrap();
+    let torn = db.events.get_mut(&("run-torn".into(), 2)).unwrap();
+    torn.1 = "not its hash".into();
+    drop(db);
+    (srv, store)
+}
+
+/// What `runs list` prints over `srv` for each ask a kept row can answer
+/// otherwise than the run's events: all, a page
+/// and a filter, each as JSON and as the frame.
+fn every_listing(srv: &MockPgServer) -> Vec<String> {
+    let mut printed = Vec::new();
+    let config = srv.config();
+    let shipped = Filter {
+        ending: Some(brokkr_core::ending::Ending::Shipped),
+        ..Filter::default()
+    };
+    for (limit, filter) in [
+        (None, Filter::default()),
+        (Some(2), Filter::default()),
+        (Some(1), shipped),
+    ] {
+        for json in [true, false] {
+            let mut out = Vec::new();
+            let ask = PortRunsAsk {
+                json,
+                limit,
+                after: None,
+                run: None,
+                filter,
+                now: "2026-11-28T12:00:00Z",
+            };
+            let target = PortTarget::Postgres(&config);
+            super::read::runs(target, ask, &Style::plain(120), &mut out).unwrap();
+            printed.push(String::from_utf8(out).unwrap());
+        }
+    }
+    printed
+}
+
+#[test]
+fn a_listing_from_kept_rows_prints_what_the_runs_events_print() {
+    let (srv, store) = four_endings();
+    let table = "brokkr_kept_runs".to_string();
+    srv.db.lock().unwrap().omit_tables.insert(table.clone());
+    let from_events = every_listing(&srv);
+    srv.db.lock().unwrap().omit_tables.remove(&table);
+
+    assert_eq!(every_listing(&srv), from_events, "no row is kept yet");
+    let caught = brokkr_store::ports::catch_up_runs(&store, &store, &|| false).unwrap();
+    assert_eq!(caught, 3, "the torn run keeps none");
+    srv.db.lock().unwrap().queries.clear();
+    assert_eq!(every_listing(&srv), from_events, "each row is kept");
+    let queries = srv.db.lock().unwrap().queries.clone();
+    assert!(
+        !queries
+            .iter()
+            .any(|q| q.contains("INSERT") || q.contains("CREATE")),
+        "a listing writes nothing: {queries:?}"
+    );
+
+    // The rows go while a page is read: each run is read from its events.
+    let gone = table.clone();
+    let brief = |q: &&String| q.starts_with("SELECT r.run_id, k.row_json");
+    let listing = queries.iter().find(brief).unwrap().clone();
+    srv.db.lock().unwrap().on_query = Some((
+        listing,
+        Arc::new(move |db| {
+            db.omit_tables.insert(gone.clone());
+        }),
+    ));
+    assert_eq!(every_listing(&srv), from_events, "the rows went");
+    assert!(srv.db.lock().unwrap().omit_tables.contains(&table));
 }
 
 #[test]

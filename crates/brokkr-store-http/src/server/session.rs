@@ -89,7 +89,9 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | LogOp::ListRunIds
             | LogOp::Identity,
         )
-        | WorkOp::Projection(ProjectionOp::ListRuns)
+        | WorkOp::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        )
         | WorkOp::Claim(
             ClaimOp::ClaimCandidates | ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands,
         )

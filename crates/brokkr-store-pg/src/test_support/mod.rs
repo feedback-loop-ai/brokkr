@@ -19,6 +19,8 @@ pub(crate) mod dispatch_sql;
 mod fence_sql;
 pub mod fixtures;
 pub use fence_sql::MultiTargetProxy;
+mod kept_sql;
+pub use kept_sql::LatchDbRow;
 mod lock_table;
 mod realm_sql;
 pub(crate) mod schema_sql;
@@ -110,16 +112,6 @@ pub type CooldownDbRow = (
 );
 pub type EventDbRow = (String, String, String, String, String);
 pub type WorktreeDbRow = (String, String, String, String, String, String);
-pub type LatchDbRow = (
-    i64,
-    String,
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
 pub type QueryHook = Arc<dyn Fn(&mut MockDb) + Send + Sync>;
 pub type ProjEventRow = (
     String,
@@ -190,6 +182,8 @@ pub struct MockDb {
     pub cooldown_next_seq: i64,
     pub cooldowns: BTreeMap<i64, CooldownDbRow>,
     pub worktrees: BTreeMap<(String, String), WorktreeDbRow>,
+    pub(crate) kept_runs: BTreeMap<String, kept_sql::KeptDbRow>,
+
     pub error_constraint: Option<String>,
     pub dispatch_next_gen: i64,
     pub dispatch_holders: BTreeMap<i64, (i32, String)>,
@@ -881,6 +875,9 @@ fn exec_statement(
         norm,
         params,
     ) {
+        return res;
+    }
+    if let Some(res) = kept_sql::exec_kept_runs(read_view, norm, params) {
         return res;
     }
     let res = exec_event_log(read_view, norm, params);

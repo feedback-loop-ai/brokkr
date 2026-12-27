@@ -170,6 +170,13 @@ pub enum brokkr_store::ports::Judgement
 pub brokkr_store::ports::Judgement::Admit
 pub brokkr_store::ports::Judgement::Defer
 pub brokkr_store::ports::Judgement::Latch(alloc::string::String)
+pub enum brokkr_store::ports::KeptAsk
+pub brokkr_store::ports::KeptAsk::Rows
+pub brokkr_store::ports::KeptAsk::Whole
+pub brokkr_store::ports::KeptAsk::WholeOf(alloc::vec::Vec<alloc::string::String>)
+pub enum brokkr_store::ports::KeptRow
+pub brokkr_store::ports::KeptRow::Row(alloc::boxed::Box<brokkr_core::page::Row>)
+pub brokkr_store::ports::KeptRow::Whole(alloc::boxed::Box<brokkr_core::page::kept::Kept>)
 pub enum brokkr_store::ports::ManifestRefusal
 pub brokkr_store::ports::ManifestRefusal::BundleNameNotString
 pub brokkr_store::ports::ManifestRefusal::EngineNotString
@@ -274,6 +281,9 @@ pub fn brokkr_store::ports::Journal<E, P, C>::start_run(&self, &str, &serde_json
 pub fn brokkr_store::ports::Journal<E, P, C>::start_run_fenced(&self, &str, &serde_json::value::Value, brokkr_store::ports::NewEvent<'_>, brokkr_store::ports::ClaimLease<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns(&self) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::Journal<E, P, C>::sync_pending_cooldowns_for(&self, &[alloc::string::String]) -> core::result::Result<u64, brokkr_store::StoreError>
+pub struct brokkr_store::ports::ListedRun
+pub brokkr_store::ports::ListedRun::kept: core::option::Option<brokkr_store::ports::KeptRow>
+pub brokkr_store::ports::ListedRun::run_id: alloc::string::String
 pub struct brokkr_store::ports::LivenessProbe
 impl brokkr_store::ports::LivenessProbe
 pub fn brokkr_store::ports::LivenessProbe::is_held(&self) -> bool
@@ -371,6 +381,10 @@ pub fn brokkr_store::ports::OwnedSqlitePorts::run_metadata(&self, &str) -> core:
 pub fn brokkr_store::ports::OwnedSqlitePorts::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::OwnedSqlitePorts::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
@@ -553,6 +567,10 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::run_metadata(&self, &str) -> core::
 pub fn brokkr_store::ports::SqlitePorts<'_>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::SqlitePorts<'_>::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
@@ -567,6 +585,10 @@ pub fn brokkr_store::ports::SqliteProjectionStore::read_projection_snapshot_read
 pub fn brokkr_store::ports::SqliteProjectionStore::resolve_listing<'a>(&'a [brokkr_core::envelope::EventEnvelope], core::option::Option<&'a serde_json::value::Value>, core::option::Option<&'a brokkr_store::ports::RunMetadata>) -> (&'a str, &'a str)
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::SqliteProjectionStore::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
@@ -1006,41 +1028,67 @@ pub fn alloc::boxed::Box<T>::run_metadata(&self, &str) -> core::result::Result<c
 pub fn alloc::boxed::Box<T>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 pub trait brokkr_store::ports::ProjectionStore
 pub fn brokkr_store::ports::ProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::ProjectionStore::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::ProjectionStore::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::ProjectionStore::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::ProjectionStore::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::ProjectionStore::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::OwnedSqlitePorts
 pub fn brokkr_store::ports::OwnedSqlitePorts::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::OwnedSqlitePorts::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::OwnedSqlitePorts::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::OwnedSqlitePorts::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqlitePorts<'_>
 pub fn brokkr_store::ports::SqlitePorts<'_>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqlitePorts<'_>::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::SqlitePorts<'_>::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqlitePorts<'_>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::keeps_runs(&self) -> bool
+pub fn brokkr_store::ports::SqliteProjectionStore::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl<T: brokkr_store::ports::ProjectionStore + ?core::marker::Sized> brokkr_store::ports::ProjectionStore for &T
 pub fn &T::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn &T::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn &T::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn &T::keeps_runs(&self) -> bool
+pub fn &T::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn &T::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn &T::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn &T::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn &T::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
 impl<T: brokkr_store::ports::ProjectionStore + ?core::marker::Sized> brokkr_store::ports::ProjectionStore for alloc::boxed::Box<T>
 pub fn alloc::boxed::Box<T>::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::keep_run(&self, &brokkr_core::page::kept::Kept) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn alloc::boxed::Box<T>::keeps_runs(&self) -> bool
+pub fn alloc::boxed::Box<T>::kept_runs(&self, &brokkr_store::ports::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::ListedRun>>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::StoreError>
 pub fn alloc::boxed::Box<T>::store_identity(&self) -> brokkr_store::ports::PortStoreIdentity
+pub fn brokkr_store::ports::catch_up_runs(&dyn brokkr_store::ports::EventLog, &dyn brokkr_store::ports::ProjectionStore, &dyn core::ops::function::Fn() -> bool) -> core::result::Result<usize, brokkr_store::StoreError>
 pub fn brokkr_store::ports::check_port_topology(brokkr_store::ports::PortStoreIdentity, brokkr_store::ports::PortStoreIdentity, brokkr_store::ports::PortStoreIdentity) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::folded_run(&dyn brokkr_store::ports::EventLog, &str) -> core::result::Result<brokkr_core::page::kept::Kept, brokkr_store::StoreError>
 pub fn brokkr_store::ports::has_wait_event(&[brokkr_core::envelope::EventEnvelope]) -> bool
 pub fn brokkr_store::ports::lease_text(&str, brokkr_store::Generation) -> alloc::string::String
 pub fn brokkr_store::ports::normalize_storage_path(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_store::StoreError>

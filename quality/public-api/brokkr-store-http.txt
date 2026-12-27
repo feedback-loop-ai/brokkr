@@ -121,6 +121,8 @@ pub fn brokkr_store_http::HttpStore::run_claim_lease(&self, &str) -> core::resul
 pub fn brokkr_store_http::HttpStore::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::error::StoreError>
 impl brokkr_store::ports::ProjectionStore for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::kept_runs(&self, &brokkr_store::ports::keeping::KeptAsk) -> core::result::Result<core::option::Option<alloc::vec::Vec<brokkr_store::ports::keeping::ListedRun>>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::checks::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>

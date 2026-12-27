@@ -63,6 +63,11 @@ up. SIGINT or SIGTERM stops accepting connections, lets requests already
 accepted finish, and releases the journal lock. Restart the server after
 updating the digest file or the TLS files.
 
+Over PostgreSQL the server also keeps one row per run for `brokkr runs`, on a
+second database session: it folds every run without one when it starts, then
+looks every 30 seconds for runs that moved. A listing asked for during the
+first pass folds the runs still missing and so takes longer.
+
 ## Dispatch and read runs
 
 An operator with an admin token adds jobs from the workspace. A worker with

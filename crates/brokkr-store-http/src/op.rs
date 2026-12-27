@@ -43,6 +43,8 @@ pub(crate) enum LogOp {
 pub(crate) enum ProjectionOp {
     ApplyEnvelopes,
     ListRuns,
+    KeptRuns,
+    CatchUpRun,
     RebuildFrom,
 }
 
@@ -218,9 +220,11 @@ impl LogOp {
 }
 
 impl ProjectionOp {
-    const ALL: [ProjectionOp; 3] = [
+    const ALL: [ProjectionOp; 5] = [
         ProjectionOp::ApplyEnvelopes,
         ProjectionOp::ListRuns,
+        ProjectionOp::KeptRuns,
+        ProjectionOp::CatchUpRun,
         ProjectionOp::RebuildFrom,
     ];
 
@@ -228,6 +232,8 @@ impl ProjectionOp {
         match self {
             ProjectionOp::ApplyEnvelopes => ("apply-envelopes", Scope::Worker),
             ProjectionOp::ListRuns => ("list-runs", Scope::Read),
+            ProjectionOp::KeptRuns => ("kept-runs", Scope::Read),
+            ProjectionOp::CatchUpRun => ("catch-up-run", Scope::Read),
             ProjectionOp::RebuildFrom => ("rebuild-from", Scope::Admin),
         }
     }
