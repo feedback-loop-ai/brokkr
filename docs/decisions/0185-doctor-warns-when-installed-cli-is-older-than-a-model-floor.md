@@ -1,4 +1,4 @@
-# 0181 — Doctor warns when an installed CLI is older than a model's minimum version floor
+# 0185 — Doctor warns when an installed CLI is older than a model's minimum version floor
 
 Status: proposed
 Date: 2026-12-27

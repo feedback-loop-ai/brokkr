@@ -321,7 +321,7 @@ fn parse_plain_version(version: &str) -> Option<ComparableVersion<'_>> {
 /// Whether `version` is a plain, canonical `major.minor.patch` version (no
 /// leading zeros on multi-digit components, no pre-release or build suffix,
 /// within [`recordable_version`]'s 80-byte bound). Used to validate a model's
-/// `min_cli_version` floor at adapter load (#1715; proposed decision 0181).
+/// `min_cli_version` floor at adapter load (#1715; proposed decision 0185).
 pub fn is_plain_version(version: &str) -> bool {
     parse_plain_version(version).is_some()
 }
@@ -346,7 +346,7 @@ fn cmp_digits(left: &str, right: &str) -> Ordering {
 }
 
 /// Compare an observed harness version token against a model's declared
-/// `min_cli_version` floor (#1715; proposed decision 0181).
+/// `min_cli_version` floor (#1715; proposed decision 0185).
 ///
 /// The observed side is parsed under the same comparable `major.minor.patch`
 /// grammar (gated by [`recordable_version`]) as [`compare_harness_version`],

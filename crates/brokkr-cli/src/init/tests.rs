@@ -882,7 +882,7 @@ fn scaffold_descriptors_align_with_adapter_kind_and_protocol_grammar() {
 /// Every scaffolded adapter's model entries (`id`, `min_cli_version`, and
 /// `measured`) match the shipped `adapters/<provider>.json` verbatim, and the
 /// loaded `model_min_cli_versions` agree (decision 0071 ruling 5; proposed
-/// decision 0181).
+/// decision 0185).
 #[test]
 fn scaffolded_model_entries_and_cli_floors_match_shipped_adapters() {
     let shipped_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters");

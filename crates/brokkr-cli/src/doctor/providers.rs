@@ -86,7 +86,7 @@ pub(super) fn probe_provider(
 /// Probe a non-dsh provider binary. A provider whose adapter declares no
 /// measured shapes keeps its pre-#1240 [`Probed::Silent`] classification for a
 /// blank first line unless it declares model `min_cli_version` floors and a
-/// later line carries a readable version token (proposed decision 0181).
+/// later line carries a readable version token (proposed decision 0185).
 fn observe_binary(adapter: &Adapter, probe: fn(&str) -> Probe) -> (Observed, Probe) {
     let mut seen = probe(&adapter.binary);
     if matches!(

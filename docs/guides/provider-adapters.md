@@ -34,7 +34,7 @@ ok       boundaries: namespace (bubblewrap 0.11.0) · container · harness · op
 
 A model entry in `models` may be an object carrying `"id"` alongside an
 optional `"min_cli_version"` (a plain major.minor.patch floor, with an
-optional `"measured"` note; proposed decision 0181). When the installed CLI is
+optional `"measured"` note; proposed decision 0185). When the installed CLI is
 older than a model's floor — or when its `--version` output cannot be read or
 compared against that floor — `brokkr doctor` emits a warning naming the alias,
 concrete model id, floor and observed reason (for example `warn     codex:

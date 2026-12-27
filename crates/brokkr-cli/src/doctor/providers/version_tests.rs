@@ -1190,7 +1190,7 @@ fn model_cli_floors_work_without_measured_shapes_and_escape_model_ids() {
     );
 }
 
-/// Proposed decision 0181: floor-only adapters downgrade blank, tokenless
+/// Proposed decision 0185: floor-only adapters downgrade blank, tokenless
 /// `--version` answers to `Probed::Silent` (never emitting a version-less `ok`
 /// row), and emit floor warnings on both incomparable (`CannotCompare`) and
 /// unreadable (`token == None`) versions, including when a non-semver measured

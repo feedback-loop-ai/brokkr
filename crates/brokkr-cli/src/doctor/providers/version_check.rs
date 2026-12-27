@@ -41,7 +41,7 @@ pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) ->
 
 /// Whether a blank-first-line `--version` answer should downgrade to
 /// [`super::Probed::Silent`] before rendering a provider row (proposed
-/// decision 0181).
+/// decision 0185).
 ///
 /// Adapters with measured MCP shapes keep blank answers so doctor surfaces the
 /// `#1240` warning whether a token appears on a later line or not. Adapters
@@ -56,7 +56,7 @@ pub(super) fn downgrade_blank_answer(adapter: &Adapter, has_token: bool) -> bool
 
 /// Return one warning per model alias whose declared `min_cli_version` cannot
 /// be satisfied by the installed CLI version token (#1715; proposed decision
-/// 0181).
+/// 0185).
 ///
 /// Matches [`VersionFloor`] exhaustively (decision 0071 ruling 2) and also
 /// warns when no version token could be read from the binary's answer. Always
