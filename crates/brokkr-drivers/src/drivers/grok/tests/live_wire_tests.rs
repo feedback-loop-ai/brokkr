@@ -183,10 +183,13 @@ fn grok_live_tool_rows_answer_and_page_arguments_bind_the_history() {
     );
 
     let id = "call-c597fbce-91f4-4a29-ae75-d7f5a3b05678-0";
+    let mut calls = finished.calls;
+    let read_call = std::collections::BTreeMap::from([(id.to_owned(), calls.remove(id).unwrap())]);
     let check = |args: Value| {
         let mut row: Value = serde_json::from_str(&assistant_history_line(SERVED)).unwrap();
         row["tool_calls"] = json!([{"id": id, "name": "read_file", "arguments": args.to_string()}]);
-        session::check_history(row.to_string().as_bytes(), SERVED, &finished.calls)
+        let line = format!("{row}\n");
+        session::check_history(line.as_bytes(), SERVED, &read_call)
     };
     let page = json!({"target_file": "/work/sample.txt", "offset": 1, "limit": 2});
     check(page.clone()).unwrap();
@@ -346,7 +349,8 @@ fn grok_function_tool_arguments_bind_the_history() {
         let check = |args: &Value| {
             let mut row: Value = serde_json::from_str(&assistant_history_line(SERVED)).unwrap();
             row["tool_calls"] = json!([{"id": id, "name": name, "arguments": args.to_string()}]);
-            session::check_history(row.to_string().as_bytes(), SERVED, &finished.calls)
+            let line = format!("{row}\n");
+            session::check_history(line.as_bytes(), SERVED, &finished.calls)
         };
         check(&args).unwrap();
         for (key, value) in args.as_object().unwrap() {

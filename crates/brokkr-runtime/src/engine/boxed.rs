@@ -56,7 +56,7 @@ impl super::Engine {
     pub(super) fn runtime_hands(&self, seat_name: &str) -> Option<HandsSpec> {
         let mut spec = self.hands_for(seat_name)?;
         let workdir_raw = self.workdir();
-        let workdir = std::fs::canonicalize(&workdir_raw).unwrap_or(workdir_raw.clone());
+        let workdir = canonicalize_with_tail(&workdir_raw);
         let result_paths = self.result_paths(&workdir_raw);
         let results = result_paths.dir();
         let results_canon = canonicalize_with_tail(results);

@@ -130,6 +130,8 @@ pub(super) enum Error {
     Reported,
     #[error("grok turn stdout could not be read to completion")]
     Unreadable,
+    #[error("grok reported an unknown session: {0}")]
+    UnknownSession(String),
     #[error(transparent)]
     Session(#[from] session::Error),
 }
@@ -153,6 +155,10 @@ impl Error {
 
     pub(super) fn is_pre_session(&self) -> bool {
         matches!(self, Self::Provider { .. } | Self::LaunchRefusal { .. })
+    }
+
+    pub(super) fn should_retract(&self) -> bool {
+        matches!(self, Self::UnknownSession(_) | Self::Session(_))
     }
 }
 
@@ -432,6 +438,20 @@ impl Fold {
     }
 
     fn exit(&self, code: i32, stderr: &[u8], bindings: &[BoundSecret]) -> Error {
+        if let Some(summary) =
+            unknown_session_summary(self.error_message.as_deref(), stderr, bindings)
+        {
+            return Error::UnknownSession(summary);
+        }
+        if let Some(summary) =
+            session_conflict_summary(self.error_message.as_deref(), stderr, bindings)
+        {
+            return Error::Exit {
+                code,
+                last: self.last.label(),
+                first_line: summary,
+            };
+        }
         if let Some(error) = self.provider_refusal_for(self.last.label(), stderr, bindings) {
             return error;
         }
@@ -458,6 +478,67 @@ impl Fold {
             first_line,
         }
     }
+}
+
+fn summary_from_error_or_stderr(
+    error_message: Option<&str>,
+    stderr: &[u8],
+    bindings: &[BoundSecret],
+    matches: impl Fn(&str) -> bool,
+    pick_line: impl Fn(&str) -> Option<&str>,
+    fallback: &str,
+) -> Option<String> {
+    if let Some(raw) = error_message.filter(|raw| matches(raw)) {
+        let clean = plain_evidence(raw.as_bytes(), bindings);
+        return Some(secret::mask_projected(clean.trim(), bindings));
+    }
+    let text = std::str::from_utf8(stderr).ok()?;
+    if !matches(text) {
+        return None;
+    }
+    let masked = plain_evidence(stderr, bindings);
+    Some(pick_line(&masked).unwrap_or(fallback).to_string())
+}
+
+fn unknown_session_summary(
+    error_message: Option<&str>,
+    stderr: &[u8],
+    bindings: &[BoundSecret],
+) -> Option<String> {
+    summary_from_error_or_stderr(
+        error_message,
+        stderr,
+        bindings,
+        |text| {
+            text.contains("No saved copy of session ")
+                || text.contains("not found locally, restoring conversation from remote")
+        },
+        |masked| {
+            masked
+                .lines()
+                .find(|line| line.contains("No saved copy of session "))
+                .or_else(|| first_non_empty_line(masked))
+        },
+        "unknown session",
+    )
+}
+
+fn session_conflict_summary(
+    error_message: Option<&str>,
+    stderr: &[u8],
+    bindings: &[BoundSecret],
+) -> Option<String> {
+    summary_from_error_or_stderr(
+        error_message,
+        stderr,
+        bindings,
+        |text| {
+            (text.contains("Session ID ") && text.contains(" is already in use."))
+                || text.contains("Invalid session ID.")
+        },
+        first_non_empty_line,
+        "session id conflict",
+    )
 }
 
 fn is_launch_refusal_line(line: &str) -> bool {
@@ -545,14 +626,43 @@ pub(super) struct Finished {
 }
 
 impl Finished {
+    #[cfg(test)]
     pub(super) fn verify(&self, home: &std::path::Path, pin: Pin) -> Result<(), Error> {
-        Ok(session::verify_for(
+        Ok(session::verify_unretained(
             home,
             &self.session,
             pin.served,
             &self.calls,
             self.surface,
         )?)
+    }
+
+    pub(super) fn verify_turn(
+        &self,
+        home: &std::path::Path,
+        pin: Pin,
+        expected_session: Option<&str>,
+        pre: Option<session::PreTurn<'_>>,
+    ) -> Result<Option<session::HistoryProof>, Error> {
+        let Some(expected) = expected_session else {
+            session::verify_unretained(home, &self.session, pin.served, &self.calls, self.surface)?;
+            return Ok(None);
+        };
+        if self.session != expected {
+            return Err(session::Error::SessionMismatch {
+                first: expected.into(),
+                observed: self.session.clone(),
+            }
+            .into());
+        }
+        Ok(Some(session::verify_turn(
+            home,
+            &self.session,
+            pin.served,
+            &self.calls,
+            self.surface,
+            pre,
+        )?))
     }
 
     pub(super) fn telemetry(&self, model: &str) -> Map<String, Value> {
