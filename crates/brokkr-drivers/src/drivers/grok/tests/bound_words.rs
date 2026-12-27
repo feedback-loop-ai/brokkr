@@ -62,7 +62,9 @@ fn bound_word_grok() {
     let ok_stream = String::from_utf8(record("seat-hook-gate.ndjson")).unwrap();
     let ok_path = fixture.root.path().join("ok.ndjson");
     fs::write(&ok_path, &ok_stream).unwrap();
-    let history_line = assistant_history_line(SERVED);
+    let history_line = format!(
+        r#"{{"type":"assistant","content":"pong","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}}"}},{{"id":"call-7d75b13b-6464-42c0-b898-950405f05f33-1","name":"run_terminal_command","arguments":"{{\"command\":\"date\",\"description\":\"Print the current date\"}}"}},{{"id":"call-4ce4911a-cebe-4a92-8f24-0f11bc1e0fb8-2","name":"run_terminal_command","arguments":"{{\"command\":\"touch made.txt\",\"description\":\"Create empty made.txt file\"}}"}},{{"id":"call-b317472c-1a69-4994-9fc4-07ee4ca720ba-3","name":"run_terminal_command","arguments":"{{\"command\":\"ls -1 && touch chained.txt\",\"description\":\"List files then create chained.txt\"}}"}},{{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}}"}}]}}"#
+    );
     let ok_bin = write_script(
         fixture.root.path(),
         "fake-grok-ok",

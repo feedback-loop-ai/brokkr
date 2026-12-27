@@ -220,7 +220,7 @@ fn grok_first_provider_status_is_preserved_across_later_error_rows() {
             (crate::RefusalClass::RateLimit, Some(429)),
             "{err:?}"
         );
-        let refusal = refused(err, 1, &[]).refusal.unwrap();
+        let refusal = refused(err, 1, LaunchTerminal::Cold, &[]).refusal.unwrap();
         assert_eq!(
             (refusal.class(), refusal.status()),
             (crate::RefusalClass::RateLimit, Some(429))
@@ -430,14 +430,14 @@ fn assert_non_model_and_history_checks(pin: Pin, prefix: &[Vec<u8>], last: &[u8]
         fold_str_lines(&[msg_res], pin).finish(0, b"", &[]),
         Err(fold::Error::MalformedRow { line: 1, kind, .. }) if kind == "result"
     ));
-    let alias_hist = r#"{"type":"assistant","content":"ok","model_id":"grok-4.7","model_fingerprint":"fp","reasoning_effort":"high"}"#;
+    let alias_hist = "{\"type\":\"assistant\",\"content\":\"ok\",\"model_id\":\"grok-4.7\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\"}\n";
     assert!(matches!(
         session::check_history(alias_hist.as_bytes(), SERVED, &BTreeMap::new()),
         Err(session::Error::Model { observed, expected })
             if observed == "grok-4.7" && expected == SERVED
     ));
     let served_hist = format!(
-        r#"{{"type":"assistant","content":"ok","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high"}}"#
+        "{{\"type\":\"assistant\",\"content\":\"ok\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\"}}\n"
     );
     session::check_history(served_hist.as_bytes(), SERVED, &BTreeMap::new()).unwrap();
 }
@@ -566,7 +566,7 @@ fn grok_classifies_raw_stderr_before_masking_carried_text() {
             if first_line.contains("[secret:GROK_MARKER_SECRET]") && !first_line.contains("Not signed in.")),
         "{err:?}"
     );
-    let words = refused(err, 1, &bindings)
+    let words = refused(err, 1, LaunchTerminal::Cold, &bindings)
         .refusal
         .unwrap()
         .words()
@@ -933,7 +933,16 @@ fn grok_refusal_on_clean_exit_honors_delivered_result_file() {
 
     // Without a delivered result file: stays a pre-session refusal and keeps exit_code 0.
     let absent_fold = fold_str_lines(&[rec_403.trim()], default_pin());
-    let inv = settle(absent_fold, &plan, &clean_turn, &input, &[], &mut |_| {}).unwrap();
+    let inv = settle(
+        absent_fold,
+        &plan,
+        &clean_turn,
+        &input,
+        None,
+        &[],
+        &mut |_| {},
+    )
+    .unwrap();
     assert_eq!(inv.exit_code, 0);
     assert_eq!(inv.result_exists, Some(false));
     let refusal = inv
@@ -944,9 +953,17 @@ fn grok_refusal_on_clean_exit_honors_delivered_result_file() {
     // With a delivered result file on exit 0: the shared wall rejects pre-session fallback (parks as lost).
     fs::write(&result_path, r#"{"result":"complete"}"#).unwrap();
     let delivered_fold = fold_str_lines(&[rec_403.trim()], default_pin());
-    let err = settle(delivered_fold, &plan, &clean_turn, &input, &[], &mut |_| {})
-        .err()
-        .expect("delivered result behind 403 on exit 0 must not fall back as pre-session");
+    let err = settle(
+        delivered_fold,
+        &plan,
+        &clean_turn,
+        &input,
+        None,
+        &[],
+        &mut |_| {},
+    )
+    .err()
+    .expect("delivered result behind 403 on exit 0 must not fall back as pre-session");
     assert!(
         matches!(err, DriverError::MaskedGrok(ref msg) if msg.contains("permission-denied")),
         "{err:?}"

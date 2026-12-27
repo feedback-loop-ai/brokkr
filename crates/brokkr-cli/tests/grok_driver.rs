@@ -66,7 +66,7 @@ printf '%s\n' '{"toolName":"monitor","toolInputTruncated":false,"permissionMode"
 mkdir -p "$history"
 printf '%s' '{"type":"assistant","content":"ok","model_id":"' > "$history/chat_history.jsonl"
 printf '%s' "$(cat served)" >> "$history/chat_history.jsonl"
-printf '%s\n' '","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}"},{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}"}]}' >> "$history/chat_history.jsonl"
+printf '%s\n' '","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{"id":"call-155998a1-519a-45d7-b0b7-db16fe87ec99-0","name":"run_terminal_command","arguments":"{\"command\":\"ls -1\",\"description\":\"List files in the workspace\"}"},{"id":"call-7d75b13b-6464-42c0-b898-950405f05f33-1","name":"run_terminal_command","arguments":"{\"command\":\"date\",\"description\":\"Print the current date\"}"},{"id":"call-4ce4911a-cebe-4a92-8f24-0f11bc1e0fb8-2","name":"run_terminal_command","arguments":"{\"command\":\"touch made.txt\",\"description\":\"Create empty made.txt file\"}"},{"id":"call-b317472c-1a69-4994-9fc4-07ee4ca720ba-3","name":"run_terminal_command","arguments":"{\"command\":\"ls -1 && touch chained.txt\",\"description\":\"List files then create chained.txt\"}"},{"id":"call-4af450d2-fea6-43b2-b8f9-d74fca966f33-4","name":"write","arguments":"{\"file_path\":\"/var/tmp/probe-grok/work/seat---always-approve/note.txt\",\"content\":\"hi\"}"}]}' >> "$history/chat_history.jsonl"
 if [ ! -f skip-result ]; then printf '{"result":"complete"}' > result.json; fi
 cat stream.ndjson
 if [ -f child-stderr ]; then cat child-stderr >&2; fi
@@ -777,16 +777,16 @@ fn grok_driver_parks_delivered_refusal_and_refuses_session_switch() {
     let b3 = run_case(&switched_stream, None, None, false);
     assert_parked_case(&b3, "changed session id");
 
-    // D1: recorded 403 error row without cwd parks as lost even with exit 1 and no result file.
-    let mut rec_403_no_cwd: Value = serde_json::from_str(rec_403.trim()).unwrap();
-    rec_403_no_cwd.as_object_mut().unwrap().remove("cwd");
+    // D1: recorded 403 error row with an unrecorded extra field parks as lost even with exit 1.
+    let mut rec_403_extra: Value = serde_json::from_str(rec_403.trim()).unwrap();
+    rec_403_extra["unexpected"] = json!(true);
     let d1 = run_case(
-        &format!("{rec_403_no_cwd}\n"),
+        &format!("{rec_403_extra}\n"),
         None,
         Some(("child-exit", "1")),
         true,
     );
-    assert_parked_case(&d1, "could not be decoded");
+    assert_parked_case(&d1, "has unexpected key 'unexpected'");
 
     // D2: search_tool start refuses at that row with no checkpoint, even on exit 1.
     let iso = recording("iso-08-engine-agent-call.ndjson");
@@ -953,4 +953,76 @@ fn grok_driver_runs_boxed_hands_and_refuses_mcp_failure_or_extra_tools() {
     let three_tools = r#"[{"type":"function","function":{"name":"search_tool"}},{"type":"function","function":{"name":"use_tool"}},{"type":"function","function":{"name":"read_file"}}]"#;
     let extra_tools = run_boxed_case(&clean_events, three_tools);
     assert_parked_case(&extra_tools, "must be exactly [search_tool, use_tool]");
+}
+
+#[test]
+fn grok_driver_transcript_discovery_reads_kept_chat_history_and_refuses_symlinks_or_ambiguity() {
+    use brokkr_core::seat::{GROK_TRANSCRIPT_FILE, GROK_TRANSCRIPT_KIND};
+    use brokkr_view::transcript::{LegacyProvenance, TranscriptKind, Unavailable};
+    use brokkr_view::{Subject, Transcript};
+
+    let (_temp, root) = root();
+    let home = root.join("grok-home");
+    let uuid = "0193f5a0-0000-7000-8000-00000000b002";
+    let subject = Subject {
+        key: "work".into(),
+        run: "recorded-grok".into(),
+        reference: Some(Transcript {
+            kind: GROK_TRANSCRIPT_KIND.to_string(),
+            locator: uuid.to_string(),
+            home: home.to_string_lossy().into_owned(),
+        }),
+        provenance: LegacyProvenance::Other,
+        legacy_id: None,
+        tab: 0,
+        realm: None,
+        working: false,
+    };
+
+    // Absent home, home without .grok, and .grok without sessions -> NotFound
+    assert_eq!(
+        brokkr_cli::read_local(&subject, None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    fs::create_dir_all(&home).unwrap();
+    assert_eq!(
+        brokkr_cli::read_local(&subject, None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+    fs::create_dir_all(home.join(".grok")).unwrap();
+    assert_eq!(
+        brokkr_cli::read_local(&subject, None).unavailable,
+        Some(Unavailable::NotFound)
+    );
+
+    let sessions = home.join(".grok/sessions");
+    let session_dir = sessions.join("%2Fwork").join(uuid);
+    fs::create_dir_all(&session_dir).unwrap();
+    // Sibling workspace without this uuid and sibling SQLite file must be ignored safely.
+    fs::create_dir_all(sessions.join("%2Fempty-other")).unwrap();
+    fs::write(sessions.join("session_search.sqlite"), b"sqlite").unwrap();
+    let history_bytes = recording("session-store-l2-colour/chat_history.jsonl");
+    fs::write(session_dir.join(GROK_TRANSCRIPT_FILE), &history_bytes).unwrap();
+
+    let read = brokkr_cli::read_local(&subject, None);
+    assert_eq!(read.kind, Some(TranscriptKind::GrokSession));
+    assert_eq!(read.unavailable, None);
+    assert_eq!(read.turns.len(), 6);
+    assert_eq!(read.turns[5].blocks[1].text, "Teal.");
+
+    // Duplicate session in a second workspace directory refuses as AmbiguousSource.
+    let second_dir = sessions.join("%2Fother").join(uuid);
+    fs::create_dir_all(&second_dir).unwrap();
+    fs::write(second_dir.join(GROK_TRANSCRIPT_FILE), &history_bytes).unwrap();
+    let ambiguous = brokkr_cli::read_local(&subject, None);
+    assert_eq!(ambiguous.unavailable, Some(Unavailable::AmbiguousSource));
+    fs::remove_dir_all(sessions.join("%2Fother")).unwrap();
+
+    // Symlinked chat_history.jsonl refuses as UnsafePath.
+    let outside = root.join("outside.jsonl");
+    fs::write(&outside, &history_bytes).unwrap();
+    fs::remove_file(session_dir.join(GROK_TRANSCRIPT_FILE)).unwrap();
+    std::os::unix::fs::symlink(&outside, session_dir.join(GROK_TRANSCRIPT_FILE)).unwrap();
+    let symlinked = brokkr_cli::read_local(&subject, None);
+    assert_eq!(symlinked.unavailable, Some(Unavailable::UnsafePath));
 }

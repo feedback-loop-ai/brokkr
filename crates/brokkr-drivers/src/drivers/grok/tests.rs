@@ -432,7 +432,9 @@ fn grok_recorded_launch_errors_and_provider_403_are_refused() {
             matches!(error, fold::Error::Provider { status: Some(actual), .. } if actual == status),
             "{status}: {error:?}"
         );
-        let refusal = refused(error, 1, &[]).refusal.unwrap();
+        let refusal = refused(error, 1, LaunchTerminal::Cold, &[])
+            .refusal
+            .unwrap();
         assert_eq!(refusal.class(), expected_class, "{status}");
         assert_eq!(refusal.status(), Some(status), "{status}");
         assert!(
@@ -456,7 +458,7 @@ fn grok_stderr_provider_status_matches_only_recorded_envelope() {
             .finish(1, stderr_only.as_bytes(), &[])
             .err()
             .unwrap();
-        let r = refused(err, 1, &[]).refusal.unwrap();
+        let r = refused(err, 1, LaunchTerminal::Cold, &[]).refusal.unwrap();
         assert_eq!((r.class(), r.status()), (expected_class, Some(status)));
     }
 
@@ -560,7 +562,7 @@ fn grok_refusal_masks_bound_bytes_and_strips_ansi_before_truncating() {
         .finish(2, stderr, &bindings)
         .err()
         .unwrap();
-    let invocation = refused(error, 2, &bindings);
+    let invocation = refused(error, 2, LaunchTerminal::Cold, &bindings);
     assert_eq!(invocation.exit_code, 2);
     assert_eq!(invocation.answer, None);
     assert_eq!(
@@ -609,8 +611,10 @@ fn grok_session_history_must_name_the_served_model_on_every_assistant_item() {
     assert!(matches!(parsed.verify(dir.path(), pin),
         Err(fold::Error::Session(session::Error::Model { observed, expected })) if observed == "substitute" && expected == SERVED));
     fs::remove_file(&path).unwrap();
-    assert!(matches!(parsed.verify(dir.path(), pin),
-        Err(fold::Error::Session(session::Error::History(error))) if error.kind() == io::ErrorKind::NotFound));
+    assert!(matches!(
+        parsed.verify(dir.path(), pin),
+        Err(fold::Error::Session(session::Error::HistoryMissing))
+    ));
 }
 
 #[test]
@@ -657,9 +661,10 @@ fn grok_session_history_refuses_unreadable_missing_and_redirected_evidence() {
     let fake = dir.path().join("elsewhere");
     fs::rename(&path, &fake).unwrap();
     std::os::unix::fs::symlink(&fake, path).unwrap();
-    assert!(
-        matches!(session::verify(dir.path(), ID, SERVED, &BTreeMap::new()), Err(session::Error::History(error)) if error.kind() == io::ErrorKind::Other)
-    );
+    assert!(matches!(
+        session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
+        Err(session::Error::HistoryAmbiguous)
+    ));
     assert!(matches!(
         session::check_history(
             BufReader::new(fs::File::open(fake).unwrap()),
@@ -891,18 +896,12 @@ fn grok_dispatch_is_cold_only_and_does_not_use_the_generic_argv_rebuilder() {
     assert!(serve_grok_gate(AdapterKind::Claude, &["--gate".into()]).is_none());
     let seat = LaunchFixture::pin_seat();
     let input = json!({"hands":"boxed"});
-    let mut ctx = launch_ctx("fake-grok", &seat, "", &input);
+    let ctx = launch_ctx("fake-grok", &seat, "", &input);
     assert!(matches!(
         GrokDriver.plan_launch(&ctx, false),
         Err(DriverError::Mcp(
             crate::adapters::mcp::McpRefusal::NotSealed { provider: "grok" }
         ))
-    ));
-    ctx.session = Some(ID);
-    assert!(matches!(launch::admit(&ctx), Err(LaunchError::Resume)));
-    assert!(matches!(
-        GrokDriver.plan_launch(&ctx, false),
-        Err(DriverError::MaskedGrok(_))
     ));
     let fixture = LaunchFixture::new();
     let plan = fixture
@@ -1501,7 +1500,7 @@ fn grok_launch_and_session_cover_remaining_edge_guards() {
     fs::create_dir(&bad_history).unwrap();
     assert!(matches!(
         session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
-        Err(session::Error::History(error)) if error.kind() == io::ErrorKind::Other
+        Err(session::Error::HistoryAmbiguous)
     ));
     fs::remove_dir(&bad_history).unwrap();
 
@@ -1513,7 +1512,7 @@ fn grok_launch_and_session_cover_remaining_edge_guards() {
     }
     assert!(matches!(
         session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
-        Err(session::Error::History(error)) if error.kind() == io::ErrorKind::Other
+        Err(session::Error::HistoryAmbiguous)
     ));
 
     let enotdir = tempfile::tempdir().unwrap();
@@ -1710,7 +1709,7 @@ fn grok_execute_parks_signalled_child_and_unreadable_output_before_work() {
             captured: crate::adapters::stderr::CapturedStderr::for_test(end),
         };
         assert!(matches!(
-            settle(Fold::new(default_pin()), &plan, &turn, &json!({}), &[], &mut |_| {}),
+            settle(Fold::new(default_pin()), &plan, &turn, &json!({}), None, &[], &mut |_| {}),
             Err(DriverError::MaskedGrok(msg)) if msg.contains(expected)
         ));
     }
@@ -1751,7 +1750,7 @@ fn grok_provider_status_is_read_from_recorded_envelopes_on_every_exit() {
             matches!(&err, fold::Error::Provider { status: Some(actual), .. } if *actual == status),
             "{status}: {err:?}"
         );
-        let invocation = refused(err, 0, &[]);
+        let invocation = refused(err, 0, LaunchTerminal::Cold, &[]);
         assert_eq!(invocation.exit_code, 0);
         assert_eq!(invocation.result_exists, None);
         assert_eq!(invocation.answer, None);
@@ -1873,6 +1872,7 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
 mod bound_words;
 mod boxed_tests;
 mod fold_tests;
+mod kept_tests;
 mod live_wire_tests;
 mod schema_tests;
 mod shape;

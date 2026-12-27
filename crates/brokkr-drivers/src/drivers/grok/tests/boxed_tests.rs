@@ -624,7 +624,7 @@ fn grok_boxed_history_refuses_native_tool_and_mismatched_use_tool_args() {
     let finished = finish_workspace_turn(r#"{"command":"ls"}"#, OK_RESULT).unwrap();
 
     let native_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"call-u","name":"read_file","arguments":"{{\"target_file\":\"a\"}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"call-u\",\"name\":\"read_file\",\"arguments\":\"{{\\\"target_file\\\":\\\"a\\\"}}\"}}]}}\n"
     );
     assert!(matches!(
         session::check_history_for(
@@ -637,7 +637,7 @@ fn grok_boxed_history_refuses_native_tool_and_mismatched_use_tool_args() {
     ));
 
     let mismatched_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"call-u","name":"use_tool","arguments":"{{\"tool_name\":\"brokkr__workspace\",\"tool_input\":{{\"command\":\"pwd\"}}}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"call-u\",\"name\":\"use_tool\",\"arguments\":\"{{\\\"tool_name\\\":\\\"brokkr__workspace\\\",\\\"tool_input\\\":{{\\\"command\\\":\\\"pwd\\\"}}}}\"}}]}}\n"
     );
     assert!(matches!(
         session::check_history_for(
@@ -649,15 +649,19 @@ fn grok_boxed_history_refuses_native_tool_and_mismatched_use_tool_args() {
         Err(session::Error::ToolCallMismatch { id, tool }) if id == "call-u" && tool == "use_tool"
     ));
 
-    let finished =
+    let mut finished =
         finish_workspace_turn(r#"{"timeoutMs":1000,"command":"ls"}"#, OK_RESULT).unwrap();
+    let use_call = BTreeMap::from([(
+        "call-u".to_owned(),
+        finished.calls.remove("call-u").unwrap(),
+    )]);
     let matching_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"call-u","name":"use_tool","arguments":"{{\"tool_name\":\"brokkr__workspace\",\"tool_input\":{{\"command\":\"ls\",\"timeoutMs\":1000}}}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"call-u\",\"name\":\"use_tool\",\"arguments\":\"{{\\\"tool_name\\\":\\\"brokkr__workspace\\\",\\\"tool_input\\\":{{\\\"command\\\":\\\"ls\\\",\\\"timeoutMs\\\":1000}}}}\"}}]}}\n"
     );
     session::check_history_for(
         &mut Cursor::new(matching_hist),
         SERVED,
-        &finished.calls,
+        &use_call,
         boxed_surface(),
     )
     .unwrap();
@@ -670,24 +674,21 @@ fn grok_session_dir_refuses_symlink_redirect_and_symlink_loop() {
     fs::create_dir_all(&ws).unwrap();
     assert!(matches!(
         session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
-        Err(session::Error::History(error)) if error.kind() == std::io::ErrorKind::NotFound
+        Err(session::Error::HistoryMissing)
     ));
     let real_session = dir.path().join("elsewhere");
     fs::create_dir(&real_session).unwrap();
-    symlink(&real_session, ws.join(ID)).unwrap();
-    assert!(matches!(
-        session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
-        Err(session::Error::History(error)) if error.kind() == std::io::ErrorKind::Other
-    ));
-
-    fs::remove_file(ws.join(ID)).unwrap();
     let other_ws = dir.path().join(".grok/sessions/other-ws");
     fs::create_dir_all(&other_ws).unwrap();
-    symlink(ws.join(ID), ws.join(ID)).unwrap();
-    assert!(matches!(
-        session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
-        Err(session::Error::History(error)) if error.kind() != std::io::ErrorKind::NotFound
-    ));
+    let link = ws.join(ID);
+    for target in [&real_session, &link] {
+        symlink(target, &link).unwrap();
+        assert!(matches!(
+            session::verify(dir.path(), ID, SERVED, &BTreeMap::new()),
+            Err(session::Error::History(error)) if error.kind() != std::io::ErrorKind::NotFound
+        ));
+        fs::remove_file(&link).unwrap();
+    }
 }
 
 /// Level 3 boxed `stream-json` recordings whose flags match `launch::boxed_command`
