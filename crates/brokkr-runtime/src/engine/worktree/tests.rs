@@ -1682,4 +1682,61 @@ fn worktree_helpers_cover_unanswered_pin_preflight_and_ro_guard_mismatches() {
     );
 }
 
+#[test]
+fn worktree_probe_and_pin_error_edges() {
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let dir = tempfile::tempdir().unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let repo = dir.path().join("repo-edges");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("edge.txt"), "edge\n").unwrap();
+    let _head = git_commit(&repo, "init");
+
+    assert_eq!(
+        checkout_pin_error(GitPinError::Io {
+            path: brokkr_hands::hands::CanonicalPath::of(&repo).unwrap(),
+            kind: std::io::ErrorKind::NotFound,
+            errno: None,
+            detail: "gone".into(),
+        }),
+        CheckoutError::NO_DIRECTORY
+    );
+    assert!(!same_canonical_dir(&repo, other.as_os_str().as_bytes()));
+
+    let ok_out = Output {
+        status: ExitStatus::from_raw(0),
+        stdout: b".git\n".to_vec(),
+        stderr: Vec::new(),
+    };
+    assert_eq!(classify_missing_git_dir(Ok(ok_out), false), None);
+
+    let failed = Output {
+        status: ExitStatus::from_raw(128 << 8),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    };
+    assert_eq!(
+        probe_missing_candidate_with(|args| {
+            if args.first() == Some(&"rev-parse") {
+                Ok(failed.clone())
+            } else {
+                Err(std::io::Error::other("symref boom"))
+            }
+        }),
+        MissingCandidateProbe::Unreadable
+    );
+
+    let pinned = resolve_checkout_pin(&repo, GitTrust::Ownership)
+        .unwrap()
+        .unwrap();
+    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    assert_eq!(
+        probe_missing_candidate_pinned(&repo, GitTrust::Ownership, &pinned),
+        MissingCandidateProbe::Unreadable
+    );
+}
+
 mod stalled;

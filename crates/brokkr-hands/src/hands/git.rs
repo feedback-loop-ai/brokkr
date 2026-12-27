@@ -719,18 +719,3 @@ pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Opt
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod coverage_c_tests {
-    use super::*;
-
-    #[test]
-    fn git_dirs_with_returns_none_when_common_dir_question_returns_none() {
-        let result = git_dirs_with(|question| match question {
-            "--git-dir" => Ok(Some(b"/tmp/repo/.git\n".to_vec())),
-            "--git-common-dir" => Ok(None),
-            other => panic!("unexpected question {other}"),
-        });
-        assert_eq!(result, Ok((None, None)));
-    }
-}

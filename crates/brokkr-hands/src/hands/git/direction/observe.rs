@@ -470,14 +470,7 @@ impl<'a> Observer<'a> {
                 self.visit_data_link(path, &meta, &spelled_child, owner, place)
             }
             Classified::Descend(Scope::Store) => {
-                let content = Place::new(place.phase, place.repository, RecordClass::Content);
-                self.record(
-                    canonical_entry(path),
-                    Record::Present,
-                    None,
-                    owner.clone(),
-                    content,
-                )?;
+                self.record_present(path, owner, place)?;
                 let repo_owner = BudgetOwner::Repository(spelled.to_path_buf());
                 self.observe_alternates(&spelled_child, owner.clone(), place, &repo_owner)
             }
@@ -539,6 +532,16 @@ impl<'a> Observer<'a> {
                 true,
             );
         }
+        self.record_present(path, owner, place)?;
+        self.walk_children(path, spelled_child, child_scope, owner, place)
+    }
+
+    fn record_present(
+        &mut self,
+        path: &Path,
+        owner: &BudgetOwner,
+        place: Place,
+    ) -> Result<(), GitPinError> {
         let content = Place::new(place.phase, place.repository, RecordClass::Content);
         self.record(
             canonical_entry(path),
@@ -546,8 +549,7 @@ impl<'a> Observer<'a> {
             None,
             owner.clone(),
             content,
-        )?;
-        self.walk_children(path, spelled_child, child_scope, owner, place)
+        )
     }
 
     fn visit_module(
@@ -569,14 +571,7 @@ impl<'a> Observer<'a> {
                 true,
             );
         }
-        let content = Place::new(place.phase, place.repository, RecordClass::Content);
-        self.record(
-            canonical_entry(path),
-            Record::Present,
-            None,
-            owner.clone(),
-            content,
-        )?;
+        self.record_present(path, owner, place)?;
         self.walk_children(path, spelled_child, Scope::Modules, owner, place)
     }
 

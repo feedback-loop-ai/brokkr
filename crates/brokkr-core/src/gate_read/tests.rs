@@ -563,6 +563,7 @@ fn gate_read_record_round_trip_and_refusals() {
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "changed_files": []}}),
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "changed_files_total": 0}}),
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "standing_findings": []}}),
+        json!({"gate_read": {"mode": "full", "trigger": "first_visit", "carried_findings": []}}),
         json!({"gate_read": {"mode": "delta", "trigger": "first_visit", "since_head": HEAD_A, "current_head": HEAD_B, "changed_files": [], "changed_files_total": 0, "standing_findings": []}}),
         json!({"gate_read": {"mode": "delta", "since_head": HEAD_A}}),
         json!({"gate_read": {"mode": "delta", "since_head": HEAD_A, "current_head": HEAD_B, "changed_files": ["a.rs", "b.rs"], "changed_files_total": 1, "standing_findings": []}}),

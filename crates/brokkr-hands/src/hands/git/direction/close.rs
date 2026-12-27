@@ -277,6 +277,26 @@ fn worktree_additions_allowed(
 
 /// Scan the armed content roots again, opening no file and following no
 /// symlink. The observer keeps the entries and what it could not scan.
+fn observe_saved_root(
+    observer: &mut Observer<'_>,
+    root: &super::ContentRoot,
+) -> Result<(), GitPinError> {
+    let class = if root.is_root_git {
+        super::record::RecordClass::Entry
+    } else {
+        super::record::RecordClass::Content
+    };
+    let place = super::observe::Place::new(root.phase, root.repository, class);
+    observer.start_content_root(
+        &root.root,
+        &root.spelled,
+        root.scope,
+        root.owner.clone(),
+        place,
+        root.is_root_git,
+    )
+}
+
 fn fresh_content(manifest: &DirectionManifest) -> Result<Observer<'static>, GitPinError> {
     let mut observer = Observer::dry();
     for root in &manifest.content_roots {
@@ -286,21 +306,7 @@ fn fresh_content(manifest: &DirectionManifest) -> Result<Observer<'static>, GitP
         ) {
             continue;
         }
-        let class = if root.is_root_git {
-            super::record::RecordClass::Entry
-        } else {
-            super::record::RecordClass::Content
-        };
-        let place = super::observe::Place::new(root.phase, root.repository, class);
-        let owner = root.owner.clone();
-        observer.start_content_root(
-            &root.root,
-            &root.spelled,
-            root.scope,
-            owner,
-            place,
-            root.is_root_git,
-        )?;
+        observe_saved_root(&mut observer, root)?;
     }
     Ok(observer)
 }

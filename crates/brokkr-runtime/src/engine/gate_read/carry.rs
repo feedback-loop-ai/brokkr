@@ -281,6 +281,13 @@ mod tests {
         stamp_follow_ups(&mut result, vec![f1, f2.clone()]);
         assert_eq!(
             result.get("follow_ups"),
+            Some(&serde_json::to_value([f2.clone()]).unwrap())
+        );
+
+        let mut without_findings = Map::new();
+        stamp_follow_ups(&mut without_findings, vec![f2.clone()]);
+        assert_eq!(
+            without_findings.get("follow_ups"),
             Some(&serde_json::to_value([f2]).unwrap())
         );
     }

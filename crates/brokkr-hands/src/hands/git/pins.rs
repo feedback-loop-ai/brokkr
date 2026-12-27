@@ -268,6 +268,20 @@ impl GitPins {
         self.arm_direction_observed(git, &observed)
     }
 
+    fn ask_discovery_in(
+        &self,
+        git: &GitEnvironment,
+        observed: &ObservedEnv<'_>,
+    ) -> Result<DiscoveryAnswers, GitPinError> {
+        ask_discovery(
+            &self.cwd,
+            self.worktree.as_deref(),
+            self.trust,
+            git,
+            observed,
+        )
+    }
+
     fn arm_direction_observed(
         &mut self,
         git: &GitEnvironment,
@@ -278,13 +292,7 @@ impl GitPins {
         };
         let discovery = match &self.discovery {
             Some(answers) => answers.clone(),
-            None => ask_discovery(
-                &self.cwd,
-                self.worktree.as_deref(),
-                self.trust,
-                git,
-                observed,
-            )?,
+            None => self.ask_discovery_in(git, observed)?,
         };
         self.direction = Some(DirectionManifest::observe_for_pin(
             git_dir,

@@ -629,12 +629,7 @@ impl<'a> Discovery<'a> {
             return Ok(());
         };
         let own_config = canonical_entry(&region.common_dir.join("config"));
-        let own_git_config = canonical_entry(
-            &CanonicalPath::of(&region.git_dir)
-                .map(CanonicalPath::into_path)
-                .unwrap_or_else(|_| region.git_dir.clone())
-                .join("config"),
-        );
+        let own_git_config = canonical_entry(&canonical_entry(&region.git_dir).join("config"));
         if node_canonical != own_config && node_canonical != own_git_config {
             return Ok(());
         }
@@ -705,13 +700,11 @@ pub(in crate::hands::git) fn discover(
         discovery.enqueue(system, ConfigReader::Shared)?;
     }
     for region in regions {
-        discovery.enqueue(
-            region.common_dir.join("config"),
-            ConfigReader::Region(region.top.clone()),
-        )?;
+        let reader = ConfigReader::Region(region.top.clone());
+        discovery.enqueue(region.common_dir.join("config"), reader.clone())?;
         let common_worktree = region.common_dir.join("config.worktree");
         if common_worktree.try_exists().unwrap_or(false) {
-            discovery.enqueue(common_worktree, ConfigReader::Region(region.top.clone()))?;
+            discovery.enqueue(common_worktree, reader)?;
         }
     }
     for module in held {

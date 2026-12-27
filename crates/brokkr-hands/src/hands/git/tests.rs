@@ -2259,3 +2259,13 @@ fn pins_public_entry_points_cover_bare_expected_dirs_and_commondir_refusals() {
         }
     );
 }
+
+#[test]
+fn git_dirs_with_returns_none_when_common_dir_question_returns_none() {
+    let result = super::git_dirs_with(|question| match question {
+        "--git-dir" => Ok(Some(b"/tmp/repo/.git\n".to_vec())),
+        "--git-common-dir" => Ok(None),
+        other => panic!("unexpected question {other}"),
+    });
+    assert_eq!(result, Ok((None, None)));
+}

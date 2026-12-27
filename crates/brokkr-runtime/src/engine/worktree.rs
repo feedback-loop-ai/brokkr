@@ -174,6 +174,17 @@ pub(super) fn preflight_content_filters(
     })
 }
 
+fn checkout_pin_error(error: GitPinError) -> CheckoutError {
+    match error {
+        GitPinError::Io {
+            kind: std::io::ErrorKind::NotFound,
+            ..
+        } => CheckoutError::NO_DIRECTORY,
+        GitPinError::Unanswered { cause, .. } => CheckoutError::Unanswered(cause),
+        _ => CheckoutError::Refused,
+    }
+}
+
 /// Resolve the checkout pin when `repo` lies in a Git repository: `Ok(None)`
 /// when no local `.git` entry marks a repository, `Ok(Some)` when pinned, and
 /// a refusal when an entry exists but cannot be pinned.
@@ -181,15 +192,7 @@ pub(super) fn resolve_checkout_pin(
     repo: &Path,
     trust: GitTrust,
 ) -> Result<Option<PinnedCheckout>, CheckoutError> {
-    let pins = match resolve_pins(repo, trust) {
-        Ok(pins) => pins,
-        Err(GitPinError::Io {
-            kind: std::io::ErrorKind::NotFound,
-            ..
-        }) => return Err(CheckoutError::NO_DIRECTORY),
-        Err(GitPinError::Unanswered { cause, .. }) => return Err(CheckoutError::Unanswered(cause)),
-        Err(_) => return Err(CheckoutError::Refused),
-    };
+    let pins = resolve_pins(repo, trust).map_err(checkout_pin_error)?;
     if !pins.is_repository() {
         // A `.git` entry anywhere between the operated directory and the
         // filesystem root while Git resolves no repository (for example a
@@ -200,7 +203,7 @@ pub(super) fn resolve_checkout_pin(
         }
         return Ok(None);
     }
-    if pins.toplevel().is_none() || pins.git_dir().is_none() || pins.common_dir().is_none() {
+    if pins.toplevel().is_none() {
         return Err(CheckoutError::Refused);
     }
     Ok(Some(PinnedCheckout { pins }))

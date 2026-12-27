@@ -97,12 +97,7 @@ pub(crate) fn trim_trailing_line_endings(mut bytes: &[u8]) -> &[u8] {
 pub(crate) fn resolve_git_common_dir(repo: &Path) -> Result<PathBuf, BundleError> {
     let raw = git_cmd_bytes(repo, &["rev-parse", "--git-common-dir"], None)?;
     let trimmed = Path::new(OsStr::from_bytes(trim_trailing_line_endings(&raw)));
-    let common_dir = if trimmed.is_absolute() {
-        trimmed.to_path_buf()
-    } else {
-        repo.join(trimmed)
-    };
-    Ok(common_dir.canonicalize()?)
+    Ok(repo.join(trimmed).canonicalize()?)
 }
 
 /// Resolve the common Git object store for `repo`.
