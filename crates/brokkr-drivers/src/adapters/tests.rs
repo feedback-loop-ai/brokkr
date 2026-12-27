@@ -152,7 +152,11 @@ mod decision_0114a;
 mod decision_0114b;
 mod decision_0114c;
 pub(super) mod decision_0114d;
-pub(super) use decision_0114b::words as bound_words;
+pub(crate) use decision_0114a::{drive_seat, Driven};
+pub(crate) use decision_0114b::{
+    assert_masked_text, assert_seat_bound_word_outcome, assert_seat_refusal_guarded,
+    assert_seat_wire_guarded, words as bound_words, BoundWordCheck,
+};
 #[cfg(unix)]
 mod seat_git;
 use codex_isolation::{

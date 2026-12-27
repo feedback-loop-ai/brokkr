@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::launch::Pin;
+mod bound_words;
 mod corpus;
 mod host_temp;
 mod live_tools;
@@ -807,32 +808,22 @@ fn audit_refuses_monitor_and_workflow_calls_even_without_bash() {
     }
 }
 
-#[test]
-fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn stage_muse_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let auth = root.join(".config/muse/auth.json");
     fs::create_dir_all(auth.parent().unwrap()).unwrap();
     fs::write(&auth, "{}").unwrap();
-    fs::write(
-        root.join("stream.ndjson"),
-        recording("seat-hook-gate-updated.stdout"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("session.jsonl"),
-        recording("seat-hook-gate-updated.session.jsonl"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("export.json"),
-        recording("seat-hook-gate-updated.export.json"),
-    )
-    .unwrap();
+    for (file, name) in [
+        ("stream.ndjson", "seat-hook-gate-updated.stdout"),
+        ("session.jsonl", "seat-hook-gate-updated.session.jsonl"),
+        ("export.json", "seat-hook-gate-updated.export.json"),
+        ("err400.ndjson", "cap-provider-error-400.ndjson"),
+        ("err400.stderr", "cap-provider-error-400.stderr"),
+    ] {
+        fs::write(root.join(file), recording(name)).unwrap();
+    }
     let decisions = recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
     fs::write(root.join("decisions.jsonl"), decisions).unwrap();
-
-    let fake = executable(
+    executable(
         root,
         "fake-muse",
         &format!(
@@ -856,7 +847,14 @@ cp session.jsonl "$d/session.jsonl"
 cat stream.ndjson
 "#
         ),
-    );
+    )
+}
+
+#[test]
+fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = stage_muse_fixture(root);
     let extra = strings(&[MODEL_FLAG, PIN, EFFORT_FLAG, "low", gate::GRANTS_FLAG, "ls"]);
     let seat = SeatArgv::parse_for(AdapterKind::Muse, &extra);
     let input = json!({"workdir": root, "scratch_dir": root.join("scratch")});
@@ -893,16 +891,6 @@ cat stream.ndjson
     );
 
     // Recorded HTTP 400 before any model output becomes a typed PreSessionRefusal.
-    fs::write(
-        root.join("err400.ndjson"),
-        recording("cap-provider-error-400.ndjson"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("err400.stderr"),
-        recording("cap-provider-error-400.stderr"),
-    )
-    .unwrap();
     fs::write(root.join("fail400"), "").unwrap();
     let (refused, emitted) = exec_turn(Vec::new());
     assert_pre_session_refusal(refused, emitted, Some(400), "API error 400");

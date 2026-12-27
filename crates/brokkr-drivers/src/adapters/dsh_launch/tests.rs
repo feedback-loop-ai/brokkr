@@ -282,17 +282,17 @@ fn the_between_lines_poll_settles_only_a_named_unsettled_offer() {
     let mut pending = DshRootWatch::new(&launch, Transcript::dsh(&launch.home));
     assert!(pending.confirming());
     assert!(!pending.settled);
-    pending.named_offer_display = Some("session-1".into());
+    pending.named_offer = Some(CapturedId::from_offered("session-1"));
     assert_eq!(poll_once(&launch, &mut pending), (false, 1));
 
     // An offer the init event has not named has nothing to settle.
     let mut unnamed = DshRootWatch::new(&launch, Transcript::dsh(&launch.home));
-    unnamed.named_offer_display = None;
+    unnamed.named_offer = None;
     assert_eq!(poll_once(&launch, &mut unnamed), (false, 0));
 
     // A settled watch is terminal: no later idle tick revisits it.
     let mut settled = DshRootWatch::new(&launch, Transcript::dsh(&launch.home));
-    settled.named_offer_display = Some("session-1".into());
+    settled.named_offer = Some(CapturedId::from_offered("session-1"));
     settled.refuse();
     assert_eq!(poll_once(&launch, &mut settled), (false, 0));
 

@@ -1869,6 +1869,7 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
     }
 }
 
+mod bound_words;
 mod fold_tests;
 mod live_wire_tests;
 mod schema_tests;

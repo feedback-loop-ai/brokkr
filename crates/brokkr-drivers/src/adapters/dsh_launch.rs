@@ -358,10 +358,7 @@ impl DshStreamState<'_> {
         if !self.probe.requested() {
             return false;
         }
-        if self.watch.confirming()
-            && self.watch.named_offer_display.is_some()
-            && !self.watch.settled
-        {
+        if self.watch.confirming() && self.watch.named_offer.is_some() && !self.watch.settled {
             self.settle(DshStreamLine::Idle, emit, observer);
         }
         self.drain(emit)

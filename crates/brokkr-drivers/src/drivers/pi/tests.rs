@@ -86,6 +86,7 @@ macro_rules! replay {
     };
 }
 
+mod bound_words;
 mod ultra;
 
 fn answer(invocation: &Invocation) -> &str {
