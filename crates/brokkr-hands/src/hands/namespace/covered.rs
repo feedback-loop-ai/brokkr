@@ -212,5 +212,20 @@ mod tests {
             namespace.shows(Path::new("/unmapped/objects"), |_| true),
             None
         );
+        // A lower overlay layer is visible when its host path is present.
+        namespace.overlay(
+            Path::new("/overlay/lower"),
+            "/overlay/target",
+            Vec::new(),
+            Default::default(),
+        );
+        assert_eq!(
+            namespace.shows(Path::new("/overlay/target/sub"), |_| true),
+            Some(PathBuf::from("/overlay/lower/sub"))
+        );
+        assert_eq!(
+            namespace.shows(Path::new("/overlay/target/sub"), |_| false),
+            None
+        );
     }
 }

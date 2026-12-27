@@ -109,3 +109,19 @@ pub(super) fn query(
         stage,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_index_surfaces_non_not_found_io_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let regular = dir.path().join("not-a-dir");
+        std::fs::write(&regular, "x").unwrap();
+        assert!(matches!(
+            inspect_index(&regular),
+            Err(GitPinError::Io { .. })
+        ));
+    }
+}

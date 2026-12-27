@@ -505,16 +505,14 @@ fn git_entry_mounts(
     let mut seen = std::collections::BTreeSet::new();
     let mut bound_parents = std::collections::BTreeSet::new();
     for dir in [git.dir().path(), git.common().path()] {
-        if dir == dot_git.as_path()
-            || !dir.starts_with(worktree)
-            || !seen.insert(dir.to_path_buf())
+        let Ok(rest) = dir.strip_prefix(worktree) else {
+            continue;
+        };
+        if !seen.insert(dir.to_path_buf())
             || !std::fs::symlink_metadata(dir).is_ok_and(|meta| meta.is_dir())
         {
             continue;
         }
-        let Ok(rest) = dir.strip_prefix(worktree) else {
-            continue;
-        };
         // Self-bind each parent directory inside the worktree, shallowest
         // first and before the git directory bind, so renaming a parent of
         // an in-worktree git dir returns EBUSY in the box.
@@ -736,13 +734,12 @@ fn refuse_alternates_not_shown(
                 continue;
             }
             let spelling = super::super::git::route::NextStepFile::Alternates.target(&file, &raw);
-            let Ok(meta) = std::fs::metadata(&spelling) else {
+            let Ok(canonical) = std::fs::canonicalize(&spelling) else {
                 continue;
             };
-            if !meta.is_dir() {
+            if !canonical.is_dir() {
                 continue;
             }
-            let canonical = std::fs::canonicalize(&spelling).unwrap_or_else(|_| spelling.clone());
             let box_path = box_path_of(sealed, workdir, &canonical);
             let shown = namespace
                 .shows(&box_path, present)
@@ -919,6 +916,8 @@ impl Boxed {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+mod coverage_c_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod direction_box_tests;
 /// Linux only: on macOS `/tmp` is a link to `/private/tmp`, so a sealed

@@ -82,3 +82,45 @@ fn an_unanswered_cause_survives_as_an_io_error() {
         assert_eq!((error.kind(), kept), (kind, Some(&cause)));
     }
 }
+
+#[test]
+fn diagnostic_drain_and_signal_failure_paths() {
+    struct FailingRead;
+    impl Read for FailingRead {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::new(ErrorKind::BrokenPipe, "pipe broke"))
+        }
+    }
+    assert_eq!(
+        diagnostic(FailingRead),
+        Err(Unanswered::ReadFailed(ErrorKind::BrokenPipe))
+    );
+
+    let unspawnable = || std::thread::Builder::new().stack_size(1 << 60);
+    let refused = unspawnable().spawn(|| ()).unwrap_err().kind();
+    let (stop, stopped) = mpsc::channel();
+    let drain: Drain<Vec<u8>> =
+        Drain::start_with(unspawnable(), Unsettled::Stdout, stop, || Ok(Vec::new()));
+    assert!(stopped.try_recv().is_ok());
+    assert_eq!(
+        drain.finish(Instant::now() + DRAIN),
+        Ok(Err(Unanswered::ReadFailed(refused)))
+    );
+
+    let (_keep_tx, keep_rx) = mpsc::channel::<()>();
+    let (stop2, _) = mpsc::channel();
+    let stuck: Drain<Vec<u8>> = Drain::start(Unsettled::Stderr, stop2, move || {
+        let _ = keep_rx.recv();
+        Ok(Vec::new())
+    });
+    assert_eq!(
+        stuck.finish(Instant::now()),
+        Err(Unanswered::Unsettled(Unsettled::Stderr))
+    );
+
+    let killed = bounded_output(Command::new("sh").args(["-c", "kill -9 $$"]));
+    assert_eq!(
+        killed,
+        Err(Unanswered::Failed(ExitStatusKind::Signal(libc::SIGKILL)))
+    );
+}

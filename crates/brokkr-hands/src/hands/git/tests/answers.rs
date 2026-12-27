@@ -255,7 +255,43 @@ fn alternates_decode_the_path_quoted_by_git() {
         ("alternate: \"/\\x\"\n", AnswerShape::UnknownLine),
         ("alternate: \"/\\08a\"\n", AnswerShape::UnknownLine),
         ("alternate: \"/a\"b\"\n", AnswerShape::UnknownLine),
+        ("key: \n", AnswerShape::UnknownLine),
+        (": value\n", AnswerShape::UnknownLine),
     ] {
         assert_eq!(CountObjects::parse(bad.as_bytes()), Err(shape));
+    }
+}
+
+#[test]
+fn index_stage_rejects_empty_fields_and_invalid_headers() {
+    let oid40 = "0123456789abcdef0123456789abcdef01234567";
+    let bad_oid_hex = "0123456789abcdef0123456789abcdef0123456g";
+    for (raw, shape) in [
+        (
+            format!("100644 {oid40} 0\t\0"),
+            AnswerShape::IncompleteRecord,
+        ),
+        ("100644  0\ta\0".to_string(), AnswerShape::IncompleteRecord),
+        (
+            format!("100644 {oid40} \ta\0"),
+            AnswerShape::IncompleteRecord,
+        ),
+        (
+            format!("100644 {oid40} 0 extra\ta\0"),
+            AnswerShape::UnknownLine,
+        ),
+        (format!("10064 {oid40} 0\ta\0"), AnswerShape::UnknownLine),
+        (format!("100648 {oid40} 0\ta\0"), AnswerShape::UnknownLine),
+        (
+            "100644 deadbeef 0\ta\0".to_string(),
+            AnswerShape::UnknownLine,
+        ),
+        (
+            format!("100644 {bad_oid_hex} 0\ta\0"),
+            AnswerShape::UnknownLine,
+        ),
+        (format!("100644 {oid40} 4\ta\0"), AnswerShape::UnknownLine),
+    ] {
+        assert_eq!(IndexStage::parse(raw.as_bytes()), Err(shape), "raw={raw:?}");
     }
 }

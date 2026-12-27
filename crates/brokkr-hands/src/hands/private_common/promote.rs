@@ -516,19 +516,17 @@ impl PreparedIndex {
 fn refresh_blocked_by_content_filter(program: &str, scope: &GitScope) -> Result<bool, StoreError> {
     let git_dir = scope.git_dir.to_string_lossy().into_owned();
     let work_tree = scope.workspace.to_string_lossy().into_owned();
-    let listed = git_bytes(
-        program,
-        &[
-            "--git-dir",
-            &git_dir,
-            "--work-tree",
-            &work_tree,
-            "config",
-            "--show-scope",
-            "--null",
-            "--list",
-        ],
-    )?;
+    let args = [
+        "--git-dir",
+        &git_dir,
+        "--work-tree",
+        &work_tree,
+        "config",
+        "--show-scope",
+        "--null",
+        "--list",
+    ];
+    let listed = git_bytes(program, &args)?;
     let listed =
         crate::hands::ConfigListing::guard(&listed).map_err(|shape| StoreError::GitFailed {
             args: vec!["config".into()],
@@ -637,3 +635,30 @@ fn prepare_merged_index(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_c_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn refresh_blocked_surfaces_git_and_malformed_config_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = GitScope {
+            git_dir: dir.path().join(".git"),
+            common_dir: dir.path().join(".git"),
+            workspace: dir.path().to_path_buf(),
+        };
+        assert!(matches!(
+            refresh_blocked_by_content_filter("false", &scope),
+            Err(StoreError::GitFailed { .. })
+        ));
+
+        let fake_git = dir.path().join("fake-git.sh");
+        std::fs::write(&fake_git, "#!/bin/sh\nprintf 'malformed-without-nul'\n").unwrap();
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err =
+            refresh_blocked_by_content_filter(fake_git.to_str().unwrap(), &scope).unwrap_err();
+        assert!(matches!(err, StoreError::GitFailed { .. }));
+    }
+}

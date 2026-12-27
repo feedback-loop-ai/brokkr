@@ -71,3 +71,19 @@ pub fn with_launch_attempts<T>(body: impl FnOnce() -> T) -> (T, Vec<LaunchAttemp
     std::mem::forget(_guard);
     (result, attempts)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_launch_attempts_restores_stack_on_unwind() {
+        let panicked = std::panic::catch_unwind(|| {
+            let _ = with_launch_attempts(|| panic!("unwind attempt guard"));
+        });
+        assert!(panicked.is_err());
+        let (value, attempts) = with_launch_attempts(|| 42);
+        assert_eq!(value, 42);
+        assert!(attempts.is_empty());
+    }
+}

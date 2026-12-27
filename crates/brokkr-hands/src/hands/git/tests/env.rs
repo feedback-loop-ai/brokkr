@@ -190,3 +190,26 @@ fn first_variable_precedes_the_primary_commondir() {
         })
     );
 }
+
+#[test]
+fn classify_env_index_edge_cases_and_debug_format() {
+    assert_eq!(
+        classify_env(OsStr::new("GIT_CONFIG_KEY_00")),
+        GitEnvVar::OtherGit
+    );
+    assert_eq!(
+        classify_env(OsStr::new("GIT_CONFIG_KEY_1a")),
+        GitEnvVar::OtherGit
+    );
+    assert_eq!(
+        classify_env(OsStr::new("GIT_CONFIG_KEY_0")),
+        GitEnvVar::CommandScope(CommandScopeVar::Key(0))
+    );
+    assert_eq!(
+        classify_env(OsStr::new("GIT_CONFIG_KEY_10")),
+        GitEnvVar::CommandScope(CommandScopeVar::Key(10))
+    );
+    let debug = format!("{:?}", GitEnvironment::capture());
+    assert!(debug.contains("GitEnvironment"));
+    assert!(debug.contains("program"));
+}

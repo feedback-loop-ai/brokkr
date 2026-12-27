@@ -167,7 +167,7 @@ fn file_deadlines_identify_the_listing_and_stop_at_first_failure() {
         ),
     ] {
         let seen = RefCell::new(Vec::new());
-        let error = check_file_with(&config, |invocation, limits| {
+        let error = check_file_with(&config, &|invocation, limits| {
             seen.borrow_mut().push(invocation.question());
             if failed == Listing::OwnFile {
                 Ran::Unanswered(Unanswered::Deadline)
@@ -638,4 +638,143 @@ fn a_reported_worktree_origin_refuses_step_two_at_its_own_path() {
             Question::Route(RouteQuestion::ConfigList),
         ]
     );
+}
+
+#[test]
+fn unanswered_deadline_maps_to_timed_out_and_var_global_answers_checked() {
+    for (cause, expected) in [
+        (
+            Unanswered::NotStarted(io::ErrorKind::NotFound),
+            io::ErrorKind::NotFound,
+        ),
+        (
+            Unanswered::ReadFailed(io::ErrorKind::BrokenPipe),
+            io::ErrorKind::BrokenPipe,
+        ),
+        (
+            Unanswered::InputRefused(io::ErrorKind::BrokenPipe),
+            io::ErrorKind::BrokenPipe,
+        ),
+        (Unanswered::Deadline, io::ErrorKind::TimedOut),
+        (Unanswered::OverBound, io::ErrorKind::InvalidData),
+        (
+            Unanswered::Malformed(AnswerShape::UnknownLine),
+            io::ErrorKind::InvalidData,
+        ),
+        (
+            Unanswered::Failed(ExitStatusKind::Code(1)),
+            io::ErrorKind::Other,
+        ),
+    ] {
+        assert_eq!(io::Error::from(cause).kind(), expected);
+    }
+
+    let var_global = Question::Route(RouteQuestion::VarGlobal);
+    assert!(var_global.answers(ExitStatusKind::Code(1), b""));
+    assert!(!var_global.answers(ExitStatusKind::Code(1), b"/etc/gitconfig\n"));
+    assert!(!var_global.answers(ExitStatusKind::Code(2), b""));
+
+    let git = GitEnvironment::capture();
+    let observed = ObservedEnv::judge(&git.inherited).unwrap();
+    let routes = Routes {
+        git: &git,
+        observed: &observed,
+        entry: Path::new("/"),
+        trust: GitPinTrust::Namespace,
+    };
+    let cmd = route_argv(&routes, &RouteQuestion::Version);
+    assert!(cmd.get_args().any(|arg| arg == "version"));
+}
+
+#[test]
+fn check_operated_with_covers_missing_nonfile_and_error_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let entry = dir.path().join("repo");
+    let common = dir.path().join("common");
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::create_dir_all(&common).unwrap();
+    let git = GitEnvironment::capture();
+    let observed = ObservedEnv::judge(&git.inherited).unwrap();
+    let routes = Routes {
+        git: &git,
+        observed: &observed,
+        entry: &entry,
+        trust: GitPinTrust::Namespace,
+    };
+
+    let ok_ran = |stdout: Vec<u8>| Ran::Exited {
+        status: ExitStatusKind::Code(0),
+        stdout,
+        first_line: None,
+    };
+
+    // Absent common/config -> own is None, proceeds to ConfigList.
+    let ok = routes
+        .check_operated_with(&common, |_, _| ok_ran(Vec::new()))
+        .unwrap();
+    assert!(ok.own.is_none());
+
+    // Directory at common/config -> InvalidData error.
+    let config_path = common.join("config");
+    std::fs::create_dir(&config_path).unwrap();
+    assert!(matches!(
+        routes.check_operated_with(&common, |_, _| unreachable!()),
+        Err(GitPinError::Io {
+            kind: io::ErrorKind::InvalidData,
+            ..
+        })
+    ));
+    std::fs::remove_dir(&config_path).unwrap();
+    std::fs::write(&config_path, "").unwrap();
+
+    // ConfigFile unanswered -> returns ArmRefusal::Question.
+    assert!(matches!(
+        routes.check_operated_with(&common, |_, _| Ran::Unanswered(Unanswered::Deadline)),
+        Err(GitPinError::Arm(ArmRefusal::Question { .. }))
+    ));
+
+    // ConfigFile ok, IncludingFile unanswered -> returns ArmRefusal::Question.
+    let err = routes
+        .check_operated_with(&common, |inv, _| match inv.question() {
+            Question::Route(RouteQuestion::ConfigFile(_)) => ok_ran(Vec::new()),
+            _ => Ran::Unanswered(Unanswered::Deadline),
+        })
+        .unwrap_err();
+    assert!(matches!(err, GitPinError::Arm(ArmRefusal::Question { .. })));
+
+    // ConfigFile ok, IncludingFile enables worktreeConfig -> WorktreeConfigEnabled.
+    let err = routes
+        .check_operated_with(&common, |inv, _| match inv.question() {
+            Question::Route(RouteQuestion::ConfigFile(_)) => ok_ran(Vec::new()),
+            Question::Engine(EngineQuestion::Decision0164(Listing::IncludingFile)) => {
+                ok_ran(b"extensions.worktreeconfig\ntrue\0".to_vec())
+            }
+            other => panic!("unexpected {other:?}"),
+        })
+        .unwrap_err();
+    assert!(matches!(err, GitPinError::WorktreeConfigEnabled { .. }));
+
+    // ConfigFile & IncludingFile ok, ConfigList unanswered -> ArmRefusal::Question.
+    let err = routes
+        .check_operated_with(&common, |inv, _| match inv.question() {
+            Question::Route(RouteQuestion::ConfigList) => Ran::Unanswered(Unanswered::Deadline),
+            _ => ok_ran(Vec::new()),
+        })
+        .unwrap_err();
+    assert!(matches!(err, GitPinError::Arm(ArmRefusal::Question { .. })));
+}
+
+#[test]
+fn check_file_with_handles_non_not_found_metadata_and_canonicalize_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let regular = dir.path().join("file");
+    std::fs::write(&regular, "x").unwrap();
+    let under_file = regular.join("config");
+    let ok = check_file_with(&under_file, &|_, _| Ran::Exited {
+        status: ExitStatusKind::Code(0),
+        stdout: Vec::new(),
+        first_line: None,
+    })
+    .unwrap();
+    assert!(!ok);
 }
