@@ -19,7 +19,7 @@ pub enum AdapterKind {
     Exec,
     /// A provisional harness with unboxed resume and boxed hands (#1649).
     Pi,
-    /// Grok Build, a provisional harness with boxed hands (#1681).
+    /// Grok Build, a provisional harness with unboxed kept sessions and boxed hands (#1680, #1681).
     Grok,
     /// Muse Code, a provisional level-one harness (#1682).
     Muse,
