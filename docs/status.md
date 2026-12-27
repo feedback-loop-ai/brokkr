@@ -75,7 +75,7 @@ they are read in the adapter file, not here.
 <!-- adapter-matrix:start -->
 | Harness | Trust | Egress | Holds a model gate | Efforts | Tool allow-list | MCP flag Brokkr passes | Boxed hands | Own sandbox for | Resume shapes |
 |---|---|---|---|---|---|---|---|---|---|
-| `claude` | trusted | contracted | yes: `fable`, `opus` | low, medium, high, xhigh, max | `cargo`, `codex`, `dsh`, `gh-pr-view`, `gh-run-view`, `git`, `ls`, `mkdir`, `node`, `npm`, `npx`, `rg`, `specify`, `webfetch` (refused: native `web-fetch`), `websearch` (refused: native `web-search`) | `--strict-mcp-config`, `--mcp-config` | yes | — | `boxed-workspace`: supported (2.1.336); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `work-site`: supported (2.1.336); classes `work`; boundaries `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
+| `claude` | trusted | contracted | yes: `fable`, `opus` | low, medium, high, xhigh, max | `cargo`, `codex`, `dsh`, `gh-pr-view`, `gh-run-view`, `git`, `ls`, `mkdir`, `node`, `npm`, `npx`, `rg`, `specify`, `webfetch` (refused: native `web-fetch`), `websearch` (refused: native `web-search`) | `--strict-mcp-config`, `--mcp-config` | yes | — | `boxed-workspace`: supported (2.1.336 and later releases of its major version); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `work-site`: supported (2.1.336); classes `work`; boundaries `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
 | `codex` | trusted | uncontracted | yes: `astra`, `sol` | none, minimal, low, medium, high, xhigh, max | no (measured) | `-c mcp_servers.brokkr.*` | yes | gate, work | `boxed-workspace`: supported (0.166.0); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `work-site`: supported (0.166.0); classes `work`; boundaries `harness`, `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
 | `dsh` | untrusted | uncontracted; `spark`: local; `spark-glm`: local | no: untrusted | low, medium, high, xhigh; none on `spark`, `spark-glm` | no (measured) | none: its hands fragment passes none | yes | — | `headless-boxed`: supported (0.2.2-rc.5); classes `work`; boundaries `namespace`; hands `boxed`; evidence `interface`, `restrictions`, `root`, `accounting`, `headless-work`: supported (0.2.2-rc.5); classes `work`; boundaries `not applicable`; hands `none`; evidence `interface`, `restrictions`, `root`, `accounting` |
 | `exec` | untrusted | contracted | no: untrusted | — | no | none: no model MCP surface | yes | — | — |
@@ -96,9 +96,11 @@ file.
 - `lanetally` resume `wrapper-work-site`: main does not perform this rejoin: a wrapper is qualified on its own wrapper, never on what it wraps; claude's captured interface says nothing about what this wrapper forwards, and support by analogy is exactly what this field refuses, so the unknown wrapper identity and forwarding stay unmeasured
 <!-- adapter-gaps:end -->
 
-The dsh hands rows were measured on 0.2.1-rc.2 and rc.3 (2026-10-26) and on
-0.2.2-rc.1 (2026-11-11); the 0.2.2 record is
-[here](evidence/adapters/dsh-hands-0-2-2.md).
+The dsh hands rows were measured on 0.2.1-rc.2 and rc.3 (2026-10-26), on
+0.2.2-rc.1 (2026-11-11) and rc.5 (2026-11-19), and on 0.3.0-rc.4
+(2026-12-23, composed rows only; no tool list yet). The records are
+[0.2.2](evidence/adapters/dsh-hands-0-2-2.md) and
+[0.3.0](evidence/adapters/dsh-hands-0-3-0.md).
 
 DSH native resume on `0.2.2-rc.5` is Linux-only. Both standings admit an
 explicit `deepseek-official/deepseek-flash` pin on the built-in route.
@@ -236,22 +238,26 @@ seat at launch.
 
 ## Known limitations
 
-- **Parallel writers on one journal may corrupt it.** Parallel drivers
-  on one journal corrupted it on SQLite 3.46.0 in 3 of 4 trials. 0.14.0
-  bundles SQLite 3.54.1, past SQLite's WAL-reset fix in 3.51.3, but the
-  issue stays open until its stress test proves the bump. Until then,
-  give each writer its own journal. Opening a damaged journal, or
-  reading its runs, events or listing, refuses it by name; see the guide's
+- **Parallel writers on one journal.** Parallel drivers on one journal
+  corrupted it on SQLite 3.46.0 in 3 of 4 trials. Since 0.14.0, Brokkr
+  bundles SQLite 3.54.1, past SQLite's WAL-reset fix in 3.51.3, and the
+  parallel `brokkr run` stress harness
+  (`crates/brokkr-cli/tests/parallel_journal.rs`) passed 10 of 10 trials
+  (16 overlapping writers per fresh journal, 5,600 events, `PRAGMA
+  integrity_check` and every chain verified). Opening a damaged journal,
+  reading its runs, events or listing, or checking a salvaged copy with
+  `brokkr journal verify --db`, refuses it by name; see the guide's
   [A damaged journal](guides/journal-and-verification.md#a-damaged-journal)
   ([#1000](https://github.com/feedback-loop-ai/brokkr/issues/1000)).
 - **Resume is live for six shapes.** Claude Code `boxed-workspace` work
-  seats rejoin on Linux with 2.1.336 exactly, `namespace`, and `hands: "boxed"`.
+  seats rejoin on Linux with 2.1.336 or a later 2.x release, `namespace`, and
+  `hands: "boxed"`; only 2.1.336 is measured.
   Built `container` (decision 0142) and unbuilt macOS `seatbelt` remain
   unmeasured and omitted from `boundaries`. The engine refuses boxed `seatbelt`
   at its entry fence. A fresh, unoffered visit that reaches the driver on an
   omitted boundary retains no root and launches cold with no offer or
   `resume_refusal`.
-  The same Claude Code version rejoins unboxed Linux `work-site` seats
+  Claude Code 2.1.336 exactly rejoins unboxed Linux `work-site` seats
   (`not applicable`, `hands: "none"`;
   [evidence](evidence/adapters/claude-resume-2-1-336.md),
   [#226](https://github.com/feedback-loop-ai/brokkr/issues/226)).
@@ -264,8 +270,8 @@ seat at launch.
   codex-cli 0.166.0 (Linux), and, under the example
   [`agy` adapter](examples/adapters/agy.json), both an unboxed Antigravity CLI
   work seat with no hands (`stream-work-site`) and a boxed Antigravity CLI work
-  seat (`stream-work-site-boxed`) rejoin the conversation they kept, on agy
-  1.5.20 exactly and on Linux
+  seat (`stream-work-site-boxed`) rejoin the conversation they kept, on Linux
+  and on agy 1.5.20, the boxed one on a later 1.x release too
   ([#1227](https://github.com/feedback-loop-ai/brokkr/issues/1227),
   [#1492](https://github.com/feedback-loop-ai/brokkr/issues/1492)). The
   dsh and LaneTally shapes are unmeasured, so their retries start cold,

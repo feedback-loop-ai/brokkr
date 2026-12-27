@@ -35,6 +35,15 @@ pub const COMMONDIR_FILE: &str = "commondir";
 /// The private store's `objects/info/alternates`: the real object store,
 /// read-only, so the seat reads the whole repository and writes none of it.
 pub const ALTERNATES_FILE: &str = "alternates";
+/// The box's read-only copy of the shared `config`, taken at staging. Git
+/// rewrites `config` by renaming a new file over it (a `git config` write, a
+/// new tracking branch, a deleted branch), and a box that mounted the live
+/// file then holds a mount whose root is `//deleted`, which no nested box
+/// accepts.
+pub(in crate::hands) const CONFIG_FILE: &str = "config";
+/// The box's read-only copy of the shared `HEAD`, taken at staging for the
+/// same reason: switching the primary checkout's branch replaces the file.
+pub(in crate::hands) const HEAD_FILE: &str = "HEAD";
 
 /// Where the runner parks a seat's commits while it moves the branch.
 /// Not a branch, so `git fetch` has no checked-out ref to refuse. The
@@ -876,6 +885,11 @@ fn stage_files(
     std::fs::write(store.join("objects/info/alternates"), &alternates).map_err(staging_failed)?;
     stage_visible_refs(scope, store, owned_head, run_id)?;
     stage_checked_copies(&scope.common_dir, store)?;
+    // From the private copies, so what the box mounts read-only and what the
+    // store holds are the same bytes.
+    for name in [CONFIG_FILE, HEAD_FILE] {
+        copy_tree_checked(&store.join(name), &trusted.join(name))?;
+    }
     if isolate_worktree {
         stage_isolated_worktree(program, scope, store, owned_head.baseline())?;
     }

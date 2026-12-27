@@ -5,8 +5,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::launch::Pin;
+mod bound_words;
 mod corpus;
 mod host_temp;
+mod live_tools;
+mod live_wire;
+mod output_refs;
 mod round10;
 mod round11;
 mod round12;
@@ -17,6 +21,7 @@ mod round7;
 mod round8;
 mod round9;
 mod synth;
+mod tool_failures;
 
 use super::*;
 use crate::adapter_data::AdapterKind;
@@ -24,7 +29,7 @@ use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::tests::{binding, executable};
 use crate::drivers::tests::helpers::{adapter_recording, launch_ctx, strings};
 use crate::drivers::SeatArgv;
-use synth::synth_committed;
+use synth::{synth_committed, synth_output};
 
 pub(crate) const PIN: &str = "muse-spark-1.3";
 const LIVE_SESSION: &str = "0199bbbb-0000-7000-8000-000000000001";
@@ -803,36 +808,22 @@ fn audit_refuses_monitor_and_workflow_calls_even_without_bash() {
     }
 }
 
-#[test]
-fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
-    // Another test's fork holds a copy of the lock until its exec.
-    if !crate::process::in_its_own_engine("drivers::muse::tests::muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal") {
-        return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+fn stage_muse_fixture(root: &std::path::Path) -> std::path::PathBuf {
     let auth = root.join(".config/muse/auth.json");
     fs::create_dir_all(auth.parent().unwrap()).unwrap();
     fs::write(&auth, "{}").unwrap();
-    fs::write(
-        root.join("stream.ndjson"),
-        recording("seat-hook-gate-updated.stdout"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("session.jsonl"),
-        recording("seat-hook-gate-updated.session.jsonl"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("export.json"),
-        recording("seat-hook-gate-updated.export.json"),
-    )
-    .unwrap();
+    for (file, name) in [
+        ("stream.ndjson", "seat-hook-gate-updated.stdout"),
+        ("session.jsonl", "seat-hook-gate-updated.session.jsonl"),
+        ("export.json", "seat-hook-gate-updated.export.json"),
+        ("err400.ndjson", "cap-provider-error-400.ndjson"),
+        ("err400.stderr", "cap-provider-error-400.stderr"),
+    ] {
+        fs::write(root.join(file), recording(name)).unwrap();
+    }
     let decisions = recorded_decisions(&recording("seat-hook-gate-updated.gate.txt"), &["ls -1"]);
     fs::write(root.join("decisions.jsonl"), decisions).unwrap();
-
-    let fake = executable(
+    executable(
         root,
         "fake-muse",
         &format!(
@@ -856,7 +847,18 @@ cp session.jsonl "$d/session.jsonl"
 cat stream.ndjson
 "#
         ),
-    );
+    )
+}
+
+#[test]
+fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
+    // Another test's fork holds a copy of the lock until its exec.
+    if !crate::process::in_its_own_engine("drivers::muse::tests::muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal") {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let fake = stage_muse_fixture(root);
     let extra = strings(&[MODEL_FLAG, PIN, EFFORT_FLAG, "low", gate::GRANTS_FLAG, "ls"]);
     let seat = SeatArgv::parse_for(AdapterKind::Muse, &extra);
     let input = json!({"workdir": root, "scratch_dir": root.join("scratch")});
@@ -893,16 +895,6 @@ cat stream.ndjson
     );
 
     // Recorded HTTP 400 before any model output becomes a typed PreSessionRefusal.
-    fs::write(
-        root.join("err400.ndjson"),
-        recording("cap-provider-error-400.ndjson"),
-    )
-    .unwrap();
-    fs::write(
-        root.join("err400.stderr"),
-        recording("cap-provider-error-400.stderr"),
-    )
-    .unwrap();
     fs::write(root.join("fail400"), "").unwrap();
     let (refused, emitted) = exec_turn(Vec::new());
     assert_pre_session_refusal(refused, emitted, Some(400), "API error 400");
@@ -1094,7 +1086,7 @@ fn fold_refuses_bad_sessions_environment_denials_step_mismatches_and_missing_ini
     // non-headless branch of the denial check without setting ToolDenied).
     assert!(matches!(
         non_headless.read(denied_other.as_bytes(), PIN),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
     let done = envelope(
         id,
@@ -1193,7 +1185,7 @@ fn turn_and_driver_refuse_launch_version_spawn_stream_conclude_and_late_400() {
         unread: true,
         captured: capture_reader(empty()).take(false),
     };
-    assert!(matches!(complete_stream(&turn), Err(Error::Row)));
+    assert!(matches!(complete_stream(&turn), Err(Error::Row(_))));
     turn.unread = false;
     turn.captured = capture_reader_ready(empty(), || {
         WaitReady::Error(std::io::Error::other("stderr failed"))
@@ -1295,7 +1287,7 @@ fn turn_refuses_missing_binary_bad_row_late_400_conclude_and_export_spawn() {
         let bad_row_plan = make_plan(&bad_row_bin);
         assert!(matches!(
             super::turn(&bad_row_plan, run, &[], login.as_fd()),
-            Err(Error::Row)
+            Err(Error::Row(_))
         ));
 
         // HTTP 400 after stream_succeeded (worked == true) returns Err(Error::Provider), not Ok(refusal).
@@ -1518,6 +1510,7 @@ fn audit_locate_and_decision_log_defects_refuse() {
         ),
         synth_hook_start(id, "r_post", "PostToolUse", "c1"),
         synth_hook_end(id, "r_post", "PostToolUse", "completed", &[], None),
+        synth_output(id, "c1", &synth_shell_result("ls -1")),
         synth_result(id, "c1", &synth_shell_result("ls -1")),
         end,
     ]

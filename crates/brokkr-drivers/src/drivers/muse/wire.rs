@@ -7,6 +7,7 @@ use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::Value;
 
+use super::fault::Check;
 use super::Error;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +36,16 @@ impl JsonSource {
         }
     }
 
+    /// The refusal of a value this source was never measured to hold.
     pub(super) fn error(self) -> Error {
+        self.fault(Check::Value)
+    }
+
+    /// The refusal of this source for failing `check`, which only a stdout row
+    /// reports.
+    pub(super) fn fault(self, check: Check) -> Error {
         match self {
-            Self::Stream => Error::Row,
+            Self::Stream => Error::row(check),
             Self::SessionLog => Error::SessionLog,
             Self::Export => Error::Export,
             Self::Decision => Error::DecisionLog,
@@ -184,7 +192,7 @@ pub(super) fn verify_value_models(value: &Value, pin: &str) -> Result<bool, Erro
 
 /// Parse one JSON object, refusing duplicate keys at any depth.
 pub(super) fn checked_json(bytes: &[u8], source: JsonSource) -> Result<Value, Error> {
-    let root: RawMap = serde_json::from_slice(bytes).map_err(|_| source.error())?;
+    let root: RawMap = serde_json::from_slice(bytes).map_err(|_| source.fault(Check::Json))?;
     root.into_value()
 }
 
@@ -623,6 +631,40 @@ pub(super) struct ToolResult {
     pub(super) text: String,
     pub(super) correlation_facts: Option<Correlation>,
     pub(super) edit_facts: Option<EditFacts>,
+}
+
+/// What Muse's `tool failed: <reason>` text reports of one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ToolFailure {
+    /// The execution environment is broken, so no later call can run either.
+    Environment,
+    /// This call failed. The model reads the reason and the turn goes on.
+    Call,
+}
+
+impl ToolFailure {
+    pub(super) fn read(text: &str) -> Option<Self> {
+        let reason = text.strip_prefix("tool failed: ")?;
+        if reason.starts_with("environment failure:") {
+            return Some(Self::Environment);
+        }
+        (!reason.trim().is_empty()).then_some(Self::Call)
+    }
+}
+
+/// What `write_todos` answers for the list it recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TodoReceipt {
+    pub(super) items: usize,
+    ok: bool,
+    revision: u64,
+}
+
+impl TodoReceipt {
+    pub(super) fn read(result: &Value) -> Option<Self> {
+        Self::deserialize(result).ok().filter(|receipt| receipt.ok)
+    }
 }
 
 #[derive(Debug, Deserialize)]

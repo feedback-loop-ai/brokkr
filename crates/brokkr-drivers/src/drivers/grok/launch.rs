@@ -1,4 +1,4 @@
-//! The pinned, unboxed Grok Build launch and its private HOME.
+//! The pinned Grok Build launch (unboxed level 1 and boxed level 3) and its private HOME.
 
 use std::{
     collections::BTreeMap,
@@ -11,11 +11,14 @@ use std::{
 
 use rustix::fs::{access, Access};
 
-use super::{gate, PROVIDER};
+use super::{
+    boxed::{self, ToolSurface},
+    gate, PROVIDER,
+};
 use crate::{
     adapters::{self, mcp},
     drivers::{ArgvBuilder, DriverError, LaunchContext, SeatArgv},
-    native_controls::SealedServers,
+    hands::SERVER_NAME,
     secret,
 };
 
@@ -37,8 +40,8 @@ pub(super) enum Error {
     Composed(String),
     #[error("grok seat refuses invalid terminal grant '{0}'")]
     Grant(String),
-    #[error("grok seat does not support boxed hands or MCP server carriage")]
-    Hands,
+    #[error("boxed grok seat refuses --allow-bash because native tools are disabled")]
+    BoxedBash,
     #[error("grok seat does not support resume")]
     Resume,
     #[error("grok seat refuses operator HOME: {0}")]
@@ -59,6 +62,8 @@ pub(super) enum Error {
     RulesNul,
     #[error("grok seat could not stage its private launch: {0}")]
     Stage(#[source] io::Error),
+    #[error("grok seat could not stage its private launch: {0}")]
+    StageRoot(#[from] mcp::StageRootError),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -113,21 +118,31 @@ impl Pin {
     }
 }
 
+pub(super) enum Hands {
+    Native,
+    Boxed { command: String, args: Vec<String> },
+}
+
 pub(crate) struct Plan {
     pub(super) pin: Pin,
+    pub(super) surface: ToolSurface,
     pub(super) argv: Vec<String>,
     pub(super) directory: PathBuf,
     pub(super) env: BTreeMap<String, OsString>,
     pub(super) home: PathBuf,
     // Own the private files through result and session verification.
-    _scratch: tempfile::TempDir,
+    _scratch: mcp::UltraStageDir,
 }
 
 impl Plan {
     pub(super) fn build(ctx: &LaunchContext<'_>) -> Result<Self, DriverError> {
         admit(ctx).map_err(|error| masked(error, ctx))?;
         let edge = mcp::Edge::new(ctx.input);
-        mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), false)?;
+        let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), false)?;
+        let hands = match mcp::boxed_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
+            Some((command, args)) => Hands::Boxed { command, args },
+            None => Hands::Native,
+        };
         let operator = std::env::var_os("HOME");
         let executable = std::env::current_exe().unwrap_or_default();
         let bin = host_binary(ctx.bin, std::env::var_os("PATH").as_deref());
@@ -135,47 +150,126 @@ impl Plan {
             bin: &bin,
             ..ctx.clone()
         };
-        Self::stage(&host, operator.as_deref(), &executable).map_err(|error| masked(error, ctx))
+        Self::stage_with_hands(&host, operator.as_deref(), &executable, hands)
+            .map_err(|error| masked(error, ctx))
     }
 
+    #[cfg(test)]
     pub(super) fn stage(
         ctx: &LaunchContext<'_>,
         operator: Option<&OsStr>,
         executable: &Path,
     ) -> Result<Self, Error> {
-        let (pin, effort, grants) = controls(ctx.seat)?;
-        let executable = executable
-            .to_str()
-            .filter(|_| executable.is_absolute())
-            .ok_or(Error::Executable)?;
-        let directory = Path::new(if ctx.workdir.is_empty() {
-            "."
-        } else {
-            ctx.workdir
-        })
-        .canonicalize()
-        .map_err(Error::Workdir)?;
+        Self::stage_with_hands(ctx, operator, executable, Hands::Native)
+    }
+
+    pub(super) fn stage_with_hands(
+        ctx: &LaunchContext<'_>,
+        operator: Option<&OsStr>,
+        executable: &Path,
+        hands: Hands,
+    ) -> Result<Self, Error> {
+        let is_boxed = matches!(hands, Hands::Boxed { .. });
+        let (pin, effort, grants) = controls(ctx.seat, is_boxed)?;
+        let config = native_gate_config(&hands, executable, &grants)?;
+        let directory = resolve_directory(ctx.workdir)?;
         let cwd = directory.to_str().ok_or(Error::WorkdirText)?;
         let rules = read_rules(&directory)?;
         let auth = credential(operator)?;
-        let root = staging_root(ctx.workdir, ctx.input).map_err(Error::Stage)?;
-        let scratch = mcp::private_config_dir(&root, "brokkr-grok-").map_err(Error::Stage)?;
+        let scratch = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-grok-")?;
         let home = scratch.path().join("home");
         let prompt = scratch.path().join("prompt");
         let temp = scratch.path().join("tmp");
-        stage_home(&home, &auth, &gate::config(executable, &grants)).map_err(Error::Stage)?;
+        stage_home(&home, &auth, config.as_deref()).map_err(Error::Stage)?;
         fs::create_dir(&temp).map_err(Error::Stage)?;
         fs::write(&prompt, ctx.prompt).map_err(Error::Stage)?;
-        let argv = command(ctx.bin, cwd, &prompt, pin, effort, rules.as_deref());
+        let inputs = CommandInputs {
+            bin: ctx.bin,
+            cwd,
+            prompt: &prompt,
+            pin,
+            effort,
+            rules: rules.as_deref(),
+        };
+        let (surface, argv) = stage_surface(hands, scratch.path(), &inputs)?;
         let env = environment(&home, &temp);
         Ok(Self {
             pin,
+            surface,
             argv,
             directory,
             env,
             home,
             _scratch: scratch,
         })
+    }
+}
+
+struct CommandInputs<'a> {
+    bin: &'a str,
+    cwd: &'a str,
+    prompt: &'a Path,
+    pin: Pin,
+    effort: &'a str,
+    rules: Option<&'a str>,
+}
+
+fn native_gate_config(
+    hands: &Hands,
+    executable: &Path,
+    grants: &[&str],
+) -> Result<Option<String>, Error> {
+    match hands {
+        Hands::Native => {
+            let executable = executable
+                .to_str()
+                .filter(|_| executable.is_absolute())
+                .ok_or(Error::Executable)?;
+            Ok(Some(gate::config(executable, grants)))
+        }
+        Hands::Boxed { .. } => Ok(None),
+    }
+}
+
+fn resolve_directory(workdir: &str) -> Result<PathBuf, Error> {
+    let path = if workdir.is_empty() { "." } else { workdir };
+    Path::new(path).canonicalize().map_err(Error::Workdir)
+}
+
+fn stage_surface(
+    hands: Hands,
+    scratch: &Path,
+    inputs: &CommandInputs<'_>,
+) -> Result<(ToolSurface, Vec<String>), Error> {
+    match hands {
+        Hands::Native => Ok((
+            ToolSurface::Native,
+            command(
+                inputs.bin,
+                inputs.cwd,
+                inputs.prompt,
+                inputs.pin,
+                inputs.effort,
+                inputs.rules,
+            ),
+        )),
+        Hands::Boxed { command, args } => {
+            let agent = scratch.join(boxed::AGENT_FILE);
+            fs::write(&agent, boxed::agent_markdown(SERVER_NAME, &command, &args))
+                .map_err(Error::Stage)?;
+            Ok((
+                ToolSurface::boxed_default(),
+                boxed_command(
+                    inputs.bin,
+                    inputs.cwd,
+                    inputs.prompt,
+                    &agent,
+                    inputs.pin,
+                    inputs.effort,
+                    inputs.rules,
+                ),
+            ))
+        }
     }
 }
 
@@ -189,19 +283,6 @@ pub(super) fn admit(ctx: &LaunchContext<'_>) -> Result<(), Error> {
     // intact. grok_composition_keeps_the_verified_argv binds that invariant.
     if !composed.managed.is_empty() {
         return Err(Error::Arguments);
-    }
-    let edge = mcp::Edge::new(ctx.input);
-    let carries_servers = edge.sealed().is_some_and(|input| {
-        input.as_ref().is_ok_and(|input| {
-            input.isolation.servers != SealedServers::Empty
-                || input
-                    .dialect
-                    .stands
-                    .is_some_and(crate::native_controls::SealedBoundary::boxes)
-        })
-    });
-    if carries_servers || mcp::hands_are_boxed(ctx.input) {
-        return Err(Error::Hands);
     }
     Ok(())
 }
@@ -225,13 +306,14 @@ pub(super) fn host_binary(binary: &str, search: Option<&OsStr>) -> String {
         .unwrap_or_else(|| binary.to_owned())
 }
 
-fn controls(seat: &SeatArgv) -> Result<(Pin, &str, Vec<&str>), Error> {
+fn controls(seat: &SeatArgv, boxed: bool) -> Result<(Pin, &str, Vec<&str>), Error> {
     let (Some(model), Some(effort)) = (&seat.model, &seat.effort) else {
         return Err(Error::MissingPins);
     };
     let pin = Pin::read(model, effort)?;
     let grants = match seat.passthrough.as_slice() {
         [] => Vec::new(),
+        [flag, _] if flag == GRANTS_FLAG && boxed => return Err(Error::BoxedBash),
         [flag, grants] if flag == GRANTS_FLAG => grants
             .split(',')
             .map(|grant| {
@@ -243,21 +325,6 @@ fn controls(seat: &SeatArgv) -> Result<(Pin, &str, Vec<&str>), Error> {
         _ => return Err(Error::Arguments),
     };
     Ok((pin, effort, grants))
-}
-
-fn staging_root(workdir: &str, input: &serde_json::Value) -> io::Result<PathBuf> {
-    match input
-        .get("scratch_dir")
-        .and_then(serde_json::Value::as_str)
-        .filter(|path| !path.is_empty())
-    {
-        Some(dir) => {
-            let path = Path::new(dir);
-            fs::create_dir_all(path)?;
-            path.canonicalize()
-        }
-        None => mcp::host_config_root(workdir, input),
-    }
 }
 
 fn credential(operator: Option<&OsStr>) -> Result<PathBuf, Error> {
@@ -310,10 +377,13 @@ fn read_rules(directory: &Path) -> Result<Option<String>, Error> {
         .map_err(|error| Error::Rules(io::Error::other(error)))
 }
 
-fn stage_home(home: &Path, auth: &Path, config: &str) -> io::Result<()> {
+fn stage_home(home: &Path, auth: &Path, config: Option<&str>) -> io::Result<()> {
     fs::create_dir_all(home.join(".grok"))?;
     symlink(auth, home.join(AUTH))?;
-    fs::write(home.join(".grok/config.toml"), config)
+    if let Some(config) = config {
+        fs::write(home.join(".grok/config.toml"), config)?;
+    }
+    Ok(())
 }
 
 pub(super) fn command(
@@ -324,7 +394,47 @@ pub(super) fn command(
     effort: &str,
     rules: Option<&str>,
 ) -> Vec<String> {
-    let argv = ArgvBuilder::new(binary).args([
+    let argv = base_command(binary, directory, prompt, pin, effort).args([
+        "--always-approve",
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+    ]);
+    with_rules(argv, rules).build()
+}
+
+pub(super) fn boxed_command(
+    binary: &str,
+    directory: &str,
+    prompt: &Path,
+    agent: &Path,
+    pin: Pin,
+    effort: &str,
+    rules: Option<&str>,
+) -> Vec<String> {
+    let allow = boxed::allow_rule(SERVER_NAME);
+    let argv = base_command(binary, directory, prompt, pin, effort).args([
+        "--agent",
+        &agent.to_string_lossy(),
+        "--tools",
+        boxed::GATEWAY_TOOLS,
+        "--allow",
+        &allow,
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+    ]);
+    with_rules(argv, rules).build()
+}
+
+fn base_command(
+    binary: &str,
+    directory: &str,
+    prompt: &Path,
+    pin: Pin,
+    effort: &str,
+) -> ArgvBuilder {
+    ArgvBuilder::new(binary).args([
         "--prompt-file",
         &prompt.to_string_lossy(),
         "--output-format",
@@ -335,16 +445,14 @@ pub(super) fn command(
         pin.request,
         "--reasoning-effort",
         effort,
-        "--always-approve",
-        "--no-memory",
-        "--no-subagents",
-        "--disable-web-search",
-    ]);
+    ])
+}
+
+fn with_rules(argv: ArgvBuilder, rules: Option<&str>) -> ArgvBuilder {
     match rules {
         Some(text) => argv.arg(format!("--rules={text}")),
         None => argv,
     }
-    .build()
 }
 
 fn environment(home: &Path, temp: &Path) -> BTreeMap<String, OsString> {

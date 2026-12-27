@@ -162,6 +162,11 @@ while [ $# -gt 0 ]; do
   prompt="$1"
   shift
 done
+if [ "$prompt" != "-" ]; then
+  echo "mock-dsh: expected '-' prompt positional, got '$prompt'" >&2
+  exit 2
+fi
+prompt=$(cat)
 cp "$patch" '{root}/patch-visit-'"$visit"'.yml'
 root_dir=$(awk '/root:/ {{print $2}}' "$patch" | tr -d "'\"")
 sdir="$root_dir/--w--/{session_id}"

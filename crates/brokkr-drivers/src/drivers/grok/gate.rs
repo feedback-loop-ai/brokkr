@@ -16,7 +16,12 @@ pub(super) const MODE: &str = "--gate";
 pub(super) const SHELL_TOOL: &str = "run_terminal_command";
 pub(super) const READ_TOOL: &str = "read_file";
 
-/// Recorded PreToolUse event envelope (`seat-hook-gate.gate.txt`, 5 samples).
+/// The PreToolUse members this gate judges by, beside `toolInput`. They are not
+/// the whole envelope: the lab hook that wrote `.gate.txt` logged these four
+/// members and dropped the rest of each event (`tools/gate.py`). So a member
+/// outside this table is no sign of a malformed event. It is left unread, and
+/// the first whole capture must replace this with the envelope's shape
+/// (decision 0172 ruling 12).
 pub(super) const EVENT_ENVELOPE_FIELDS: &[FieldSchema] = &[
     req!("toolName", &Schema::Str),
     req!("toolInputTruncated", &Schema::Bool),
@@ -37,7 +42,7 @@ impl<'a> Event<'a> {
     fn read(line: &'a str) -> Result<Self, EventError> {
         let object = Object::read(line).map_err(|_| EventError::Unreadable)?;
         object
-            .check_except(&["toolInput", "toolInputTruncated"], EVENT_ENVELOPE_FIELDS)
+            .check_known(&["toolInputTruncated"], EVENT_ENVELOPE_FIELDS)
             .map_err(|_| EventError::Unreadable)?;
         if object.get("toolInputTruncated") != Some("false") {
             return Err(EventError::Truncated);

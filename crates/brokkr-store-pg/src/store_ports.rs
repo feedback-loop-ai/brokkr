@@ -8,12 +8,14 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::page::Kept;
 use brokkr_core::worktree::{TreeKey, TreeState};
 use brokkr_core::Held;
 use brokkr_store::ports::{
     read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, ClearAppend,
-    CooldownApply, CooldownLockCheck, CoordinationStore, EventLog, Judge, OffsetDateTime,
-    PendingEvents, PortLockOutcome, PortStoreIdentity, ProjectionStore, RebuildCheck, RunMetadata,
+    CooldownApply, CooldownLockCheck, CoordinationStore, EventLog, Judge, KeptAsk, ListedRun,
+    OffsetDateTime, PendingEvents, PortLockOutcome, PortStoreIdentity, ProjectionStore,
+    RebuildCheck, RunMetadata, RunStarter,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -28,8 +30,8 @@ use crate::error::PgError;
 use crate::fence::{OwnedEventLogLink, PgHandleIdentity};
 use crate::wire::PgClient;
 use crate::{
-    connect_initialized, coordination, event_log, fence, lock_client, locks, projection, schema,
-    worktrees,
+    connect_initialized, coordination, event_log, fence, kept_runs, lock_client, locks, projection,
+    schema, worktrees,
 };
 
 macro_rules! impl_pg_event_log {
@@ -71,6 +73,27 @@ macro_rules! impl_pg_event_log {
                     envelopes,
                     lease,
                 )
+            }
+
+            fn create_run_from(
+                &self,
+                run_id: &str,
+                manifest: &Value,
+                envelopes: &[EventEnvelope],
+                starter: RunStarter<'_>,
+            ) -> Result<(), StoreError> {
+                event_log::create_run_from(
+                    &mut lock_client(&self.$field),
+                    run_id,
+                    manifest,
+                    envelopes,
+                    starter.lease,
+                    starter.origin,
+                )
+            }
+
+            fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+                event_log::run_origin_host(&mut lock_client(&self.$field), run_id)
             }
 
             fn append_envelopes(
@@ -173,6 +196,18 @@ macro_rules! impl_pg_projection_store {
             /// and `rebuild_from`.
             fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
                 projection::list_runs(&mut lock_client(&self.$field))
+            }
+
+            fn kept_runs(&self, ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
+                kept_runs::listed(&mut lock_client(&self.$field), ask)
+            }
+
+            fn keeps_runs(&self) -> bool {
+                true
+            }
+
+            fn keep_run(&self, kept: &Kept) -> Result<(), StoreError> {
+                kept_runs::keep(&mut lock_client(&self.$field), kept)
             }
 
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {

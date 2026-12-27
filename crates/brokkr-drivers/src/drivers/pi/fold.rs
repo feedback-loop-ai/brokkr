@@ -705,6 +705,7 @@ impl<'a> Fold<'a> {
                 .evidence(|raw| plain_evidence(raw, &self.secrets.current())),
             state: None,
             refusal,
+            refusal_after_start: None,
             answer,
             launch: LaunchTerminal::Cold,
             result_exists: None,

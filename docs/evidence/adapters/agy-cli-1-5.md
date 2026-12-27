@@ -1358,9 +1358,63 @@ none carries an effort.
 - **The stream does not carry the effort.** `init.model` is the base slug in
   all five streams.
 
-Not measured in this pass: a turn with more than one model response, a turn
-through the engine's driver, a boxed seat, `xhigh`, and the other three models
-(`gemini-4-hydrogen`, `gemini-4-argon`, `claude-opus-5-5`).
+Not measured in the initial five-turn pass above: a turn with more than one
+model response, a turn through the engine's driver, a boxed seat, `xhigh`, and
+the other three models (`gemini-4-hydrogen`, `gemini-4-argon`,
+`claude-opus-5-5`). The follow-up below, on the same day and binary (#1563),
+measures `claude-opus-5-5`, `gemini-4-hydrogen`, `gemini-4-argon`'s refusal and
+`gemini-pro-orchestrator-argon`.
+
+### Follow-up on 1.5.23: catalogue removals, Argon refusals, Opus, Hydrogen and orchestrator (2026-12-04, #1563)
+
+Measured on Linux on 2026-12-04 with Antigravity CLI 1.5.23 by hand in a
+scratch HOME holding only the login link.
+
+`agy models` on 1.5.23 printed `Fetching available models...` and returned a
+20-slug catalogue — seven entries shorter than 1.5.13's
+[`models.txt`](agy-cli-1-5/models.txt), with nothing added: the same seven
+slugs later captured verbatim on 1.5.30 in
+[`models-1-5-30.txt`](agy-cli-1-5/models-1-5-30.txt) (`gemini-4-argon-low`,
+`-medium`, `-high`; `gemini-3.8-flash-low`, `-medium`, `-high`;
+`gpt-oss-120b-medium`) had already left the list, while `gemini-4-neon-*` (four
+levels), `gemini-4-carbon-*` (three), `gemini-4-hydrogen-*` (four),
+`claude-opus-5-5-*` (three), `claude-sonnet-5-5-*` (three) and the three
+orchestrator slugs (`gemini-pro-orchestrator-neon`, `gemini-pro-orchestrator`,
+`gemini-pro-orchestrator-argon`) remained. Because `agy models` fetches the
+catalogue from the service, whether the removal arrived with 1.5.23 or with the
+account's catalogue is not established from this host alone.
+
+Seven turns ran with `agy -p <prompt> --model <slug> --output-format
+stream-json --print-timeout 150s`:
+
+| Launch | Result | The transcript's `PLANNER_RESPONSE` row names |
+| --- | --- | --- |
+| `--model gemini-4-argon` | exit 1, `ERROR`: `model gemini-4-argon is not recognized as a known model or custom model in settings` | no transcript |
+| `--model gemini-4-argon --effort low` | exit 1, `ERROR`: `--effort is not supported for model "gemini-4-argon"` | no transcript |
+| `--model gemini-pro-orchestrator-argon` | exit 0, `SUCCESS`, `init.model` is `gemini-pro-orchestrator-argon` | `gemini-4-neon-high` |
+| `--model claude-opus-5-5 --effort high` | exit 0 | `claude-opus-5-5-high` |
+| `--model claude-opus-5-5` | exit 0 | `claude-opus-5-5-medium` |
+| `--model gemini-4-hydrogen --effort high` | exit 0 | `gemini-4-hydrogen-high` |
+| `--model gemini-4-hydrogen` | exit 0 | `gemini-4-hydrogen-medium` |
+
+What this follow-up establishes:
+
+- **`gemini-4-argon` is refused before any turn**, both bare and with
+  `--effort`. In `brokkr driver agy`, an exit-1 launch refusal before any turn
+  names the seat's pinned model (and `--effort`, when named) without quoting
+  agy's raw error text.
+- **`claude-opus-5-5` and `gemini-4-hydrogen` name the effort as Neon, Carbon
+  and Sonnet do**, and both default to `medium` when `--effort` is omitted.
+- **An orchestrator slug's transcript rows name another model.**
+  `gemini-pro-orchestrator-argon` echoed itself in `init.model`, but its
+  `PLANNER_RESPONSE` row named `gemini-4-neon-high`; under #1324's fail-closed
+  effort reader, a slug that does not begin with `<base_model>-` settles as
+  `not reported` with a notice on every turn.
+- **Hydrogen at `low` is the nearest cheap replacement** for re-measuring old
+  `gemini-3.8-flash-low` turns on current versions (#1240).
+
+The raw streams, transcripts and 1.5.23 catalogue from this follow-up were held
+by the controller and are not committed under [`agy-cli-1-5/`](agy-cli-1-5/).
 
 ## Fourteenth measurement, on 1.5.14 and 1.5.25: native web search and fetch (2026-11-22 and 2026-12-06)
 
@@ -1725,10 +1779,11 @@ Measured on Linux on 2026-12-13 with Antigravity CLI 1.5.30 by running
 `Fetching available models...`).
 
 Against the original 1.5.13 catalogue in [`models.txt`](agy-cli-1-5/models.txt),
-seven slugs left the list: `gemini-4-argon-medium`, `gemini-4-argon-high`,
-`gemini-4-argon-low`, `gemini-3.8-flash-high`, `gemini-3.8-flash-medium`,
-`gemini-3.8-flash-low` and `gpt-oss-120b-medium`. `gemini-pro-orchestrator-argon`
-remains listed.
+the same seven slugs first observed absent on 1.5.23 (see the Thirteenth
+measurement's 2026-12-04 follow-up, #1563) remain gone: `gemini-4-argon-medium`,
+`gemini-4-argon-high`, `gemini-4-argon-low`, `gemini-3.8-flash-high`,
+`gemini-3.8-flash-medium`, `gemini-3.8-flash-low` and `gpt-oss-120b-medium`.
+`gemini-pro-orchestrator-argon` remains listed.
 
 Because those slugs are no longer served, the recorded 1.5 turns that ran on
 Argon (`named-model-argon-base.ndjson`) or Flash (the `gemini-3.8-flash-low`
@@ -1808,7 +1863,10 @@ boxed seats, or a full delivery turn. No raw capture files were added to
   the settings member `AutoUpdate`. The fifth measurement has the rest.
 - The launch grammar, the stream's shape and the refusals of the first
   measurement, on 1.5.14.
-- The `gpt-oss-*` and orchestrator slugs. `claude-opus-5-5` and
+- `gpt-oss-*` (removed from the catalogue by 1.5.23/1.5.30) and the
+  orchestrator slugs (only one hand turn ran on
+  `gemini-pro-orchestrator-argon` on 1.5.23; unmeasured under the gate or
+  through the engine). `claude-opus-5-5` and
   `claude-sonnet-5-5` are measured as far as the eighth measurement goes
   (effort grammar on both, the short security set on `claude-sonnet-5-5-low`
   alone, and one boxed work seat per model at `low` on a four-step task through

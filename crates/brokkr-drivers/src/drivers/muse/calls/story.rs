@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::super::gate::ShellInput;
-use super::super::wire::JsonSource;
+use super::super::wire::{JsonSource, TodoReceipt};
 use super::super::Error;
 use super::extract::ReadWindow;
 use super::Problem;
@@ -31,6 +31,7 @@ pub(super) enum Fact {
     ReportedPath(String),
     WrittenBytes(usize),
     ReadWindow(ReadWindow),
+    Todos(TodoReceipt),
     Workdir(String),
     Artifact(String),
     Outcome(Outcome),
@@ -57,6 +58,7 @@ struct Call<'a> {
     reported: Option<&'a str>,
     written_bytes: Option<usize>,
     read_window: Option<ReadWindow>,
+    todos: Option<TodoReceipt>,
     workdir: Option<&'a str>,
     artifact: Option<&'a str>,
     outcome: Option<Outcome>,
@@ -151,6 +153,10 @@ impl<'a> Story<'a> {
         self.task_to_call.get(task).copied()
     }
 
+    pub(super) fn task_for_call(&self, call: &str) -> Option<&'a str> {
+        self.call_to_task.get(call).copied()
+    }
+
     pub(super) fn is_non_tool_task(&self, task: &str) -> bool {
         self.non_tool_tasks.contains(task)
     }
@@ -178,6 +184,7 @@ impl<'a> Call<'a> {
             Fact::ReportedPath(text) => agree(&mut self.reported, text.as_str()),
             Fact::WrittenBytes(bytes) => agree(&mut self.written_bytes, *bytes),
             Fact::ReadWindow(window) => agree(&mut self.read_window, *window),
+            Fact::Todos(receipt) => agree(&mut self.todos, *receipt),
             Fact::Workdir(text) => agree(&mut self.workdir, text.as_str()),
             Fact::Artifact(text) => agree(&mut self.artifact, text.as_str()),
             Fact::Outcome(outcome) => agree(&mut self.outcome, *outcome),
@@ -238,7 +245,10 @@ impl<'a> Call<'a> {
         let read_window = self
             .read_window
             .is_none_or(|seen| seen.matches_request(input.offset, input.limit));
-        command && path && workdir && reported && written_bytes && read_window
+        let todos = self
+            .todos
+            .is_none_or(|seen| input.todos == Some(seen.items));
+        command && path && workdir && reported && written_bytes && read_window && todos
     }
 }
 

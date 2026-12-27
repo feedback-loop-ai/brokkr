@@ -3,9 +3,9 @@
 //! seat, observes the typed refusal, its settled journal and replay, and
 //! requires boundary evidence in CI where the namespace is unavailable.
 
-#[path = "boxed_boxes.rs"]
+#[path = "boxed_boxes_tests.rs"]
 mod boxed_boxes;
-#[path = "boxed_cases.rs"]
+#[path = "boxed_cases_tests.rs"]
 mod boxed_cases;
 
 use std::os::unix::fs::PermissionsExt;

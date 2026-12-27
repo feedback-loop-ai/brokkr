@@ -34,6 +34,18 @@ Built: built
    and 10. Stream, export and hook input are typed at their edges under ruling
    3. Refusals use the driver's masked error path under ruling 8.
 
+## Addendum — 2026-12-23, proposed: reminder children stay refused
+
+Live 1.4.28 turns were reported with `skipped_untrusted` branch rows, a
+`run.usage` allowance whose `tier` is null, and `reminder.agent.goal-reminder`
+task rows. The schema already holds all of them.
+
+6. A turn that reports a reminder child is still refused as a hidden model
+   call. `run.usage` leaves the child's tokens out, and the recorded child
+   ran on another model than the turn's. The launch of ruling 3 passes
+   `--disable-reminders`, so a seat that sees such a row did not get the launch
+   it asked for.
+
 [Controller's Muse Code 1.4.28 record](../evidence/adapters/muse-code-1-4.md)
 
 ## Addendum — 2026-12-22, a private HOME outside the worktree when no scratch is supplied
@@ -58,3 +70,85 @@ boundary.
 3. The runtime is unchanged. Under `boundary: container`, `scratch_dir` is
    still supplied only with `workspace_scratch`, and without it
    `.brokkr/work/scratch` is not touched.
+
+## Addendum — 2026-12-23, proposed: a failed tool call is a result
+
+A live 1.4.28 review turn called a tool on a bad path. Muse reported `tool
+failed: Not a directory (os error 20)`, failed the task, handed the text to the
+model and went on, and the driver refused the whole turn. The rulings continue
+the main list
+([what is recorded](../evidence/adapters/muse-code-1-4.md#failed-tool-calls)).
+
+7. A call whose result is `tool failed: <reason>` ran and failed, and the turn
+   goes on. Every source must agree on the failure: a success, an exit code of
+   zero or a completed task beside it refuses the turn, and so does a failed
+   tool task without its result. `tool failed: environment failure:` still
+   ends the turn, because no later call can run either.
+8. A failed task that belongs to no tool call is the turn's own failure, even
+   when `run.terminal.completed` follows it. `run.terminal.failed` and a
+   nonzero exit refuse as before.
+9. The session log and export forms of a failed call are not recorded. The
+   durable `task` row is taken to carry the recorded stream event, as every
+   other task row does. A `tool_batch.effect.terminal` outcome, or the task
+   completion inside it, whose `kind` is `failed` is read as that failure
+   alone, and may name no call or task. The first capture must replace both.
+10. `search` stays denied under ruling 4. It is offered to the model but was
+    never recorded running, so its result text, its effect rows and its
+    artifacts are unknown. A denied call costs the model one call; an admitted
+    call whose rows the audit cannot read would cost the whole turn. Its
+    `paths` and `glob` lists also need an argument type the gate does not have.
+    Admitting it needs one seat-shaped turn in which `search` ran, kept as hook
+    event, stream, session log and export.
+
+## Addendum — 2026-12-24, proposed: the todo tool, and results matched to their task
+
+Live 1.4.28 reviews were reported to call `write_todos`, and to run two
+`read_file` tasks that both ended before either `tool.result` arrived. The
+driver refused both turns. The rulings continue the main list ([what was
+reported](../evidence/adapters/muse-code-1-4.md#todo-calls-and-interleaved-tasks)).
+
+11. `write_todos` is admitted under ruling 4 on the reported rows, with its one
+    recorded argument, `todos`. Its answer, `{"items", "ok", "revision"}`, must
+    say `ok: true` and count the todos the call sent. The
+    `todo.snapshot.updated` row is read on stdout in the reported shape alone,
+    and any other shape under that name refuses the turn. No capture shows its
+    form in the session log or the export, so there it is an unknown row like
+    any other: passed over unless it names a call or a task. The first capture
+    must replace this. `muse.write_todos` stays denied.
+12. A `write_todos` call may have run without the engine's hook. The reported
+    call succeeded while the gate denied every name outside its table, so the
+    hook did not stop it. The audit accepts the call when the session log shows
+    no hook run for it and the gate logged no decision. If either is there,
+    both must be, and must allow the call. This holds for `write_todos` alone,
+    because the call opens no file and runs no program. For every other tool a
+    missing hook still refuses the turn, since a missing hook fails open.
+13. In stdout, the session log and the export, each result of a call that ran
+    must be the same text as the output of the task bound to that call. A
+    result that differs, or whose task or output is missing from that source,
+    refuses the turn. The order in which tasks end and results arrive decides
+    nothing. In every recording that has both texts they are equal.
+
+## Addendum — 2026-12-24, proposed: stored outputs without a patch, and refusals that name their place
+
+Live 1.4.28 reviews were reported to store a large `bash` output as a file, in
+a `task.lifecycle.tool_output_ref` row whose `output_ref` has no
+`patch_summary`. The driver refused every such turn, and its error did not say
+which row it met. The rulings continue the main list ([what was
+reported](../evidence/adapters/muse-code-1-4.md#stored-outputs)).
+
+14. `patch_summary` is required of a `tool_patch` artifact, as every recording
+    has it, and optional for any other kind. Where it is present its shape is
+    held. An artifact's ID is read as `<kind>-<task>-<call>` for any kind, and
+    must open with the artifact's own `kind`. The rest stands: the ID, the URI
+    and the row's task must name one call, the path must end in the file the
+    URI names, and an unknown member or a wrong type refuses the turn. The
+    session log and the export are taken to carry the same `output_ref`, as
+    they do for a recorded patch, and a `read_file` artifact to be named as a
+    `bash` one is. The first capture must replace both.
+15. The refusal of an unreadable stdout row names the row's type, the path of
+    the member at fault and the check it failed, as in
+    `task.lifecycle.tool_output_ref: payload.event.output_ref.byte_len: wrong
+    JSON type`. Row types and members are printed from the driver's own schema
+    and never from the row, so no value can reach the error. A row type the
+    schema does not list is called `unlisted payload_type`. The refusals of
+    the session log, the export and the decision log are unchanged.

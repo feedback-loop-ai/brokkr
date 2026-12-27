@@ -737,6 +737,7 @@ fn adapter_from(
     } = adapter::invocation(name, map, strict_problem, what)?;
     let adapter::Served {
         models,
+        model_min_cli_versions,
         provisional,
         judges,
     } = adapter::served(map, what, &driver)?;
@@ -785,6 +786,7 @@ fn adapter_from(
             hint,
             driver,
             models,
+            model_min_cli_versions,
             provisional,
             judges,
             model_flag,
@@ -875,59 +877,6 @@ fn bounded_reason(text: &str, key: &str, what: &str) -> Result<(), LibraryError>
         ));
     }
     Ok(())
-}
-
-/// Exactly one of the two identity forms, and nothing between them.
-fn resume_identity(raw: &Map<String, Value>, what: &str) -> Result<ResumeIdentity, LibraryError> {
-    let what = format!("{what} 'identity'");
-    let Some(identity) = raw.get("identity").and_then(Value::as_object) else {
-        return invalid(format!(
-            "{what} is required: either the measured form \
-             {{\"version\": ..., \"applies_to\": ...}} or the explicit \
-             {{\"unknown\": \"<measured reason>\"}}"
-        ));
-    };
-    if identity.contains_key("unknown") {
-        only_keys(identity, &["unknown"], &what)?;
-        let reason = string(identity, "unknown", &what)?;
-        bounded_reason(&reason, "unknown", &what)?;
-        return Ok(ResumeIdentity::Unknown { reason });
-    }
-    only_keys(
-        identity,
-        &["version", "applies_to", "wrapper_digest"],
-        &what,
-    )?;
-    let wrapper_digest = match identity.get("wrapper_digest") {
-        None => None,
-        Some(_) => {
-            let digest = string(identity, "wrapper_digest", &what)?;
-            if !is_lower_hex_64(&digest) {
-                return invalid(format!(
-                    "{what} 'wrapper_digest' must be 64 lowercase hexadecimal characters — \
-                     the declared composite identity design D6 writes at enablement; \
-                     '{digest}' is not"
-                ));
-            }
-            Some(digest)
-        }
-    };
-    Ok(ResumeIdentity::Measured {
-        version: string(identity, "version", &what)?,
-        applies_to: string(identity, "applies_to", &what)?,
-        wrapper_digest,
-    })
-}
-
-/// Seat record v5's digest grammar: exactly 64 lowercase hexadecimal
-/// characters. Kept here rather than shared with the store so the loader
-/// refuses a malformed declaration by name at load, before any site
-/// compiles (design D6, 8.8's loader amendment).
-fn is_lower_hex_64(text: &str) -> bool {
-    text.len() == 64
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 fn resume_evidence(raw: &Map<String, Value>, what: &str) -> Result<ResumeEvidence, LibraryError> {

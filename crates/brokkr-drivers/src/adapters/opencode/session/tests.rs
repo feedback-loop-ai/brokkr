@@ -939,3 +939,72 @@ fn export_deadline_keeps_independent_30s_bound_when_unarmed() {
         BoundedStdout::TimedOut
     );
 }
+
+#[test]
+fn opencode_settled_publish_emits_the_exact_checked_row_for_cold_and_resumed_turns() {
+    use crate::adapters::LaunchTerminal;
+    use serde_json::json;
+
+    let (_dir, root, mut plan, seat) = qwen_test_plan();
+    plan.transcript = true;
+    let id = "ses_d9fec988dffegkFyftU7NRmQvj";
+    let turn = ConfirmedTurn {
+        version: Some("2.5.1".into()),
+    };
+    let input = json!({});
+    let blank_invocation = || super::super::invocation(0, None, serde_json::Map::new(), None);
+
+    for (offered, expected_launch, expected_terminal) in [
+        (None, "cold", LaunchTerminal::Cold),
+        (Some(id.to_owned()), "resumed", LaunchTerminal::Resumed),
+        (
+            Some("ses_other0000000000000000000".to_owned()),
+            "cold",
+            LaunchTerminal::Mismatch,
+        ),
+    ] {
+        plan.offered = offered;
+        let ctx = empty_ctx("opencode", &seat, root.to_str().unwrap(), &input);
+        let mut invocation = blank_invocation();
+        let mut checked = None;
+        let mut emitted = Vec::new();
+        turn.publish_with(
+            &plan,
+            &ctx,
+            id.to_owned(),
+            &mut invocation,
+            &mut |row| emitted.push((row.step, row.row.clone())),
+            &mut |row, transcript, bindings| {
+                checked = Some((row.step, row.row.clone()));
+                check_address(row, transcript, bindings)
+            },
+        )
+        .unwrap();
+        let checked = checked.expect("settled publish checks the launch row");
+        assert_eq!(emitted[0], checked);
+        assert_eq!(checked.0, Step::HarnessStarted);
+        assert_eq!(checked.1["launch"], expected_launch);
+        assert_eq!(checked.1["root_session"]["id"], id);
+        assert_eq!(checked.1["transcript"]["locator"], id);
+        assert_eq!(invocation.launch, expected_terminal);
+    }
+
+    // A mismatched offer settles as `cold` before masking runs, so binding
+    // `"cold"` refuses publication rather than checking `"resumed"` and
+    // emitting `"cold"`.
+    plan.offered = Some("ses_other0000000000000000000".to_owned());
+    let mut masked_ctx = empty_ctx("opencode", &seat, root.to_str().unwrap(), &input);
+    masked_ctx.secrets =
+        crate::drivers::secret_mask::AttemptSecrets::new(vec![binding("LAUNCH", "cold")]);
+    let mut invocation = blank_invocation();
+    let mut emitted = Vec::new();
+    let refused = turn.publish(
+        &plan,
+        &masked_ctx,
+        id.to_owned(),
+        &mut invocation,
+        &mut |row| emitted.push(row.row.clone()),
+    );
+    assert!(matches!(refused, Err(TurnError::MaskedAddress)));
+    assert!(emitted.is_empty());
+}

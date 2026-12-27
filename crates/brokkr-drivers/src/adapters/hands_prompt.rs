@@ -78,6 +78,15 @@ fn boxed_tool(input: &Value, kind: AdapterKind) -> (String, String) {
     if kind == AdapterKind::Opencode {
         return (crate::drivers::opencode::workspace_tool(), String::new());
     }
+    if kind == AdapterKind::Grok {
+        let workspace = crate::drivers::grok::workspace_tool();
+        let guidance = format!(
+            "\n\nYour workspace tool is `{workspace}`. Use `search_tool` to find it and \
+             `use_tool` with `tool_name` set to `{workspace}` for all workspace work, \
+             including writing the result file."
+        );
+        return (workspace, guidance);
+    }
     match applicable_notice(input) {
         Some(notice) => (
             notice.workspace_tool().to_owned(),

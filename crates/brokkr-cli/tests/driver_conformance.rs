@@ -107,7 +107,7 @@ printf '{"type":"turn.completed","usage":{"input_tokens":21,"cached_input_tokens
 /// addenda). A real launcher has no `--effort` flag, so one in this
 /// shim's argv is a driver that forwarded the pin wrongly (`exit 3`).
 const DSH_USAGE_SHIM: &str = r#"#!/bin/sh
-prompt=$*
+prompt=$(cat)
 target=$(printf '%s\n' "$prompt" | sed -n 's/^    \(.*\.json\)$/\1/p' | head -1)
 [ -n "$target" ] && printf '{"result": "resolved", "notes": "shim did the work", "model": "seat-claim"}' > "$target"
 root= sp= prev= rl= lvl=

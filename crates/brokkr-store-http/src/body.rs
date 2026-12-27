@@ -109,6 +109,16 @@ pub(crate) struct FencedCreateReq {
     pub(crate) lease: LeaseReq,
 }
 
+/// A run created with where it is driven from (decision 0183 ruling 4):
+/// `create` is the body the same creation takes with no origin stated, and
+/// `origin_host` the caller's own fingerprint, never the server's.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct FromReq<Q> {
+    pub(crate) create: Q,
+    pub(crate) origin_host: String,
+}
+
 /// The route fence a fenced append is written under: its routes must
 /// stand clear at `now` while the server appends (decision 0156 ruling 4).
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -302,7 +302,7 @@ pub(super) fn transcript_lines(
 /// closed reason token, its explanation, the retained path and hint, its
 /// source-cap/count notices and its two counts. Nothing here is derived
 /// from a previous frame, so no stale prose can survive a refusal.
-pub(super) fn refused_lines(read: &TranscriptRead, reason: Unavailable) -> Vec<Line<'static>> {
+pub(crate) fn refused_lines(read: &TranscriptRead, reason: Unavailable) -> Vec<Line<'static>> {
     let reference = match &read.reference {
         Some(reference) => format!(
             "{} · {} · {}",
@@ -311,8 +311,13 @@ pub(super) fn refused_lines(read: &TranscriptRead, reason: Unavailable) -> Vec<L
         None => "—".to_string(),
     };
     let mut lines = vec![line(&format!("reference  {reference}"), plain())];
+    let label = if reason == Unavailable::Reaped {
+        "status    "
+    } else {
+        "reason    "
+    };
     lines.push(line(
-        &format!("reason     {}", reason.as_str()),
+        &format!("{label} {}", reason.as_str()),
         header_style(),
     ));
     if let Some(explanation) = &read.explanation {

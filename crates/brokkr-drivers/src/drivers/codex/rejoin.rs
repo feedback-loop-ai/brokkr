@@ -17,7 +17,7 @@ use super::{
     build_rejoin_argv, codex_cold, codex_rejoin, codex_resume_blocker, plain_thread_id,
     RejoinCommand, CODEX_SANDBOX_CLASSES,
 };
-use crate::adapter_data::{sealed_servers, CodexRejoinStanding, TranscriptKind};
+use crate::adapter_data::{sealed_servers, CodexRejoinStanding, ResumePin, TranscriptKind};
 use crate::adapters::codex;
 use crate::adapters::resume_gate::{resume_assessment, resume_gate, standing_markers};
 use crate::adapters::{
@@ -140,15 +140,13 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     };
-    let (standing, applies_to) = match standing_gate(p.input, p.isolated) {
-        StandingGate::Enabled {
-            standing,
-            applies_to,
-        } => (standing, applies_to),
+    let (standing, pin) = match standing_gate(p.input, p.isolated) {
+        StandingGate::Enabled { standing, pin } => (standing, pin),
         StandingGate::Disabled(reason) => return cold(p.session.map(|_| reason), None),
     };
-    let gate = ResumeGate::Enabled { applies_to };
+    let gate = ResumeGate::Enabled { pin };
     let Some(session) = p.session else {
         if standing == CodexRejoinStanding::BoxedNamespace
             && verify_boxed_namespace_hands(p.input, p.edge, &p.composed.extra).is_err()
@@ -199,13 +197,14 @@ pub(super) fn plan(p: PlanInput<'_>) -> LaunchPlan {
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: qualification.unmeasured,
     }
 }
 
 enum StandingGate {
     Enabled {
         standing: CodexRejoinStanding,
-        applies_to: String,
+        pin: ResumePin,
     },
     Disabled(&'static str),
 }
@@ -226,10 +225,7 @@ fn standing_gate(input: &Value, isolated: &mcp::Isolated) -> StandingGate {
         ResumeGate::Enabled { .. } if !isolated.resumes("codex", standing.shape()) => {
             StandingGate::Disabled("restrictions-unavailable")
         }
-        ResumeGate::Enabled { applies_to } => StandingGate::Enabled {
-            standing,
-            applies_to,
-        },
+        ResumeGate::Enabled { pin } => StandingGate::Enabled { standing, pin },
         ResumeGate::Disabled(reason) => StandingGate::Disabled(reason),
     }
 }

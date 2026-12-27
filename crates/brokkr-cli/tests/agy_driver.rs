@@ -18,7 +18,58 @@ use brokkr_store::Store;
 use serde_json::{json, Value};
 
 use crate::qoder_driver::env_guard::EnvGuard;
-use crate::qoder_driver::{checkpoints, patch, root, write, write_mode};
+use crate::qoder_driver::{checkpoints, patch, write, write_mode};
+
+mod launch_refused;
+
+/// Whether `dir` and every directory above it is owned by this user or root,
+/// writable by nobody else (sticky does not exempt), and carries no agy
+/// workspace configuration (#1217).
+fn protected_unconfigured_chain(dir: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let euid = rustix::process::geteuid().as_raw();
+    dir.ancestors().all(|at| {
+        let Ok(meta) = std::fs::symlink_metadata(at) else {
+            return false;
+        };
+        let trusted = meta.file_type().is_dir()
+            && (meta.uid() == euid || meta.uid() == 0)
+            && (meta.mode() & 0o022 == 0);
+        if !trusted {
+            return false;
+        }
+        let agents = at.join(".agents");
+        match std::fs::symlink_metadata(&agents) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(am) if !am.file_type().is_dir() && !am.file_type().is_symlink() => true,
+            _ => false,
+        }
+    })
+}
+
+/// A fresh owner-only temporary root whose canonical ancestor chain passes
+/// agy's workspace chain guard even when `/tmp` is `01777` (#1217).
+fn root() -> (tempfile::TempDir, PathBuf) {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let xdg_dir = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let base = [
+        Some(std::env::temp_dir()),
+        xdg_dir,
+        Some(PathBuf::from(env!("CARGO_TARGET_TMPDIR"))),
+        exe_dir,
+    ]
+    .into_iter()
+    .flatten()
+    .filter_map(|d| std::fs::canonicalize(d).ok())
+    .find(|d| protected_unconfigured_chain(d))
+    .expect("no directory with an operator-protected, unconfigured ancestor chain exists");
+    let home = tempfile::tempdir_in(base).unwrap();
+    let dir = home.path().canonicalize().unwrap();
+    rustix::fs::chmod(&dir, rustix::fs::Mode::RWXU).unwrap();
+    (home, dir)
+}
 
 const NEON: &str =
     include_str!("../../../docs/evidence/adapters/agy-cli-1-5/named-model-neon-base.ndjson");
@@ -311,6 +362,17 @@ fn an_engine_run_of_an_agy_seat_answers_on_its_pin_under_an_engine_home() {
     assert!(succeeded, "the seat's effect succeeded");
 }
 
+fn only_effect_failed(events: &[Value]) -> &Value {
+    let failures: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "effect/failed")
+        .collect();
+    let [failed] = failures[..] else {
+        panic!("not one failed effect: {failures:?}");
+    };
+    failed
+}
+
 #[test]
 fn an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn() {
     let test = "agy_driver::an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn";
@@ -321,12 +383,7 @@ fn an_engine_run_of_an_agy_seat_served_another_model_journals_no_turn() {
     // The driver stops the stream at its init, so the fake delivers nothing.
     let events = engine_run(&root, TOOL_LESS, false);
     assert_eq!(checkpoints(&events), Vec::<&Value>::new());
-    let failures: Vec<&Value> = (events.iter())
-        .filter(|event| event["type"] == "effect/failed")
-        .collect();
-    let [failed] = failures[..] else {
-        panic!("not one failed effect: {failures:?}");
-    };
+    let failed = only_effect_failed(&events);
     let error = failed["payload"]["error"].as_str().unwrap();
     let words = "model_substituted: the seat pinned \"gemini-4-neon\" and agy served \
                  \"gemini-3.8-flash-low\"";
@@ -421,6 +478,90 @@ fn an_engine_run_of_an_agy_print_timeout_journals_its_words() {
     assert!(journal.contains(&named), "{named}: {journal}");
     let succeeded = (events.iter()).any(|event| event["type"] == "effect/succeeded");
     assert!(!succeeded, "{journal}");
+}
+
+/// A quota refusal (429 RESOURCE_EXHAUSTED, exit 3) before the first turn,
+/// end to end (#1657): classified as `rate_limit` with its HTTP status, parsed
+/// `retry_after_seconds`, and masked reset time, so the engine parks on the
+/// first attempt instead of retrying up to `max_attempts` as `print_timeout`.
+#[test]
+fn an_engine_run_of_an_agy_quota_refusal_parks_without_retrying() {
+    let test = "agy_driver::an_engine_run_of_an_agy_quota_refusal_parks_without_retrying";
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (_home, root) = root();
+    let recipe = world(&root);
+    // Raise max_attempts to 3 to prove a quota refusal does not retry.
+    let agent_path = root.join("agents/scout.json");
+    let mut office: Value = serde_json::from_slice(&std::fs::read(&agent_path).unwrap()).unwrap();
+    office["limits"]["max_attempts"] = json!(3);
+    std::fs::write(&agent_path, office.to_string().as_bytes()).unwrap();
+
+    let stdout = json!({
+        "event": "result",
+        "result": {
+            "conversation_id": "d5df0a68-31e1-4192-baab-8ba562a47f7a",
+            "status": "ERROR",
+            "response": "",
+            "error": "Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57h22m16s.",
+            "duration_seconds": 0,
+            "num_turns": 0,
+            "usage": {"input_tokens": 0, "output_tokens": 0, "thinking_tokens": 0, "cache_read_tokens": 0},
+            "finished_reason": "error"
+        }
+    })
+    .to_string();
+    let stderr = r#"AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 57h22m16s.","status":"RESOURCE_EXHAUSTED","error_code":429,"code_kind":"http","retryable":true}"#;
+    let ending = Ending {
+        stdout: &stdout,
+        stderr,
+        code: 3,
+        delivers: false,
+    };
+    let bin = fake_agy(&root, &ending);
+    let (_run_id, _outcome, events) = drive_recipe(&root, &recipe, &bin, "agy-quota");
+    let journal = serde_json::to_string(&events).unwrap();
+
+    let started = events
+        .iter()
+        .filter(|event| event["type"] == "effect/started")
+        .count();
+    assert_eq!(started, 1, "quota refusal must not retry: {journal}");
+
+    let failures: Vec<&Value> = events
+        .iter()
+        .filter(|event| event["type"] == "effect/failed")
+        .collect();
+    let [failed] = failures[..] else {
+        panic!("expected one effect/failed: {failures:?}");
+    };
+    assert_eq!(failed["payload"]["start_failure"], true, "{failed}");
+    let expected_words = "rate_limit (HTTP 429): agy's result had status ERROR; agy's quota was \
+                          reached; resets in 57h22m16s";
+    assert!(
+        failed["payload"]["error"]
+            .as_str()
+            .unwrap()
+            .contains(expected_words),
+        "{failed}"
+    );
+    let refusal = &failed["payload"]["refused"];
+    assert_eq!(refusal["cause"], "route-unresolved", "{failed}");
+    assert_eq!(refusal["provider"], "agy", "{failed}");
+    assert_eq!(refusal["retry_after_seconds"], 206_536, "{failed}");
+    assert_eq!(refusal["words"], expected_words, "{failed}");
+    assert!(!journal.contains("print_timeout"), "{journal}");
+    assert!(
+        events.iter().any(|event| event["type"] == "run/parked"),
+        "{journal}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| event["type"] == "effect/succeeded"),
+        "{journal}"
+    );
 }
 
 fn gate_mode_answer(listed: &[&str], tool: &str) -> String {
@@ -939,9 +1080,9 @@ fn rejoin_emitted_resumed_row_passes_v8_seat_record_with_site_ref() {
             [("persistent", true, true), ("non-persistent", false, false)]
         {
             let label = format!("{standing}-{kind}");
-            let dir = tempfile::tempdir().unwrap();
+            let (_dir, root_path) = root();
             let (op_home, bin, argv_log, input) =
-                seed_rejoin_driver_fixture(dir.path(), OFFERED, keep_db, boxed);
+                seed_rejoin_driver_fixture(&root_path, OFFERED, keep_db, boxed);
             let started = drive_agy_wire(
                 &op_home,
                 &bin,
@@ -1110,6 +1251,15 @@ fn run_opaque_wrapper_engine(
     let (workdir, wire_dir) = (root_dir.join("work"), root_dir.join("wire"));
     std::fs::create_dir_all(&workdir).unwrap();
     std::fs::create_dir_all(&wire_dir).unwrap();
+    let git_init = std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&workdir)
+        .status()
+        .unwrap();
+    assert!(
+        git_init.success(),
+        "git init in opaque wrapper workdir failed"
+    );
     let first_cp = json!({
         "step": "harness-started",
         "launch": "cold",
@@ -1416,11 +1566,11 @@ fn opaque_wrapper_boxed_decline(
     use std::collections::BTreeSet;
     const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 
-    let dir = tempfile::tempdir().unwrap();
-    let op_home = dir.path().join("home");
+    let (dir, root_path) = root();
+    let op_home = root_path.join("home");
     let parent = seed_kept_conversation(&op_home, OFFERED);
 
-    let run = run_opaque_wrapper_engine(dir.path(), OFFERED, &parent, mutate_adapter);
+    let run = run_opaque_wrapper_engine(&root_path, OFFERED, &parent, mutate_adapter);
     let resumes: Vec<&Value> = run.wire.iter().filter(|m| m["type"] == "resume").collect();
     let starts: Vec<&Value> = run.wire.iter().filter(|m| m["type"] == "start").collect();
     assert_eq!(
@@ -2034,5 +2184,48 @@ fn j5_agy_native_tool_calls_journal_and_refuse_end_to_end() {
         &envelopes,
         &events,
         "capability telemetry cannot be attributed",
+    );
+}
+
+#[test]
+fn an_engine_run_refuses_a_sticky_world_writable_workspace_without_starting_agy() {
+    use std::os::unix::fs::PermissionsExt;
+    let test =
+        "agy_driver::an_engine_run_refuses_a_sticky_world_writable_workspace_without_starting_agy";
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (_home, root) = root();
+    let work = root.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o1777)).unwrap();
+    let events = engine_run(&root, NEON, true);
+    std::fs::set_permissions(&work, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    assert!(
+        !root.join("argv.log").exists(),
+        "fake agy must never start when a directory in the workspace chain is world-writable"
+    );
+    let failed: Vec<&str> = events
+        .iter()
+        .filter(|e| e["type"] == "effect/indeterminate")
+        .filter_map(|e| e["payload"]["reason"].as_str())
+        .collect();
+    assert_eq!(
+        failed.len(),
+        1,
+        "expected one indeterminate attempt: {events:?}"
+    );
+    let expected = format!(
+        "refusing to invoke the agent CLI: {} in the agy seat's workspace chain is not a \
+         directory owned by the operator or root and writable by nobody else, so another user \
+         could plant agy configuration before agy starts; tighten its permissions or run the seat \
+         elsewhere (#1217)",
+        work.display()
+    );
+    assert!(
+        failed[0].contains(&expected),
+        "unexpected failure error: {}",
+        failed[0]
     );
 }

@@ -353,7 +353,8 @@
       "status": "supported",
       "identity": {
         "version": "2.1.336",
-        "applies_to": "2.1.336"
+        "applies_to": "2.1.336",
+        "semver_compatible": true
       },
       "classes": [
         "work"
@@ -369,7 +370,7 @@
         "accounting": "docs/evidence/adapters/claude-resume-2-1-336.md (2026-12-08, Linux, claude 2.1.336): result.usage is per-invocation while total_cost_usd and modelUsage are session-cumulative and match JSONL cost-state #1/#2 verbatim; journal Visit 1 recorded 0.0336238 USD (3 turns) and Visit 2 exact delta 0.02892870000000001 USD (2 turns)"
       },
       "limitations": [
-        "version is matched exactly to Claude Code 2.1.336; any other installed version declines cold with unverified-harness (proved by c-ctrl-version-mismatch) until measured",
+        "measured on Claude Code 2.1.336 alone; semver_compatible also admits a later 2.x and a root one opened, named on the launch row, and there the driver stops a rejoin whose init lists a server beside brokkr or a tool the launch did not name; an older version or another major declines cold with unverified-harness",
         "covers Linux namespace (bwrap 0.11.1) only; unmeasured container (built, decision 0142) and unbuilt macOS seatbelt stay omitted from boundaries (boxed seatbelt refuses with UnbuiltBoundary before launch)",
         "A fresh, unoffered visit that reaches the driver on an omitted boundary retains no root and launches cold with no offer or resume_refusal. The driver declines an offered kept root and launches cold with resume_refusal: \"restrictions-unavailable\" on an omitted boundary or when a restriction prerequisite is missing, such as the MCP isolation row on a supported namespace standing.",
         "c-pos-control (a41d5a95-1acf-429e-a957-c661376d9c20) proved only user-scope ambient_user starts under bare 2.1.336 -p without --strict-mcp-config (claude.ai Claude Docs pending, not connected); project .mcp.json (ambient_proj) exclusion on --resume was observed without a project-scope positive control, and plugin MCP servers were neither planted nor measured",

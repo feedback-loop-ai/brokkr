@@ -32,21 +32,31 @@ pub(in crate::engine) struct Host {
 }
 
 impl Host {
-    /// The host `environment` and `this` describe: HOME as the broker
-    /// reads it from the environment the engine hands down —
-    /// `hands::home_dir` over its UTF-8 entries — absolute and canonical;
-    /// this binary, canonical; and the engine's uid, which every managed
-    /// seat runs as. The entries kept are the broker's own rule
+    /// The trusted canonical HOME read from `environment`'s UTF-8 entries:
+    /// `hands::engine_home` over those entries, absolute and canonical, or
+    /// `None`. The entries kept are the broker's own rule
     /// (`session::trusted_home`, CLI-private), which
     /// `the_host_is_the_home_and_binary_it_is_given_canonical` binds.
-    pub(in crate::engine) fn of(
+    /// Admission reads this independently of `this` binary so a replaced or
+    /// unreadable executable (`Unprovisioned::Bootstrap`) never clears
+    /// admission's HOME (#1771).
+    pub(in crate::engine) fn home(
         environment: impl IntoIterator<Item = (OsString, OsString)>,
-        this: std::io::Result<PathBuf>,
-    ) -> Result<Host, Unprovisioned> {
+    ) -> Option<PathBuf> {
         let environment: BTreeMap<String, String> = (environment.into_iter())
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
-        let home = hands::engine_home(&environment).ok_or(Unprovisioned::Root)?;
+        hands::engine_home(&environment)
+    }
+
+    /// The host `home` and `this` describe: the trusted canonical `home`
+    /// ([`Host::home`]), this binary canonical, and the engine's uid, which
+    /// every managed seat runs as.
+    pub(in crate::engine) fn of(
+        home: Option<PathBuf>,
+        this: std::io::Result<PathBuf>,
+    ) -> Result<Host, Unprovisioned> {
+        let home = home.ok_or(Unprovisioned::Root)?;
         let bootstrap = this.and_then(std::fs::canonicalize);
         Ok(Host {
             home,
@@ -60,7 +70,7 @@ impl Host {
     /// the newline the kernel ends it with. A setting that is absent or
     /// unreadable is not known to be off. Provisioning alone reads the
     /// result, so a refusal reaches only an attempt that brokers a holding;
-    /// admission's HOME is read from [`Host::of`] before it.
+    /// admission's HOME is read from [`Host::home`] before it.
     pub(in crate::engine) fn served(
         self,
         setting: std::io::Result<Vec<u8>>,

@@ -513,9 +513,9 @@ impl Store {
     /// "nowhere in particular" answer is reachable from a test on a
     /// machine that does know who it is.
     fn started_under(&self, run_id: &str, local: Option<String>) -> Result<bool, StoreError> {
-        let Some(local) = local else {
+        if local.is_none() {
             return Ok(false);
-        };
+        }
         let origin: Option<String> = patiently("started_here", self.patience, &self.path, || {
             Ok(self
                 .conn
@@ -527,7 +527,7 @@ impl Store {
                 .optional()?
                 .flatten())
         })?;
-        Ok(origin.as_deref() == Some(local.as_str()))
+        Ok(origin::same_origin(origin.as_deref(), local.as_deref()))
     }
 
     pub fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {

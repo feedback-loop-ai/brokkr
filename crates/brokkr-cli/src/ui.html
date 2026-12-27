@@ -1235,7 +1235,7 @@ function renderTranscriptView(view) {
     return;
   }
   if (view.reason !== null) {
-    transcriptBox.appendChild(el('p', 'cause', 'transcript unavailable: ' + view.reason));
+    transcriptBox.appendChild(el('p', 'cause', view.reason === 'reaped' ? 'transcript reaped' : 'transcript unavailable: ' + view.reason));
     if (view.explanation !== null) {
       transcriptBox.appendChild(el('p', 'cause', view.explanation));
     }

@@ -26,7 +26,7 @@ fn the_sweep_and_its_dry_run_see_the_run_states_root_under_the_protected_root() 
     let freed = bytes(&tree);
     let state = Some((fixture.tmp.as_path(), &keyed));
 
-    let planned = plan(&fixture.store, state).unwrap();
+    let planned = fixture.plan(state).unwrap();
     assert!(tree.exists());
     let listed = (planned.removed().iter()).map(|found| (&found.path, found.bytes));
     assert_eq!(listed.collect::<Vec<_>>(), [(&tree, Some(freed))]);
@@ -35,7 +35,7 @@ fn the_sweep_and_its_dry_run_see_the_run_states_root_under_the_protected_root() 
         let held = crate::dispatch::take_dispatch(&mut fixture.store)
             .unwrap()
             .unwrap();
-        pass_in(&mut fixture.store, &held, state).unwrap()
+        pass_in_tmp(&mut fixture.store, &held, Ok(fixture.tmp.clone()), state).unwrap()
     };
     assert_eq!((tree.exists(), removed(&swept).bytes), (false, Some(freed)));
     let rows = fixture.store.tree_sweeps().unwrap().into_iter();
@@ -46,7 +46,7 @@ fn the_sweep_and_its_dry_run_see_the_run_states_root_under_the_protected_root() 
     let tree = hands_tree(&sessions, exited_pid(), "widened");
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     std::fs::set_permissions(&sessions, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let planned = plan(&fixture.store, state).unwrap();
+    let planned = fixture.plan(state).unwrap();
     let why = format!(
         "its run state is not admitted, so nothing in it is reaped: hands private directory \
          '{}' is mode 755 at the last look before its use, not 700",
@@ -130,12 +130,18 @@ fn a_legacy_tree_is_listed_and_never_counted_or_removed() {
         };
         let want = [vec![row], trees].concat();
 
-        let planned = plan(&fixture.store, workspace).unwrap();
+        let planned = fixture.plan(workspace).unwrap();
         assert_eq!(kept_all(&planned), want, "dry run, linked {linked}");
         assert_eq!(planned.removed(), [], "dry run, linked {linked}");
         let held = crate::dispatch::take_dispatch(&mut fixture.store);
         let held = held.unwrap().unwrap();
-        let swept = pass_in(&mut fixture.store, &held, workspace).unwrap();
+        let swept = pass_in_tmp(
+            &mut fixture.store,
+            &held,
+            Ok(fixture.tmp.clone()),
+            workspace,
+        )
+        .unwrap();
         assert_eq!(kept_all(&swept), want, "pass, linked {linked}");
         assert_eq!((swept.removed(), swept.failed()), (&[][..], &[][..]));
         assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
@@ -211,7 +217,7 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
         } else {
             vec![]
         };
-        let planned = plan(&fixture.store, workspace).unwrap();
+        let planned = fixture.plan(workspace).unwrap();
         assert_eq!(
             planned
                 .removed()
@@ -221,7 +227,13 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
             expected
         );
         assert!(tree.exists());
-        let swept = pass_in(&mut fixture.store, &held, workspace).unwrap();
+        let swept = pass_in_tmp(
+            &mut fixture.store,
+            &held,
+            Ok(fixture.tmp.clone()),
+            workspace,
+        )
+        .unwrap();
         assert_eq!(
             swept
                 .removed()
@@ -355,9 +367,10 @@ impl SharedJournal {
         let held = crate::dispatch::take_dispatch(&mut self.fixture.store)
             .unwrap()
             .unwrap();
-        pass_in(
+        pass_in_tmp(
             &mut self.fixture.store,
             &held,
+            Ok(self.fixture.tmp.clone()),
             Some((ws_a.0.as_path(), &ws_a.1)),
         )
         .unwrap()
@@ -367,7 +380,7 @@ impl SharedJournal {
     /// in `expected_another` as `AnotherRoot` from A, from B, and with no caller.
     fn assert_plan_invariant(&self, expected_removed: &[PathBuf], expected_another: &[&PathBuf]) {
         for caller in [self.a.as_workspace(), self.b.as_workspace(), None] {
-            let planned = plan(&self.fixture.store, caller).unwrap();
+            let planned = self.fixture.plan(caller).unwrap();
             assert_eq!(removed_paths(&planned), expected_removed);
             let kept = kept_all(&planned);
             for tree in expected_another {
@@ -555,7 +568,7 @@ fn a_trailing_slash_first_post_legacy_row_takes_root_not_canonical() {
         .fixture
         .seated(run_id, canonical_attempt, &shared.b.scratch);
 
-    let planned = plan(&shared.fixture.store, shared.a.as_workspace()).unwrap();
+    let planned = shared.fixture.plan(shared.a.as_workspace()).unwrap();
     assert_eq!(removed_paths(&planned), vec![canonical_tree]);
     assert!(planned.kept().iter().any(|kept| {
         kept.path == trailing_tree
@@ -592,7 +605,7 @@ fn plan_keeps_unreadable_legacy_root_and_lockless_keyed_hands_tree() {
     // reports `.brokkr/state`. macOS enters it by an open for reading, which
     // is refused there: it reports `.brokkr`.
     std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let planned = plan(&fixture.store, Some((&state, &keyed))).unwrap();
+    let planned = fixture.plan(Some((&state, &keyed))).unwrap();
     std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o700)).unwrap();
     let position = if cfg!(target_os = "macos") {
         &dot_brokkr

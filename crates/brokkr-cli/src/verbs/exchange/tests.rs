@@ -82,6 +82,21 @@ fn verify_run_prints_the_chain_and_the_state_in_these_bytes() {
     );
 }
 
+#[test]
+fn verify_journal_prints_the_verified_counts_in_these_bytes() {
+    assert_eq!(
+        serde_json::to_string_pretty(&verified_journal(Path::new("salvaged.db"), 2, 4)).unwrap(),
+        r#"{
+  "chains": "verified",
+  "events": 4,
+  "integrity": "ok",
+  "journal": "salvaged.db",
+  "projections": "verified",
+  "runs": 2
+}"#
+    );
+}
+
 /// The bridge's line stays compact: one round, one line.
 #[test]
 fn a_bridge_round_prints_one_compact_line_in_these_bytes() {

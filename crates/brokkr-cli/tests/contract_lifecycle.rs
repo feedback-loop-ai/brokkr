@@ -29,7 +29,11 @@ pub(crate) const FILELESS: &str = "none (decision 0082 ruling 5)";
 
 /// A reader private to its crate, with the row its file names. The owning
 /// crate's tests drive it; this module only admits the name.
-pub(crate) const PRIVATE: [(&str, &str); 13] = [
+pub(crate) const PRIVATE: [(&str, &str); 14] = [
+    (
+        "contracts/effect-refused-after-start.v1.schema.json",
+        "load brokkr_runtime::engine::refusal_after_start::read",
+    ),
     (
         "contracts/work-order.v1.schema.json",
         "load brokkr_core::work_order::Header::read",

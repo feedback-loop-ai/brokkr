@@ -2,7 +2,8 @@
 //! `measured_on.version` values declared by its adapter's MCP shapes (#1240).
 
 use brokkr_protocol::adapter_data::{
-    assess_harness_versions, compare_harness_version, VersionCompatibility,
+    assess_harness_versions, compare_harness_version, compare_version_floor, VersionCompatibility,
+    VersionFloor,
 };
 use brokkr_runtime::agents::Adapter;
 
@@ -38,10 +39,52 @@ pub(super) fn check_measured_versions(adapter: &Adapter, token: Option<&str>) ->
     format_verdict(worst, &safe(token), &entries)
 }
 
-/// Whether `adapter` declares at least one measured MCP shape whose version
-/// doctor compares.
-pub(super) fn has_measured_versions(adapter: &Adapter) -> bool {
-    !adapter.mcp.measured_versions().is_empty()
+/// Whether a blank-first-line `--version` answer should downgrade to
+/// [`super::Probed::Silent`] before rendering a provider row (proposed
+/// decision 0185).
+///
+/// Adapters with measured MCP shapes keep blank answers so doctor surfaces the
+/// `#1240` warning whether a token appears on a later line or not. Adapters
+/// without measured shapes keep their pre-#1240 `Probed::Silent` classification
+/// whenever they declare no model CLI floors or the blank answer carries no
+/// readable version token, so floor-only adapters never emit a version-less
+/// `ok` row while still checking tokens printed after a blank line.
+pub(super) fn downgrade_blank_answer(adapter: &Adapter, has_token: bool) -> bool {
+    adapter.mcp.measured_versions().is_empty()
+        && (adapter.model_min_cli_versions.is_empty() || !has_token)
+}
+
+/// Return one warning per model alias whose declared `min_cli_version` cannot
+/// be satisfied by the installed CLI version token (#1715; proposed decision
+/// 0185).
+///
+/// Matches [`VersionFloor`] exhaustively (decision 0071 ruling 2) and also
+/// warns when no version token could be read from the binary's answer. Always
+/// a warning, never a refusal: leaves doctor healthy, in line with #1240's
+/// rule for same-major versions the record did not measure.
+pub(super) fn model_cli_floor_warnings(adapter: &Adapter, token: Option<&str>) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (alias, id) in &adapter.models {
+        let Some(floor) = adapter.model_min_cli_versions.get(alias) else {
+            continue;
+        };
+        let reason = match token {
+            None => "no version could be read from the binary's answer".to_string(),
+            Some(token) => match compare_version_floor(token, floor) {
+                VersionFloor::Meets => continue,
+                VersionFloor::Older => format!("installed {}", safe(token)),
+                VersionFloor::CannotCompare => {
+                    format!("observed '{}' cannot be compared", safe(token))
+                }
+            },
+        };
+        warnings.push(format!(
+            "{alias} ({}) needs CLI {} or later ({reason})",
+            safe(id),
+            safe(floor),
+        ));
+    }
+    warnings
 }
 
 /// Whether `version` is a comparable `major.minor.patch` version number under

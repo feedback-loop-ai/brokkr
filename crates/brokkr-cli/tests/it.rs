@@ -107,6 +107,7 @@ mod mutants_gate;
 mod opencode_driver;
 mod openspec_retention;
 mod packaging;
+mod parallel_journal;
 mod pg_store_e2e;
 mod pi_driver;
 mod portable_recipes;

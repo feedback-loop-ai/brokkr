@@ -54,7 +54,7 @@ impl Engine {
         // A dialect step composes under a boxed boundary only:
         // the compiler refuses it under `harness` and `open`
         // (design DD8), so no unboxed arm is reached here.
-        let hands = self.hands_for(&at.label);
+        let hands = self.runtime_hands(&at.label);
         let mut spawn = self.compose_at(
             Some(&at.label),
             crate::engine::AttemptIds::new(run.effect_id, run.attempt_id),
@@ -91,7 +91,7 @@ impl Engine {
         Ok(StepVerdict::Goes(StepRun {
             record: None,
             outcome: dialect_attempt_outcome(driven, &mut unproven),
-            start_failures: Vec::new(),
+            site_failures: Default::default(),
             refused: Vec::new(),
             unproven,
             stderr,

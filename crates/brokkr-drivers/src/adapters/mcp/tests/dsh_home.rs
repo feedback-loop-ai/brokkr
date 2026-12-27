@@ -201,7 +201,7 @@ fn invoked(
 /// The recording shim, named under the shims' own directory.
 fn recording_shim(homes: &Homes, name: &str) -> String {
     let body = format!(
-        "#!/bin/sh\nprintf '%s' \"$DSH_HOME\" > '{}'\ncp \"$4\" '{}'\nexit 0\n",
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s' \"$DSH_HOME\" > '{}'\ncp \"$4\" '{}'\nexit 0\n",
         homes.bin.join("seen-home").display(),
         homes.bin.join("seen-overlay").display()
     );
@@ -743,13 +743,11 @@ fn the_public_served_home_decision_is_the_one_a_launch_is_served_by() {
 /// every closed gate keeps its own reason.
 #[test]
 fn an_engine_home_closes_only_a_gate_its_rejoin_is_not_admitted_through() {
-    let open = || ResumeGate::Enabled {
-        applies_to: "0.1.5-rc.1".into(),
-    };
+    let open = || ResumeGate::exact("0.1.5-rc.1");
     let reason = |gate: ResumeGate| match gate {
         ResumeGate::Disabled(reason) => Some(reason),
-        ResumeGate::Enabled { applies_to } => {
-            assert_eq!(applies_to, "0.1.5-rc.1");
+        ResumeGate::Enabled { pin } => {
+            assert_eq!(pin.applies_to, "0.1.5-rc.1");
             None
         }
     };
@@ -800,7 +798,7 @@ fn a_binding_over_the_engine_homes_fixed_environment_refuses_before_any_start() 
     let homes = Homes::new();
     let started = homes.bin.join("started");
     let body = format!(
-        "#!/bin/sh\nprintf '%s|%s|%s|%s' \"$DSH_HOME\" \"$GIT_CONFIG_PARAMETERS\" \
+        "#!/bin/sh\ncat >/dev/null\nprintf '%s|%s|%s|%s' \"$DSH_HOME\" \"$GIT_CONFIG_PARAMETERS\" \
          \"$GIT_AUTHOR_NAME\" \"$API_TOKEN\" > '{}'\n",
         started.display()
     );

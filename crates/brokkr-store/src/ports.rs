@@ -21,6 +21,7 @@ use std::num::NonZeroU32;
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain_after, ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::{lawful_after_terminal, terminal_event};
+use brokkr_core::page::Kept;
 use brokkr_core::{provider_waits, Held};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -45,6 +46,8 @@ mod fs_paths;
 #[cfg(unix)]
 pub(crate) use fs_openat::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
 mod journal;
+mod keeping;
+pub use keeping::{catch_up_runs, folded_run, KeptAsk, KeptRow, ListedRun};
 mod lock;
 pub use lock::{EntryPin, LivenessProbe, PortLock, PortLockOutcome, SessionPorts};
 mod open_sqlite;
@@ -81,7 +84,7 @@ pub use projection_ops::{
     envelope_seq_bounds, evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
     reconcile_projection_batch, sort_verified_runs, validate_projection_apply, ProjectionBatchOps,
     ProjectionParity, ProjectionPlan, ProjectionSnapshot, StoredProjectionEvent,
-    StoredProjectionRun,
+    StoredProjectionRun, VerifiedRun,
 };
 pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;
@@ -297,14 +300,6 @@ pub struct RunMetadata {
     pub list_order: Option<u64>,
 }
 
-#[doc(hidden)]
-pub struct VerifiedRun {
-    pub run_id: String,
-    pub manifest: Value,
-    pub metadata: Option<RunMetadata>,
-    pub events: Vec<EventEnvelope>,
-}
-
 /// Read and verify every run from `log`, refusing duplicate `run_id`s with
 /// [`StoreError::DivergentEventLog`], invalid manifests with
 /// [`StoreError::InvalidManifest`], and broken chains with [`StoreError::Chain`].
@@ -502,40 +497,6 @@ pub fn lease_text(worker: &str, generation: Generation) -> String {
 
 /// Queue claim lease fenced atomically with [`EventLog::create_run_with_events_fenced`]
 /// on co-located backends such as PostgreSQL and SQLite (decision 0148).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ClaimLease<'a> {
-    pub entry: EntryId,
-    pub worker: &'a str,
-    pub generation: Generation,
-}
-
-/// Counts returned by [`CoordinationStore::apply_cooldowns_counted`] so callers
-/// know both newly inserted rows and exact active held rows without guessing
-/// from request inputs (decision 0106 ruling 2; decision 0148).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct CooldownApply {
-    /// Cooldown rows newly inserted by this call.
-    pub inserted: u64,
-    /// Active held cooldown rows stored for the supplied envelopes (whether
-    /// newly inserted by this call or already materialized for the same event).
-    pub active_held: u64,
-    /// Active held cooldown rows newly inserted by this call (excluding rows
-    /// already materialized before this call).
-    pub newly_inserted_held: u64,
-}
-
-/// Whether `envelopes` contains any terminal effect event that carries a
-/// `waits` payload field (fast pre-check avoiding unnecessary hashing or
-/// coordination write transactions on ordinary turns).
-pub fn has_wait_event(envelopes: &[EventEnvelope]) -> bool {
-    envelopes.iter().any(|envelope| {
-        matches!(
-            envelope.event_type,
-            EventType::EffectFailed | EventType::EffectIndeterminate
-        ) && envelope.payload.get("waits").is_some()
-    })
-}
-
 /// Persistence seam for durable per-run manifests and append-only event
 /// streams (decision 0128 ruling 1; decision 0071 ruling 2).
 ///
@@ -584,6 +545,40 @@ pub trait EventLog {
         _lease: ClaimLease<'_>,
     ) -> Result<(), StoreError> {
         self.create_run_with_events(run_id, manifest, envelopes)
+    }
+
+    /// Atomically create `run_id` as [`EventLog::create_run_with_events`]
+    /// does, or under `starter`'s lease as
+    /// [`EventLog::create_run_with_events_fenced`] does, recording
+    /// `starter`'s origin beside the chain in the same unit of work: the
+    /// fingerprint of the machine and account the run is driven from, as the
+    /// driving process states it (decision 0183 ruling 1).
+    ///
+    /// A port never names an origin of its own: the process that holds the
+    /// backend may be a server on another machine, so every other way a run
+    /// comes to exist here records none. A backend that keeps no origin
+    /// creates the run and drops it, and its [`EventLog::run_origin_host`]
+    /// answers `None`.
+    fn create_run_from(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        starter: RunStarter<'_>,
+    ) -> Result<(), StoreError> {
+        match starter.lease {
+            Some(lease) => self.create_run_with_events_fenced(run_id, manifest, envelopes, lease),
+            None => self.create_run_with_events(run_id, manifest, envelopes),
+        }
+    }
+
+    /// The origin [`EventLog::create_run_from`] recorded for `run_id`, or
+    /// `None` when the run was imported, created with no origin stated,
+    /// created before the backend kept one, or held by a backend that keeps
+    /// none. A `None` is never equal to anything, so such a run is offered
+    /// no session (decision 0030 ruling 4).
+    fn run_origin_host(&self, _run_id: &str) -> Result<Option<String>, StoreError> {
+        Ok(None)
     }
 
     /// Atomically append pre-sealed `envelopes` to `run_id` only while the
@@ -714,6 +709,31 @@ pub trait ProjectionStore {
     /// List known runs as `(run_id, feature, created_at)` triples.
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError>;
 
+    /// The runs `ask` names, each with what is kept of it where that stands
+    /// at the run's head (decision 0089): what a listing reads instead of
+    /// the runs' events. `None` from a store that keeps no rows.
+    fn kept_runs(&self, _ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
+        Ok(None)
+    }
+
+    /// `run_id` folded at its head by the store itself, and kept, where the
+    /// store folds its own log; `None` where the caller reads the events.
+    fn catch_up_run(&self, _run_id: &str) -> Result<Option<Kept>, StoreError> {
+        Ok(None)
+    }
+
+    /// Whether [`ProjectionStore::keep_run`] keeps anything, so a writer
+    /// folds rows only for a store that does.
+    fn keeps_runs(&self) -> bool {
+        false
+    }
+
+    /// Keep `kept` for its run, never over one folded further. A store that
+    /// keeps no rows keeps nothing.
+    fn keep_run(&self, _kept: &Kept) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     /// Rebuild projections from `log`, returning the total number of events
     /// projected across all runs.
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError>;
@@ -737,8 +757,8 @@ pub trait ProjectionStore {
 
 mod checks;
 pub use checks::{
-    check_port_topology, CallbackCheckUnsupported, CooldownLockCheck, LockProofLost,
-    PortStoreIdentity, RebuildCheck,
+    check_port_topology, has_wait_event, CallbackCheckUnsupported, ClaimLease, CooldownApply,
+    CooldownLockCheck, LockProofLost, PortStoreIdentity, RebuildCheck, RunStarter,
 };
 
 /// Persistence seam for mutable operational coordination state — the

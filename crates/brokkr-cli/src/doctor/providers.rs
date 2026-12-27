@@ -10,7 +10,9 @@ use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
 mod version_check;
-use version_check::{check_measured_versions, has_measured_versions, VersionRow};
+use version_check::{
+    check_measured_versions, downgrade_blank_answer, model_cli_floor_warnings, VersionRow,
+};
 
 /// Probe one provider and report its line: its version where the probe
 /// answered, why it was not probed where selection refused, what its
@@ -82,13 +84,17 @@ pub(super) fn probe_provider(
 }
 
 /// Probe a non-dsh provider binary. A provider whose adapter declares no
-/// measured shapes keeps its pre-#1240 classification byte for byte: a blank
-/// first line stays [`Probed::Silent`].
+/// measured shapes keeps its pre-#1240 [`Probed::Silent`] classification for a
+/// blank first line unless it declares model `min_cli_version` floors and a
+/// later line carries a readable version token (proposed decision 0185).
 fn observe_binary(adapter: &Adapter, probe: fn(&str) -> Probe) -> (Observed, Probe) {
     let mut seen = probe(&adapter.binary);
-    if !has_measured_versions(adapter)
-        && matches!(&seen.probed, Probed::Answered(answer) if answer.display.is_empty())
-    {
+    if matches!(
+        &seen.probed,
+        Probed::Answered(answer)
+            if answer.display.is_empty()
+                && downgrade_blank_answer(adapter, answer.token.is_some())
+    ) {
         seen.probed = Probed::Silent;
     }
     let observed = Observed {
@@ -137,6 +143,9 @@ fn emit_answered(
         VersionRow::Missing(clause) => {
             report.missing(&adapter.provider, format!("{base} · {clause}"))
         }
+    }
+    for warning in model_cli_floor_warnings(adapter, version.token.as_deref()) {
+        report.warn(&adapter.provider, warning);
     }
 }
 

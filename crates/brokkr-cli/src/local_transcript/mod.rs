@@ -87,20 +87,23 @@ fn read_local_inner(
     match discover(&valid) {
         Discovery::Refused(reason, explanation) => {
             let hint = brokkr_view::transcript::full_session(&valid, None);
-            (
-                TranscriptRead::refused(
-                    selection.reference.clone(),
-                    selection.legacy,
-                    reason,
-                    explanation.unwrap_or_else(|| brokkr_view::transcript::explanation_for(reason)),
-                    None,
-                    false,
-                    0,
-                    0,
-                    hint,
-                ),
+            let text =
+                explanation.unwrap_or_else(|| brokkr_view::transcript::explanation_for(reason));
+            let mut read = TranscriptRead::refused(
+                selection.reference.clone(),
+                selection.legacy,
+                reason,
+                text.clone(),
                 None,
-            )
+                false,
+                0,
+                0,
+                hint,
+            );
+            if reason == Unavailable::Reaped {
+                read.notices.push(text);
+            }
+            (read, None)
         }
         Discovery::Admitted(source) => read_admitted(
             &selection,

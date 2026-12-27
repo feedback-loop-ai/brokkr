@@ -59,7 +59,7 @@
   },
   "mcp": {
     "carriage": {
-      "unsupported": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): “the engine’s server goes in an agent file passed with --agent on every turn”; the level 1 seat uses the fresh HOME without that agent file."
+      "unsupported": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2): “the engine’s server goes in an agent file passed with --agent on every turn”; the boxed seat carries only the engine workspace MCP server and brokered capability servers are unsupported."
     },
     "shapes": [
       {
@@ -105,6 +105,50 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “Background shells and the 10-minute background wait of a headless run.” The replacement makes no process reach claim."
         }
+      },
+      {
+        "invocation": "cold",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2) and Level 3: iso-05b-engine-agent-list-cold and l3-hands-only started only the engine server from the per-run --agent file in a fresh private HOME without --trust."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: l3-hands-only with --tools search_tool,use_tool exposed only those two tools in tool_definitions.json and could not write a file natively; l3-native-via-use-tool and l3-native-via-use-tool-always-approve refused run_terminal_command via use_tool."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: store reach through the production box and /etc/grok/managed_config.toml remain unmeasured."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: tool shells run in their own session (setsid) and survive a process-group SIGKILL (l3-killed-kill9-pgrp); the production box or cgroup holds kill and process reach remains unmeasured."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, MCP isolation (SI2) and Level 3: a replacement uses the same fresh private HOME, untrusted workdir and per-run --agent list file as iso-05b-engine-agent-list-cold and l3-hands-only."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: l3-hands-only with --tools search_tool,use_tool exposed only those two tools in tool_definitions.json and could not write a file natively; l3-native-via-use-tool and l3-native-via-use-tool-always-approve refused run_terminal_command via use_tool."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: store reach through the production box and /etc/grok/managed_config.toml remain unmeasured."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: tool shells run in their own session (setsid) and survive a process-group SIGKILL (l3-killed-kill9-pgrp); the production box or cgroup holds kill and process reach remains unmeasured."
+        }
       }
     ]
   },
@@ -112,7 +156,7 @@
     "known": {}
   },
   "hands": {
-    "unsupported": "docs/evidence/adapters/grok-build-1-0.md, Sandbox: “under strict the process cannot read the credential’s link target outside the lab HOME”. This adapter serves the unboxed level 1 seat."
+    "workspace": []
   },
   "resume": {
     "print-work-site": {

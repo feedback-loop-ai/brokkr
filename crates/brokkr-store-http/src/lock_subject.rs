@@ -10,11 +10,12 @@ use serde::de::DeserializeOwned;
 use brokkr_store::ports::EntryPin;
 
 use crate::body::{
-    AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, GrantReq,
-    LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq, SiteReq,
-    SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq, WriterReq,
+    AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, FromReq,
+    GrantReq, LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq,
+    SiteReq, SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq,
+    WriterReq,
 };
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, OriginOp, ProjectionOp};
 
 pub(crate) use crate::body::LockSubject;
 
@@ -63,6 +64,7 @@ pub(crate) struct DecodedSpawn {
 pub(crate) enum DecodedOp {
     Lock(LockOp),
     Log(LogOp),
+    Origin(OriginOp),
     Projection(ProjectionOp),
     Claim(ClaimOp),
     AdoptPort(DecodedAdopt),
@@ -80,6 +82,7 @@ impl DecodedOp {
         match op {
             Op::Lock(op) => Ok(Self::Lock(op)),
             Op::Log(op) => Ok(Self::Log(op)),
+            Op::Origin(op) => Ok(Self::Origin(op)),
             Op::Projection(op) => Ok(Self::Projection(op)),
             Op::Claim(op) => Ok(Self::Claim(op)),
             Op::AdoptPort => {
@@ -147,6 +150,22 @@ fn log_subjects(op: LogOp, body: &[u8]) -> RequestSubjects {
             ..RequestSubjects::default()
         },
         LogOp::ListRunIds | LogOp::Identity => RequestSubjects::default(),
+    }
+}
+
+/// Each origin operation touches what its event-log sibling without an
+/// origin touches: the run, and the dispatch lock under a claim lease.
+fn origin_subjects(op: OriginOp, body: &[u8]) -> RequestSubjects {
+    match op {
+        OriginOp::CreateRunFrom => {
+            run_only(one_run::<FromReq<StreamReq>>(body, |r| r.create.run_id))
+        }
+        OriginOp::CreateRunFencedFrom => RequestSubjects {
+            dispatch: true,
+            runs: one_run::<FromReq<FencedCreateReq>>(body, |r| r.create.stream.run_id),
+            ..RequestSubjects::default()
+        },
+        OriginOp::RunOriginHost => run_only(one_run::<RunReq>(body, |r| r.run_id)),
     }
 }
 
@@ -238,6 +257,7 @@ pub(crate) fn sync_pending_runs(runs: Vec<String>) -> RequestSubjects {
 pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSubjects {
     match decoded {
         DecodedOp::Log(op) => log_subjects(*op, body),
+        DecodedOp::Origin(op) => origin_subjects(*op, body),
         DecodedOp::Projection(ProjectionOp::ApplyEnvelopes) => {
             run_only(one_run::<ApplyReq>(body, |r| r.run_id))
         }
@@ -245,7 +265,9 @@ pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSu
             any_run: true,
             ..RequestSubjects::default()
         },
-        DecodedOp::Projection(ProjectionOp::ListRuns) => RequestSubjects::default(),
+        DecodedOp::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        ) => RequestSubjects::default(),
         DecodedOp::Claim(op) => claim_subjects(*op, body),
         DecodedOp::AdoptPort(_) | DecodedOp::SpawnPort(_) => RequestSubjects {
             dispatch: true,

@@ -10,14 +10,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::{Map, Value};
 
+use super::fault::Check;
 use super::gate;
-use super::wire::{self, JsonSource};
+use super::wire::{self, JsonSource, TodoReceipt, ToolFailure};
 use super::Error;
 use extract::{
-    check_artifact_path, check_empty_list, check_envelopes, check_member, check_required,
-    check_string_list, check_wrapper, collect_scope, event_body, field, has_call, has_task,
-    is_non_tool_idempotency, is_non_tool_operation, is_non_tool_task_kind, mentions_call,
-    nonempty_str, parse_fact, reject_wrapped_calls, reported_file, requires_call, row_keys,
+    check_artifact, check_empty_list, check_envelopes, check_member, check_required,
+    check_string_list, check_todos, check_word, check_wrapper, collect_scope, event_body, field,
+    has_call, has_task, in_body, is_non_tool_idempotency, is_non_tool_operation,
+    is_non_tool_task_kind, mentions_call, nonempty_str, parse_fact, reject_wrapped_calls,
+    reported_file, requires_call, row_keys,
 };
 use schema::{Field, OutcomeSite, Shape};
 pub(super) use story::Story;
@@ -39,6 +41,8 @@ pub(super) enum Problem {
     Uncommitted,
     #[error("task row is not bound to any call")]
     UnboundTask,
+    #[error("tool result has no matching task output")]
+    UnmatchedResult,
     #[error("call outside an export envelope")]
     OutsideEnvelope,
     #[error("tool output path disagrees with local URI")]
@@ -67,9 +71,11 @@ pub(super) struct Evidence {
     idempotency_bindings: BTreeMap<String, String>,
     task_requires_call: BTreeSet<String>,
     non_tool_tasks: BTreeSet<String>,
+    failed_tasks: BTreeMap<String, String>,
     unadmitted_args: BTreeMap<String, BTreeSet<String>>,
-    results: BTreeSet<String>,
-    outputs: BTreeSet<String>,
+    /// Each call's result text, or `None` where the call was denied.
+    results: BTreeMap<String, Option<String>>,
+    outputs: BTreeMap<String, String>,
     pub(super) hidden_call: bool,
     pub(super) workspace: Option<String>,
 }
@@ -94,10 +100,14 @@ pub(super) fn verify_all<'a>(
         if evidence.hidden_call {
             return Err(Error::Hidden);
         }
+        if let Some(reason) = evidence.failure_outside_tools() {
+            return Err(Error::Failed(reason.into()));
+        }
         evidence.merge_source(source, call_exists, is_blocked, story)?;
     }
     for &(source, evidence) in sources {
         evidence.resolve_tasks(source, story)?;
+        evidence.match_results(source, story)?;
     }
     Ok(())
 }
@@ -108,18 +118,22 @@ impl Evidence {
             return check_non_envelope(row, source);
         }
         self.observe_workspace(row);
-        let tag = row["payload_type"].as_str().ok_or(source.error())?;
+        let tag = row["payload_type"]
+            .as_str()
+            .ok_or_else(|| source.fault(Check::Type).within("payload_type"))?;
         let payload = &row["payload"];
         let event = event_body(tag, payload);
         let (payload_kind, event_kind) = row_keys(tag, payload, event);
-        let Some(spec) = schema::row(tag, payload_kind, event_kind) else {
+        let Some(spec) = schema::row(source, tag, payload_kind, event_kind) else {
             return check_unknown_row(row, tag, source);
         };
         let wrapper_task = check_envelopes(row, tag, payload, source)?;
-        if spec.ignored_reason.is_some() {
-            return self.record_ignored(row, tag, event, spec.shape, source);
-        }
-        self.record_audited(tag, event_kind, event, spec.shape, wrapper_task, source)
+        let read = if spec.ignored_reason.is_some() {
+            self.record_ignored(row, tag, event, spec.shape, source)
+        } else {
+            self.record_audited(tag, event_kind, event, spec.shape, wrapper_task, source)
+        };
+        read.map_err(|error| in_body(error, tag, payload))
     }
 
     fn record_ignored(
@@ -197,6 +211,18 @@ impl Evidence {
         Ok(())
     }
 
+    /// The reason of a failed task that is no tool call's. The model reads a
+    /// failed call and goes on; a failed model step is the turn's own failure,
+    /// whatever terminal row follows it.
+    pub(super) fn failure_outside_tools(&self) -> Option<&str> {
+        self.failed_tasks
+            .iter()
+            .find(|(task, _)| {
+                !self.task_requires_call.contains(*task) && !self.task_bindings.contains_key(*task)
+            })
+            .map(|(_, reason)| reason.as_str())
+    }
+
     fn bind_task(&mut self, task: &str, call: &str, source: JsonSource) -> Result<(), Error> {
         if let Some(existing) = self.task_bindings.get(task) {
             if existing != call {
@@ -249,7 +275,7 @@ impl Evidence {
             None => (None, None),
         };
         if matches!(field(shape, "id"), Some(Field::ArtifactId)) {
-            check_artifact_path(object, source)?;
+            check_artifact(object, source)?;
         }
         if matches!(
             field(shape, "kind"),
@@ -257,7 +283,7 @@ impl Evidence {
         ) && object.get("kind").and_then(Value::as_str) == Some("terminal")
             && !object.get("terminal").is_some_and(Value::is_object)
         {
-            return Err(source.error());
+            return Err(source.fault(Check::Missing).within("terminal"));
         }
         let scope = Scope {
             target: scoped,
@@ -267,7 +293,8 @@ impl Evidence {
         };
         for (member, val) in object {
             let spec = check_member(shape, member, val, source)?;
-            self.member(val, spec.role, scope, source)?;
+            self.member(val, spec.role, scope, source)
+                .map_err(|error| error.within(spec.key))?;
         }
         Ok(scoped)
     }
@@ -318,6 +345,7 @@ impl Evidence {
                 self.read(value, shape, scope.target, source).map(|_| ())
             }
             Field::Object(_) => Ok(()),
+            Field::Settled(shape) => self.settled(value, shape, scope.target, source),
             Field::List(shape) => self.list_items(value, shape, scope.target, source),
             Field::ObjectOrList(obj_shape, list_shape) => {
                 if value.is_object() {
@@ -334,6 +362,27 @@ impl Evidence {
             Field::OutputChunk => self.output_chunk(value, scope.task_id, source),
             _ => self.task_or_fact(value, rule, scope, source),
         }
+    }
+
+    /// No capture shows how a failed call's effect settles. Its body is read as
+    /// that failure alone, which every other source must then agree with, and it
+    /// may name no call or task.
+    fn settled(
+        &mut self,
+        value: &Value,
+        shape: &Shape,
+        target: Option<Target<'_>>,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        if value["kind"] != "failed" {
+            return self.read(value, shape, target, source).map(|_| ());
+        }
+        if has_call(value) || has_task(value) {
+            return Err(source.call_error("failed", Problem::UnknownMember));
+        }
+        let target = target.ok_or(source.error())?;
+        self.note_fact(target, Fact::TaskTerminal(TaskTerminal::Failed));
+        Ok(())
     }
 
     fn list_items(
@@ -362,6 +411,9 @@ impl Evidence {
             Field::Operation => self.operation(value, scope, source),
             Field::PolicyDecision => self.policy_decision(value, source),
             Field::Phase => self.mark_phase(value, scope.task_id, source),
+            Field::Todos => check_todos(value, source),
+            Field::Word(word) => check_word(value, word, source),
+            Field::FailureReason => self.task_failed(value, scope.task_id, source),
             _ => self.fact(value, rule, scope.target, source),
         }
     }
@@ -431,10 +483,11 @@ impl Evidence {
         // Every shape carrying Field::ResultText requires Field::Id (pinned by
         // round9_c1_wrapper_body_and_call_id_invariants_hold).
         let id = call_id.ok_or(source.error())?;
-        if !self.results.insert(id.into()) {
-            return Err(source.error());
+        if self.results.contains_key(id) {
+            return Err(source.fault(Check::Repeated));
         }
         let text = decoded_text(value, source)?;
+        self.results.insert(id.into(), None);
         if text.starts_with("tool blocked by hook:") {
             // Recorded on tool.result and tool_result_batch_committed only
             // (seat-hook-gate-updated.stdout:35, .session.jsonl:78).
@@ -449,7 +502,9 @@ impl Evidence {
             self.note_fact(Target::Call(id), Fact::Outcome(Outcome::Failure));
             return Ok(());
         }
-        self.parse_tool_output(&text, Target::Call(id), source)
+        self.parse_tool_output(&text, Target::Call(id), source)?;
+        self.results.insert(id.into(), Some(text));
+        Ok(())
     }
 
     fn output_chunk(
@@ -462,11 +517,12 @@ impl Evidence {
         // TaskId and has no Field::Id (pinned by round9_c1_wrapper_body_and_call_id_invariants_hold).
         let tid = task_id.ok_or(source.error())?;
         self.task_requires_call.insert(tid.into());
-        if !self.outputs.insert(tid.into()) {
-            return Err(source.error());
-        }
         let text = decoded_text(value, source)?;
-        self.parse_tool_output(&text, Target::Task(tid), source)
+        self.parse_tool_output(&text, Target::Task(tid), source)?;
+        if self.outputs.insert(tid.into(), text).is_some() {
+            return Err(source.fault(Check::Repeated));
+        }
+        Ok(())
     }
 
     fn parse_tool_output(
@@ -475,10 +531,14 @@ impl Evidence {
         target: Target<'_>,
         source: JsonSource,
     ) -> Result<(), Error> {
-        if text.starts_with("tool failed: environment failure:") {
-            // Recorded for bash on task.lifecycle.output and tool.result
-            // (cap-bash-default.ndjson:21, :23), paired with task.lifecycle.failed.
-            self.note_fact(target, Fact::Tool("bash".into()));
+        if let Some(failure) = ToolFailure::read(text) {
+            // Recorded on task.lifecycle.output and tool.result, paired with
+            // task.lifecycle.failed: an environment failure for bash
+            // (cap-bash-default.ndjson:21, :23), any other reason for
+            // write_file (cap-perm-readonly.ndjson:27, :49).
+            if failure == ToolFailure::Environment {
+                self.note_fact(target, Fact::Tool("bash".into()));
+            }
             self.note_fact(target, Fact::Outcome(Outcome::Failure));
             self.note_fact(target, Fact::TaskTerminal(TaskTerminal::Failed));
         } else if let Some(file) = reported_file(text) {
@@ -497,8 +557,27 @@ impl Evidence {
             // Recorded bash tool outputs and results carry the RESULT_TEXT JSON
             // object (seat-hook-gate-updated.stdout:21, :23, .session.jsonl:52, :55).
             let parsed = wire::checked_json(text.as_bytes(), source)?;
-            self.read(&parsed, &schema::RESULT_TEXT, Some(target), source)?;
+            let Some(receipt) = TodoReceipt::read(&parsed) else {
+                return self
+                    .read(&parsed, &schema::RESULT_TEXT, Some(target), source)
+                    .map(|_| ());
+            };
+            // Reported for write_todos on both rows (decision 0173 ruling 11).
+            self.note_fact(target, Fact::Todos(receipt));
+            self.note_fact(target, Fact::Outcome(Outcome::Success));
         }
+        Ok(())
+    }
+
+    fn task_failed(
+        &mut self,
+        value: &Value,
+        task_id: Option<&str>,
+        source: JsonSource,
+    ) -> Result<(), Error> {
+        let task = task_id.ok_or(source.error())?;
+        let reason = value.as_str().ok_or(source.error())?;
+        self.failed_tasks.insert(task.into(), reason.into());
         Ok(())
     }
 
@@ -666,6 +745,22 @@ impl Evidence {
         }
         Ok(())
     }
+
+    /// Hold every result of a call that ran to the output of that call's own
+    /// task, whatever order the tasks ended in.
+    fn match_results(&self, source: JsonSource, story: &Story<'_>) -> Result<(), Error> {
+        for (call, result) in &self.results {
+            let Some(text) = result else { continue };
+            let output = story
+                .task_for_call(call)
+                .and_then(|task| self.outputs.get(task))
+                .ok_or_else(|| source.call_error(call, Problem::UnmatchedResult))?;
+            if output != text {
+                return Err(source.call_error(call, Problem::ConflictingFacts));
+            }
+        }
+        Ok(())
+    }
 }
 
 fn check_non_envelope(row: &Value, source: JsonSource) -> Result<(), Error> {
@@ -674,14 +769,14 @@ fn check_non_envelope(row: &Value, source: JsonSource) -> Result<(), Error> {
     } else if row.get("retained_marker").is_some() {
         check_wrapper(row, &schema::SESSION_GAP, "", source)?;
     } else {
-        return Err(source.error());
+        return Err(source.fault(Check::Missing).within("payload_type"));
     }
     Ok(())
 }
 
 fn check_unknown_row(row: &Value, tag: &str, source: JsonSource) -> Result<(), Error> {
     check_wrapper(row, &schema::ENVELOPE, "payload", source)?;
-    if schema::has_tag(tag) || has_call(row) || has_task(row) {
+    if schema::has_tag(source, tag) || has_call(row) || has_task(row) {
         return Err(source.call_error(tag, Problem::UnknownRow));
     }
     Ok(())

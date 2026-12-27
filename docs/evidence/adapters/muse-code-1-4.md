@@ -247,6 +247,8 @@ with plain text, which the CLI counts as no answer and retries three times.
 
 ### Hidden model calls
 
+The controller reported three kinds of row from live 1.4.28 turns on 2026-12-23, without a capture: a branch row with `probe_degraded_reason: "skipped_untrusted"`, a `run.usage` allowance with `tier: null`, and the goal reminder's task rows. `live-01-default-json` already holds all of them, except a `task.lifecycle.status` of the reminder. The report does not give the argv of its turns.
+
 - **Goal reminder** (`reminder.agent.goal-reminder`): after each stop of the main agent, a side
   agent judges whether the user's task is finished and can send the main agent back to work. It
   is on by default and cost 5,118 tokens on a one-word turn (`live-01`). `--disable-reminders`
@@ -392,6 +394,65 @@ Capture turns with markers planted in a lab HOME and in a git workspace (`cap-ct
   turn either.
 - `muse serve` exits when its stdin closes (`serve-stdin-closed`: `exit reason recorded:
   stdin_closed`, exit 0).
+
+### Failed tool calls
+
+- **A tool that fails is a result, not the end of the turn.** `cap-perm-readonly.ndjson`:
+  `write_file` gives `task.lifecycle.output` with the chunk `tool failed: tool policy denied
+  filesystem write` (line 27), `task.lifecycle.failed` with the bare `reason` (line 28) and a
+  `tool.result` with that text and `correlation_facts.outcome: "failure"` (line 49). The run ends
+  in `run.terminal.completed`.
+- **A failed model step ends the run.** In every stream here that has a `task.lifecycle.failed`
+  for a task other than a tool's, `run.terminal.failed` follows.
+- The controller reported the same three rows from a live 1.4.28 turn on 2026-12-23, with the
+  reason `Not a directory (os error 20)`, and no capture. **Not recorded**: a failed call in a
+  session log or an export, `tool_batch.effect.terminal` included.
+- `search` was reported as called and denied in live read-only reviews. Its definition is in
+  `requests-shared/tools.json`; no turn here ran it.
+
+### Todo calls and interleaved tasks
+
+The controller reported these rows from live 1.4.28 (1.4.28-R10562.1) reviews on 2026-12-24, and
+kept no capture. The tests rebuild them from `seat-hook-gate-updated`.
+
+- **`write_todos` ran.** Its task's `output` row and its `tool.result` carry the same text,
+  `{"items":2,"ok":true,"revision":1}`, and `correlation_facts` is `{"outcome": "success",
+  "tool_name": "write_todos"}`. The report leaves out the call's arguments; the tool definition in
+  `requests-shared/tools.json` declares one, the list `todos`.
+- **A stdout row `todo.snapshot.updated`** has the payload `{command_id, facts: {items: [{status,
+  text}], revision, source_tool: "write_todos"}, kind: "todo_snapshot_updated", run_stream}`. It
+  names no call and no task. The driver already passed over such a row; what refused the turn was
+  the text of the task's output and of its result, which no recorded tool writes.
+- **Two `read_file` tasks ended before either result.** Rows 149 to 154 were output and completed of
+  one task, output and completed of the other, then the two `tool.result` rows in the same order.
+  `cap-perm-nosandbox-never.ndjson` already has this order: four tasks end in lines 28 to 49, and
+  their results are lines 50 to 53. A rebuilt turn with the two reads passed the audit as it stood
+  before the change of 2026-12-24, so the order alone does not explain the reported refusal.
+- **The output and the result of a call are the same text** in all 63 pairs the streams, session
+  logs and exports here hold. A call that was denied or named an unknown tool has a result and no
+  output.
+- **Not recorded**: whether Muse asks the `PreToolUse` hook about `write_todos`; the call's rows in
+  a session log or an export, `tool_batch.effect.started` and its `parallel_profile` included; the
+  durable form of the snapshot; and the `parallel_profile` of a `read_file` call. The report gives
+  neither the argv nor the error of its turns.
+
+### Stored outputs
+
+- **Every recorded artifact is a patch.** The `tool_output_ref` rows here, in streams, a session log
+  and an export, all come from `write_file`: `kind` is `tool_patch`, `media_type` is
+  `application/json` and `patch_summary` is `{added, files, removed}`.
+- **A large `bash` output is stored too.** The controller reported it from live 1.4.28 reviews on
+  2026-12-24, for a `git diff`, and kept no capture. The stdout row is
+  `task.lifecycle.tool_output_ref`, and its `output_ref` has `byte_len` 254618, `digest` null, `id`
+  `bash-<task_id>-<call_id>`, `kind` `bash`, `media_type` `application/octet-stream`, and a `path`
+  and `uri` that end in `<call_id>-bash.txt`. It has no `patch_summary`.
+- **Two checks refused it**: the schema required `patch_summary`, and an artifact ID was read only
+  with the prefix `tool_patch-`. In both kinds the ID is `<kind>-<task_id>-<call_id>` and the file
+  is `<call_id>-<kind>` with an extension.
+- `read_file` was reported to store a large output the same way, without its row.
+- **Not recorded**: the size at which Muse stores an output, the `output_ref` of a `read_file` call,
+  the session log and export rows of either, and the text such a call's `output` and `tool.result`
+  rows carry. The tests add the reported `output_ref` to calls of `seat-hook-gate-updated`.
 
 ## MCP isolation (SI2)
 

@@ -54,7 +54,10 @@ fn the_help_lists_the_roots_and_each_family_its_verbs() {
     );
     assert_eq!(family("orders"), "list show add edit rule");
     assert_eq!(family("stats"), "analytics graph costs ledger");
-    assert_eq!(family("system"), "realms secrets host probe ui");
+    assert_eq!(
+        family("system"),
+        "realms secrets host probe ui reap-sessions"
+    );
 }
 
 #[test]
@@ -121,7 +124,15 @@ fn a_family_verb_reaches_the_command_its_flat_one_did() {
     let parsed = |line: &[&str]| Cli::try_parse_from(line).unwrap().command;
     assert!(matches!(
         parsed(&["brokkr", "journal", "verify", "x.ndjson"]),
-        Cmd::VerifyRun(args) if args.file.to_str() == Some("x.ndjson")
+        Cmd::VerifyRun(args)
+            if args.file.as_deref() == Some(std::path::Path::new("x.ndjson"))
+                && args.db.is_none()
+    ));
+    assert!(matches!(
+        parsed(&["brokkr", "journal", "verify", "--db", "salvaged.db"]),
+        Cmd::VerifyRun(args)
+            if args.file.is_none()
+                && args.db.as_deref() == Some(std::path::Path::new("salvaged.db"))
     ));
     assert!(matches!(
         parsed(&["brokkr", "runs", "inspect", "--run", "r", "--json"]),

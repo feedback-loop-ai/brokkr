@@ -12,7 +12,7 @@ use crate::adapters::dsh_hands::tests::sealed;
 #[cfg(target_os = "linux")]
 use crate::adapters::dsh_hands::tests::{composed, dsh_shim_with, measured_dump};
 #[cfg(target_os = "linux")]
-use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+use crate::adapters::dsh_launch::{invoke_dsh_launch_observed, DshCommand};
 #[cfg(target_os = "linux")]
 use crate::adapters::dsh_launch_with;
 use crate::adapters::step::{Emitted, Step};
@@ -218,7 +218,7 @@ fn run_dsh_attempt(shim: &Path, extra: &[String], input: Value) -> Vec<Body> {
         let mut observer = |_: &crate::adapters::DshObservation| {};
         invoke_dsh_launch_observed(
             launch,
-            command,
+            DshCommand::argv_only(command),
             bindings,
             &mut probe,
             &mut forward,
@@ -420,6 +420,7 @@ fn route_credential_is_masked_in_result_stderr_and_checkpoint() {
             stderr: masked_stderr.clone(),
             state: None,
             refusal: None,
+            refusal_after_start: None,
             answer: None,
             launch: LaunchTerminal::Cold,
             result_exists: Some(true),
@@ -485,6 +486,7 @@ fn route_credential_is_masked_in_provider_refusal() {
                 None,
                 None,
             )),
+            refusal_after_start: None,
             answer: None,
             launch: LaunchTerminal::Cold,
             result_exists: Some(false),

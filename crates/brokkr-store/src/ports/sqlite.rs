@@ -26,7 +26,7 @@ use crate::event_index::{IndexFault, IndexReading};
 use crate::start::Row;
 use crate::summary::Listed;
 use crate::{
-    damage, event_index, import, origin, patiently, refuse_existing, seat_summary, start, summary,
+    damage, event_index, import, patiently, refuse_existing, seat_summary, start, summary,
     terminal, Cooldown, QueueEntry, Store, StoreError,
 };
 
@@ -41,7 +41,7 @@ use super::{
     checked_seq, divergent, lease_text, manifest_meta, parse_clock, read_verified_log_checked,
     started_feature, started_feature_of, validate_append_batch, validate_append_batch_bounded,
     validate_import_stream, validate_manifest, BoundedAppendChecks, ClaimLease, CoordinationStore,
-    EventLog, ProjectionStore, RebuildCheck, VerifiedRun,
+    EventLog, ProjectionStore, RebuildCheck, RunStarter, VerifiedRun,
 };
 
 const RUN_CLAIM_LEASE_PREFIX: &str = "run_claim_lease:";
@@ -377,12 +377,17 @@ fn verify_local_events_match(tx: &Connection, verified: &[VerifiedRun]) -> Resul
 }
 
 impl SqlitePorts<'_> {
+    /// One run's row and first events in one transaction. `origin` is what
+    /// the driving process stated, never this process's own fingerprint: a
+    /// served journal's holder is not where its runs are driven from
+    /// (decision 0183 ruling 1).
     fn insert_run_with_events(
         &self,
         run_id: &str,
         manifest: &Value,
         envelopes: &[EventEnvelope],
         claim: Option<ClaimLease<'_>>,
+        origin: Option<&str>,
     ) -> Result<(), StoreError> {
         let claim_lease = claim.map(|l| lease_text(l.worker, l.generation));
         import::recordable(run_id)?;
@@ -390,7 +395,6 @@ impl SqlitePorts<'_> {
         validate_append_batch(run_id, manifest, &[], (0, ZERO_HASH), envelopes)?;
         let (feature, bundle_name) = manifest_meta(manifest);
         let manifest_json = serde_json::to_string(manifest)?;
-        let host = origin::local_host();
         let store = self.store();
         patiently("create_run", store.patience, &store.path, || {
             let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
@@ -399,7 +403,7 @@ impl SqlitePorts<'_> {
                 feature,
                 bundle_name,
                 manifest: &manifest_json,
-                origin: host.as_deref(),
+                origin,
             };
             start::insert_run(&tx, &row)?;
             insert_events(&tx, run_id, envelopes)?;
@@ -425,7 +429,7 @@ impl EventLog for SqlitePorts<'_> {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        self.insert_run_with_events(run_id, manifest, envelopes, None)
+        self.insert_run_with_events(run_id, manifest, envelopes, None, None)
     }
 
     fn create_run_with_events_fenced(
@@ -435,7 +439,30 @@ impl EventLog for SqlitePorts<'_> {
         envelopes: &[EventEnvelope],
         lease: ClaimLease<'_>,
     ) -> Result<(), StoreError> {
-        self.insert_run_with_events(run_id, manifest, envelopes, Some(lease))
+        self.insert_run_with_events(run_id, manifest, envelopes, Some(lease), None)
+    }
+
+    fn create_run_from(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        starter: RunStarter<'_>,
+    ) -> Result<(), StoreError> {
+        let RunStarter { lease, origin } = starter;
+        self.insert_run_with_events(run_id, manifest, envelopes, lease, origin)
+    }
+
+    fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+        let store = self.store();
+        patiently("run_origin_host", store.patience, &store.path, || {
+            let sql = "SELECT origin_host FROM runs WHERE run_id = ?1";
+            let recorded: Option<Option<String>> = store
+                .conn
+                .query_row(sql, params![run_id], |row| row.get(0))
+                .optional()?;
+            recorded.ok_or_else(|| StoreError::RunNotFound(run_id.to_string()))
+        })
     }
 
     fn append_envelopes(

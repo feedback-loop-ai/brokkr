@@ -11,6 +11,8 @@ fn init_git_repo(dir: &Path) {
         &["config", "user.name", "Test"][..],
         &["config", "user.email", "test@example.com"][..],
         &["config", "commit.gpgsign", "false"][..],
+        &["config", "maintenance.auto", "false"][..],
+        &["config", "gc.auto", "0"][..],
     ] {
         let status = Command::new("git")
             .args(args)
@@ -1993,4 +1995,254 @@ fn snapshot_skips_nested_worktree_index_on_timestamp_refresh_and_catches_seat_cr
         );
         fs::remove_file(&target).unwrap();
     }
+}
+
+#[test]
+fn snapshot_treats_entries_vanishing_mid_walk_as_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("keep.txt"), "kept\n").unwrap();
+    let ctx = WalkContext {
+        root,
+        extra_excludes: &[],
+        ledger: None,
+    };
+
+    // 1. Entry listed by `read_dir` vanishes before `symlink_metadata` (e.g.
+    // `submod/.git/objects/maintenance.lock` unlinked by background `git maintenance`).
+    let mut entries = BTreeMap::new();
+    walk_dir_entries(
+        &ctx,
+        Path::new(""),
+        vec![
+            std::ffi::OsString::from("keep.txt"),
+            std::ffi::OsString::from("maintenance.lock"),
+        ],
+        &mut entries,
+    )
+    .unwrap();
+    assert!(entries.contains_key(&SnapshotKey::Workspace(PathBuf::from("keep.txt"))));
+    assert!(!entries.contains_key(&SnapshotKey::Workspace(PathBuf::from("maintenance.lock"))));
+
+    // 2. Regular file, symlink, and subdirectory vanish after `symlink_metadata`.
+    let lock_path = root.join("maintenance.lock");
+    fs::write(&lock_path, "pid").unwrap();
+    let lock_meta = fs::symlink_metadata(&lock_path).unwrap();
+    fs::remove_file(&lock_path).unwrap();
+    record_workspace_entry(
+        &ctx,
+        Path::new("maintenance.lock"),
+        &lock_path,
+        &lock_meta,
+        &mut entries,
+    )
+    .unwrap();
+
+    let link_path = root.join("vanished.link");
+    symlink("keep.txt", &link_path).unwrap();
+    let link_meta = fs::symlink_metadata(&link_path).unwrap();
+    fs::remove_file(&link_path).unwrap();
+    record_workspace_entry(
+        &ctx,
+        Path::new("vanished.link"),
+        &link_path,
+        &link_meta,
+        &mut entries,
+    )
+    .unwrap();
+
+    let vanished_dir = root.join("vanished-dir");
+    fs::create_dir(&vanished_dir).unwrap();
+    let dir_meta = fs::symlink_metadata(&vanished_dir).unwrap();
+    fs::remove_dir(&vanished_dir).unwrap();
+    record_workspace_entry(
+        &ctx,
+        Path::new("vanished-dir"),
+        &vanished_dir,
+        &dir_meta,
+        &mut entries,
+    )
+    .unwrap();
+
+    for absent in ["maintenance.lock", "vanished.link", "vanished-dir"] {
+        assert!(
+            !entries.contains_key(&SnapshotKey::Workspace(PathBuf::from(absent))),
+            "vanished entry {absent} must be absent from snapshot"
+        );
+    }
+
+    // 3. Git-integrity entries (ref file, ref subdir, symlinked `.git`) vanishing mid-walk
+    // are also treated as absent without leaving ghost directory entries.
+    let mut git_entries = BTreeMap::new();
+    record_git_entry_meta(
+        &lock_path,
+        &lock_meta,
+        SnapshotKey::GitWorktree,
+        Path::new("refs/heads/topic.lock"),
+        true,
+        &mut git_entries,
+    )
+    .unwrap();
+    record_git_entry_meta(
+        &vanished_dir,
+        &dir_meta,
+        SnapshotKey::GitWorktree,
+        Path::new("refs/heads/pruned"),
+        true,
+        &mut git_entries,
+    )
+    .unwrap();
+    snapshot_dot_git_meta(root, &link_path, &link_meta, &mut git_entries).unwrap();
+    // 4. Regular `.git` gitfile, symlinked `.git` target (at metadata or read),
+    // and linked worktree `HEAD` vanishing mid-walk are treated as absent.
+    snapshot_dot_git_meta(root, &lock_path, &lock_meta, &mut git_entries).unwrap();
+    snapshot_symlinked_dot_git_target(root, &lock_path, &mut git_entries).unwrap();
+    snapshot_symlinked_dot_git_target_meta(root, &lock_path, &lock_meta, &mut git_entries).unwrap();
+    assert_eq!(
+        record_worktree_head_meta(&lock_path, &lock_meta, &mut git_entries).unwrap(),
+        None
+    );
+    assert!(git_entries.is_empty());
+}
+
+#[test]
+fn snapshot_fails_closed_on_type_swaps_and_non_not_found_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let keep = root.join("keep.txt");
+    fs::write(&keep, "kept\n").unwrap();
+    let file_meta = fs::symlink_metadata(&keep).unwrap();
+    let sample_dir = root.join("sample-dir");
+    fs::create_dir(&sample_dir).unwrap();
+    let dir_meta = fs::symlink_metadata(&sample_dir).unwrap();
+    let sample_link = root.join("sample.link");
+    symlink(&keep, &sample_link).unwrap();
+    let link_meta = fs::symlink_metadata(&sample_link).unwrap();
+    let ctx = WalkContext {
+        root,
+        extra_excludes: &[],
+        ledger: None,
+    };
+    let mut entries = BTreeMap::new();
+
+    // Directory swapped for regular file before `read_dir` -> ENOTDIR Io error.
+    let err = record_workspace_entry(&ctx, Path::new("keep.txt"), &keep, &dir_meta, &mut entries)
+        .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Io { ref source, .. } if source.kind() != std::io::ErrorKind::NotFound),
+        "dir swapped for regular file must fail closed with non-NotFound Io, got: {err:?}"
+    );
+
+    // Regular file swapped for FIFO before `open` -> NotRegularFile.
+    let swapped_fifo = root.join("swapped.fifo");
+    make_fifo(&swapped_fifo);
+    let err = record_workspace_entry(
+        &ctx,
+        Path::new("swapped.fifo"),
+        &swapped_fifo,
+        &file_meta,
+        &mut entries,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::NotRegularFile { .. }),
+        "file swapped for FIFO must fail closed with NotRegularFile, got: {err:?}"
+    );
+
+    // Regular file swapped for symlink before `open` -> ELOOP Io error.
+    let err = record_workspace_entry(
+        &ctx,
+        Path::new("sample.link"),
+        &sample_link,
+        &file_meta,
+        &mut entries,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Io { ref source, .. } if source.kind() != std::io::ErrorKind::NotFound),
+        "file swapped for symlink must fail closed with ELOOP Io, got: {err:?}"
+    );
+
+    // Symlink swapped for regular file before `read_link` -> EINVAL Io error.
+    let err = record_workspace_entry(&ctx, Path::new("keep.txt"), &keep, &link_meta, &mut entries)
+        .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Io { ref source, .. } if source.kind() != std::io::ErrorKind::NotFound),
+        "symlink swapped for regular file must fail closed with EINVAL Io, got: {err:?}"
+    );
+
+    // Walked subdirectory (workspace or git-integrity) swapped for either a
+    // dangling symlink or a live symlink to another directory must fail closed
+    // with ELOOP/ENOTDIR instead of treating ENOENT as absent or following the link.
+    let dangling_link = root.join("dangling.link");
+    symlink("nonexistent-target", &dangling_link).unwrap();
+    let other_dir = root.join("other-dir");
+    fs::create_dir(&other_dir).unwrap();
+    fs::write(other_dir.join("secret.txt"), "outside\n").unwrap();
+    let live_dir_link = root.join("live-dir.link");
+    symlink(&other_dir, &live_dir_link).unwrap();
+
+    for (label, rel, swapped_path) in [
+        ("dangling symlink", "dangling.link", &dangling_link),
+        ("live dir symlink", "live-dir.link", &live_dir_link),
+    ] {
+        let ws_err =
+            record_workspace_entry(&ctx, Path::new(rel), swapped_path, &dir_meta, &mut entries)
+                .unwrap_err();
+        assert_dir_symlink_swap_refused(ws_err, label);
+        let git_err = record_git_entry_meta(
+            swapped_path,
+            &dir_meta,
+            SnapshotKey::GitWorktree,
+            Path::new("refs/heads"),
+            true,
+            &mut entries,
+        )
+        .unwrap_err();
+        assert_dir_symlink_swap_refused(git_err, label);
+    }
+    assert!(
+        entries.is_empty(),
+        "failed type-swap attempts must not record entries: {entries:?}"
+    );
+}
+
+fn assert_dir_symlink_swap_refused(err: SnapshotError, label: &str) {
+    assert!(
+        matches!(
+            err,
+            SnapshotError::Io { ref source, .. }
+                if matches!(source.raw_os_error(), Some(libc::ELOOP) | Some(libc::ENOTDIR))
+        ),
+        "dir swapped for {label} must fail closed with ELOOP/ENOTDIR, got: {err:?}"
+    );
+}
+
+#[test]
+fn snapshot_test_repo_disables_automatic_git_maintenance() {
+    let dir = tempfile::tempdir().unwrap();
+    init_git_repo(dir.path());
+    for (key, expected) in [("maintenance.auto", "false"), ("gc.auto", "0")] {
+        let out = Command::new("git")
+            .args(["config", "--local", "--get", key])
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git config --get {key}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), expected);
+    }
+    fs::write(dir.path().join("tracked.txt"), "second\n").unwrap();
+    run_git(dir.path(), &["add", "tracked.txt"]);
+    let commit = Command::new("git")
+        .args(["commit", "-q", "-m", "second"])
+        .env("GIT_TRACE", "1")
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert!(commit.status.success());
+    let trace = String::from_utf8_lossy(&commit.stderr);
+    assert!(
+        !trace.lines().any(|line| line.contains("maintenance")),
+        "expected no auto-maintenance in git trace: {trace}"
+    );
 }

@@ -81,6 +81,7 @@ pub(crate) fn success_invocation(
         stderr,
         state: None,
         refusal: None,
+        refusal_after_start: None,
         answer,
         launch: LaunchTerminal::Cold,
         result_exists: None,
@@ -138,6 +139,8 @@ pub(crate) enum DriverError {
     Unstarted(#[from] Unstarted),
     #[error(transparent)]
     Unconcluded(#[from] Unconcluded),
+    #[error("the rejoin was stopped and its session will not be offered again: {0}")]
+    ResumeRestrictions(#[from] claude::RestrictionDrift),
     #[error("could not read agent CLI output: {0}")]
     StdoutRead(std::io::Error),
     #[error(transparent)]
@@ -146,6 +149,8 @@ pub(crate) enum DriverError {
     LaunchComposition(String),
     #[error("{0}")]
     ServingCheck(String),
+    #[error(transparent)]
+    DshPromptTooLarge(#[from] dsh::DshPromptTooLarge),
     #[error("{0}")]
     ExecCommand(String),
     #[error(transparent)]
@@ -256,6 +261,9 @@ pub(crate) type RefusalClassifier<'a> = &'a dyn Fn(&Row<'_>) -> Option<PreSessio
 pub(crate) struct RowOutcome {
     pub(crate) refusal: Option<PreSessionRefusal>,
     pub(crate) produced_result: bool,
+    /// A resumed session that does not show the launch's restrictions. It
+    /// ends the harness at this row, where a refusal keeps reading.
+    pub(crate) drift: Option<claude::RestrictionDrift>,
 }
 
 /// Per-row folding function supplied by a held model driver.
@@ -738,7 +746,10 @@ fn drive_fed<D: HarnessDriver, S, R: BufRead>(
             Ok(outcome) => outcome,
             Err(err) => {
                 fed.abort();
-                return Err(DriverError::StdoutRead(err));
+                if matches!(err, DriverError::ResumeRestrictions(_)) {
+                    hold.retract_offer(emit);
+                }
+                return Err(err);
             }
         };
         let disposition = FoldDisposition::of(
@@ -759,6 +770,7 @@ fn drive_fed<D: HarnessDriver, S, R: BufRead>(
         stderr,
         state: None,
         refusal: outcome.refusal,
+        refusal_after_start: None,
         answer: probe.take(),
         launch: crate::adapters::LaunchTerminal::Cold,
         result_exists: None,
@@ -778,13 +790,14 @@ struct StreamSink<'a, S> {
 /// genuine I/O error, or the first probe answer. Unparseable stream lines —
 /// including invalid UTF-8 bytes — are noise and never repaired (decision
 /// 0001); they are skipped so later rows and probe answers still fold, while
-/// genuine `io::Error`s from `reader` are returned to the caller.
+/// genuine `io::Error`s from `reader` are returned to the caller. A resumed
+/// session whose restrictions drifted is an error at the row that shows it.
 fn read_stream_rows<D: HarnessDriver, S, R: BufRead>(
     driver: &D,
     reader: &mut R,
     sink: &mut StreamSink<'_, S>,
     watch: &mut dyn FnMut(&Emitted),
-) -> std::io::Result<StreamOutcome> {
+) -> Result<StreamOutcome, DriverError> {
     // Decision 0053: the FIRST pre-turn refusal is the one reported, and the
     // fold keeps reading the whole stream after it. A latched refusal is not a
     // decision to stop listening: a harness that retried and then worked emits
@@ -801,7 +814,7 @@ fn read_stream_rows<D: HarnessDriver, S, R: BufRead>(
         match reader.read_until(b'\n', &mut raw) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(err) => return Err(err),
+            Err(err) => return Err(DriverError::StdoutRead(err)),
         }
         // Unparseable stream lines (invalid UTF-8 or non-JSON) are noise,
         // never repaired (decision 0001).
@@ -823,6 +836,9 @@ fn read_stream_rows<D: HarnessDriver, S, R: BufRead>(
                 &mut |data| emit(data),
             )
         });
+        if let Some(drift) = folded.drift {
+            return Err(drift.into());
+        }
         refusal = refusal.or(folded.refusal);
         produced_result |= folded.produced_result;
         // The answer is the probe's whole report: stop the harness here

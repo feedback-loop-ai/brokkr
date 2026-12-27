@@ -827,3 +827,80 @@ fn doctor_reads_the_realms_boundary_from_the_workspace_map() {
         "{stdout}"
     );
 }
+
+/// #920: an inline Claude gate under `harness` with no hands and no composed
+/// write permission is refused by both `library compile` and `doctor --bundle`,
+/// naming the seat and the missing `hands.harness.gate` fragment.
+#[test]
+fn compile_and_doctor_refuse_inline_claude_gate_under_harness() {
+    let ws = Workspace::new("harness");
+    std::fs::copy(
+        workspace_root().join("adapters/claude.json"),
+        ws.path().join("adapters/claude.json"),
+    )
+    .unwrap();
+    let bundle = ws.bundle_dir();
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(bundle.join("bundle.json")).unwrap()).unwrap();
+    config["seats"]["review"] = json!({
+        "role": "roles/gate.md",
+        "results": ["clean"],
+        "class": "gate",
+        "driver": {
+            "command": [
+                "{brokkr}", "driver", "claude", "--",
+                "--model", "claude-opus-5-5", "--effort", "high"
+            ]
+        }
+    });
+    std::fs::write(
+        bundle.join("bundle.json"),
+        serde_json::to_vec_pretty(&config).unwrap(),
+    )
+    .unwrap();
+
+    let dir = bundle.to_str().unwrap();
+    let (compile_code, _, compile_stderr) = ws.brokkr(&["library", "compile", "--bundle", dir]);
+    assert_ne!(
+        compile_code,
+        Some(0),
+        "compile must refuse: {compile_stderr}"
+    );
+    assert!(
+        compile_stderr
+            .contains("seat 'review' is an inline 'claude' gate under the `harness` boundary"),
+        "{compile_stderr}"
+    );
+    assert!(
+        compile_stderr.contains("provider 'claude' declares no `hands.harness.gate` fragment"),
+        "{compile_stderr}"
+    );
+
+    if let Some(alone) = crate::isolated::alone() {
+        let empty = ws.path().join("empty-path");
+        std::fs::create_dir_all(&empty).unwrap();
+        crate::brokkr_folder::plant_git(&empty);
+        let out = alone
+            .brokkr(["doctor", "--bundle", dir])
+            .env("PATH", &empty)
+            .current_dir(ws.path())
+            .output()
+            .unwrap();
+        let doctor_stdout = String::from_utf8_lossy(&out.stdout);
+        let doctor_stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "doctor --bundle must report unhealthy: stdout={doctor_stdout}\nstderr={doctor_stderr}"
+        );
+        assert!(
+            doctor_stdout
+                .contains("seat 'review' is an inline 'claude' gate under the `harness` boundary"),
+            "{doctor_stdout}"
+        );
+        assert!(
+            doctor_stdout.contains("provider 'claude' declares no `hands.harness.gate` fragment"),
+            "{doctor_stdout}"
+        );
+    }
+}

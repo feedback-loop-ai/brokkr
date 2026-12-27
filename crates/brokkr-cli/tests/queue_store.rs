@@ -1,10 +1,11 @@
 //! End-to-end binary checks for `--store` on the journal-only queue
-//! commands (#1531, decision 0131 R5): listing from an `fs:` backend and
+//! commands (#1531, decision 0131 R5): listing from an `fs:` backend warns
+//! that its entry ids are not accepted by SQLite-journal-only commands,
 //! passing that `--store` flag to `queue hold` refuses before opening
-//! either store, leaving both byte-for-byte unchanged; a `postgres://`
-//! target is refused without connecting and without echoing its password;
-//! `--store sqlite:<path>` acts on that journal alone; and no target keeps
-//! the workspace journal's behaviour and output unchanged.
+//! either store (leaving both byte-for-byte unchanged), a `postgres://`
+//! target is refused without connecting and without echoing its password,
+//! `--store sqlite:<path>` acts on that journal alone and names it, and
+//! omitting `--store` names the workspace SQLite journal it changed.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -115,10 +116,21 @@ fn queue_list_then_hold_with_backend_store_refuses_without_touching_either_store
     let fs_before = snapshot_files(&box_.store_dir());
     assert!(fs_before.contains_key(&box_.store_dir().join("queue.db")));
 
-    // Issue scenario: `queue list --store fs:<dir>` then `queue hold 1 --store fs:<dir> --reason x`.
-    let listed = box_.run(&["queue", "list", "--store", &fs_target]);
+    // Issue scenario: `queue list --store fs:<dir> --json` warns on stderr that
+    // its entry ids are not accepted by SQLite-journal-only commands, and
+    // passing `--store fs:<dir>` to `queue hold` fails closed before opening either store.
+    let listed = box_.run(&["queue", "list", "--store", &fs_target, "--json"]);
     assert!(listed.status.success(), "{listed:?}");
     assert!(utf8(&listed.stdout).contains("fs-item"));
+    let list_err = utf8(&listed.stderr);
+    assert!(
+        list_err.starts_with(&format!(
+            "{fs_target}: admission is not judged over this backend; the queue is shown as stored, \
+             and its entry ids are not accepted by `judge`, `move`, `hold`, `release`, `drop` and \
+             `merged`, which act on the SQLite journal only\n"
+        )),
+        "{list_err}"
+    );
 
     let hold_fs = box_.run(&["queue", "hold", "1", "--store", &fs_target, "--reason", "x"]);
     assert!(!hold_fs.status.success(), "{hold_fs:?}");
@@ -167,13 +179,36 @@ fn queue_hold_with_sqlite_store_and_default_journal_end_to_end() {
         "x",
     ]);
     assert!(hold_other.status.success(), "{hold_other:?}");
-    assert_eq!(utf8(&hold_other.stderr), "held queue entry 1\n");
+    assert_eq!(
+        utf8(&hold_other.stderr),
+        format!("held queue entry 1 in {other_target}\n")
+    );
     assert_eq!(entry_state(&other_db, 1), EntryState::Held);
     assert_eq!(snapshot_files(&journal_dir), journal_before);
 
-    // No target keeps the workspace journal's behaviour and output unchanged.
+    // No target acts on the workspace SQLite journal and names it in stderr,
+    // so an operator who just listed a backend sees which journal changed.
+    let ws_target = "sqlite:.forge/forge.db";
     let hold_ws = box_.run(&["queue", "hold", "1", "--reason", "x"]);
     assert!(hold_ws.status.success(), "{hold_ws:?}");
-    assert_eq!(utf8(&hold_ws.stderr), "held queue entry 1\n");
+    assert_eq!(
+        utf8(&hold_ws.stderr),
+        format!("held queue entry 1 in {ws_target}\n")
+    );
     assert_eq!(entry_state(&box_.journal(), 1), EntryState::Held);
+
+    let release_ws = box_.run(&["queue", "release", "1", "--reason", "x"]);
+    assert!(release_ws.status.success(), "{release_ws:?}");
+    assert_eq!(
+        utf8(&release_ws.stderr),
+        format!("released queue entry 1 in {ws_target}\n")
+    );
+    assert_eq!(entry_state(&box_.journal(), 1), EntryState::Queued);
+
+    let drop_ws = box_.run(&["queue", "drop", "1", "--reason", "x"]);
+    assert!(drop_ws.status.success(), "{drop_ws:?}");
+    assert_eq!(
+        utf8(&drop_ws.stderr),
+        format!("dropped queue entry 1 in {ws_target}\n")
+    );
 }

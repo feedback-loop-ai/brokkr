@@ -16,18 +16,26 @@ use crate::{
         stream_turn::streamed_lines,
         Invocation, LaunchTerminal,
     },
+    hands::{SERVER_NAME, TOOL_NAME},
     overrides::Override,
     secret, PreSessionRefusal, REFUSAL_WORDS_LIMIT,
 };
 
+mod boxed;
 mod fold;
 mod gate;
 mod launch;
 mod rows;
 mod session;
+mod tools;
 mod wire;
 
 const PROVIDER: &str = "grok";
+
+/// Grok Build qualifies MCP tools as `<server>__<tool>`.
+pub(crate) fn workspace_tool() -> String {
+    format!("{SERVER_NAME}__{TOOL_NAME}")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct GrokDriver;
@@ -96,7 +104,7 @@ impl HarnessDriver for GrokDriver {
                 bindings: &bindings,
             })?
         };
-        let mut fold = fold::Fold::new(plan.pin);
+        let mut fold = fold::Fold::new_for(plan.pin, plan.surface);
         let emit = &mut *run.emit;
         let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
         let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
@@ -138,6 +146,7 @@ fn settle(
             stderr: String::new(),
             state: None,
             refusal: None,
+            refusal_after_start: None,
             answer: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
@@ -290,6 +299,7 @@ fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret])
             error.status(),
             None,
         )),
+        refusal_after_start: None,
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: None,

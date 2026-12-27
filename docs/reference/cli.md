@@ -31,7 +31,7 @@ The verbs nest under fifteen roots, including `serve` for journal owners. The fl
 - [`brokkr journal`](#brokkr-journal): The journal itself: export, import and verify one run, back up and restore the whole journal, and the evidence that outlives it
 - [`brokkr journal export`](#brokkr-journal-export): Write the canonical NDJSON journal and pinned manifest
 - [`brokkr journal import`](#brokkr-journal-import): Adopt an exported run into this journal, byte-identically — the verb paired with `journal export`. Journals never merge; one run relocates. Nothing lands unless the whole chain verifies, the events fold, the run_id does not already exist here, and the export is not a redacted derivative
-- [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline: chain, envelopes, fold
+- [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline (chain, envelopes, fold), or with `--db` verify a standalone SQLite journal read-only (integrity, every run's chain and projections)
 - [`brokkr journal backup`](#brokkr-journal-backup): Back up a whole journal — one consistent snapshot taken while writers may run, plus the versioned inventory that declares its boundary and makes the backup complete
 - [`brokkr journal restore`](#brokkr-journal-restore): Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
 - [`brokkr journal prune`](#brokkr-journal-prune): Evaluate configurable retention over a directory of Brokkr backups, reporting a dry-run inventory with `--dry-run` or deleting eligible backup directories otherwise
@@ -94,6 +94,7 @@ The verbs nest under fifteen roots, including `serve` for journal owners. The fl
 - [`brokkr system probe`](#brokkr-system-probe): Measure an agent CLI for its adapter's facts, spending its bound credentials: host only, never CI
 - [`brokkr system probe harness`](#brokkr-system-probe-harness): Run one agent CLI headless against a scratch repository and HOME, and report each fact its adapter must declare as measured, unmeasured or unsupported, beside the adapter's own fields and the seat eligibility the facts derive
 - [`brokkr system ui`](#brokkr-system-ui): Serve the embedded read-only surface on loopback
+- [`brokkr system reap-sessions`](#brokkr-system-reap-sessions): Reap host-wide kept harness sessions (`dsh-homes` and `agy-conversations`) whose owning runs in known journals have ended. `--dry-run` lists what would go and why; unreferenced sessions stay unless `--orphans` is passed
 - [Exit codes](#exit-codes)
 
 ## brokkr init
@@ -533,15 +534,16 @@ Usage: brokkr journal import [OPTIONS] --from <FROM>
 
 ## brokkr journal verify
 
-Verify an exported journal offline: chain, envelopes, fold
+Verify an exported journal offline (chain, envelopes, fold), or with `--db` verify a standalone SQLite journal read-only (integrity, every run's chain and projections)
 
 ```text
-Usage: brokkr journal verify <FILE>
+Usage: brokkr journal verify [OPTIONS] [FILE]
 ```
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `<FILE>` |  |  | The exported `<run>.ndjson` journal to verify |
+| `--db <DB>` |  |  | Verify a standalone SQLite journal (such as a copy salvaged with SQLite `.recover`) read-only: SQLite `PRAGMA integrity_check`, every run's envelopes, hash chain, SQL row identity, and projections |
 
 ## brokkr journal backup
 
@@ -1425,6 +1427,22 @@ Usage: brokkr system ui [OPTIONS]
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--port <PORT>` | `8383` |  | The loopback port the surface is served on |
 | `--open` |  |  | Open the system browser after binding |
+
+## brokkr system reap-sessions
+
+Reap host-wide kept harness sessions (`dsh-homes` and `agy-conversations`) whose owning runs in known journals have ended. `--dry-run` lists what would go and why; unreferenced sessions stay unless `--orphans` is passed
+
+```text
+Usage: brokkr system reap-sessions [OPTIONS]
+```
+
+| Argument | Default | Selector | Description |
+| --- | --- | --- | --- |
+| `--dry-run` |  |  | List what a pass would remove or keep, with sizes, and write nothing |
+| `--orphans` |  |  | Also remove kept sessions that no known journal names. Without this flag, unreferenced sessions are listed and kept |
+| `--json` |  |  | Emit the report as JSON |
+| `--realms <REALMS>` |  |  | The world's map — every distinct hearth journal it names is scanned (default the found folder's .brokkr/realms.json or ./realms.json, when present) |
+| `--db <DB>...` |  |  | Known journal database path to scan. Repeatable; outranks the realms map when given |
 
 ## Exit codes
 

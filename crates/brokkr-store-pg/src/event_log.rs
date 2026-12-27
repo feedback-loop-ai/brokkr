@@ -37,6 +37,9 @@ const SELECT_RUN_META_SQL: &str =
 const UPDATE_RUN_CLAIM_LEASE_SQL: &str =
     "UPDATE brokkr_runs SET claim_lease = $2 WHERE run_id = $1";
 const SELECT_RUN_CLAIM_LEASE_SQL: &str = "SELECT claim_lease FROM brokkr_runs WHERE run_id = $1";
+const UPDATE_RUN_ORIGIN_HOST_SQL: &str =
+    "UPDATE brokkr_runs SET origin_host = $2 WHERE run_id = $1";
+const SELECT_RUN_ORIGIN_HOST_SQL: &str = "SELECT origin_host FROM brokkr_runs WHERE run_id = $1";
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
@@ -133,7 +136,7 @@ pub(crate) fn create_run_with_events(
     manifest: &Value,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
-    create_run_with_events_inner(client, run_id, manifest, envelopes, None)
+    create_run_from(client, run_id, manifest, envelopes, None, None)
 }
 
 pub(crate) fn create_run_with_events_fenced(
@@ -143,15 +146,20 @@ pub(crate) fn create_run_with_events_fenced(
     envelopes: &[EventEnvelope],
     lease: ClaimLease<'_>,
 ) -> Result<(), StoreError> {
-    create_run_with_events_inner(client, run_id, manifest, envelopes, Some(lease))
+    create_run_from(client, run_id, manifest, envelopes, Some(lease), None)
 }
 
-fn create_run_with_events_inner(
+/// One run's row and first events in one transaction, under `lease` when
+/// one is given, with `origin` written beside the row when the driving
+/// process stated one (decision 0183 ruling 1). `origin_host` stays `NULL`
+/// otherwise: this connection's own host is never recorded.
+pub(crate) fn create_run_from(
     client: &mut PgClient,
     run_id: &str,
     manifest: &Value,
     envelopes: &[EventEnvelope],
     lease: Option<ClaimLease<'_>>,
+    origin: Option<&str>,
 ) -> Result<(), StoreError> {
     validate_run_id(run_id)?;
     validate_manifest(run_id, manifest)?;
@@ -187,11 +195,31 @@ fn create_run_with_events_inner(
                 tx.query(UPDATE_RUN_CLAIM_LEASE_SQL, &[Some(run_id), Some(lease_enc)])
                     .map_err(PgError::into_store_error)?;
             }
+            record_origin_host(tx, run_id, origin)?;
             insert_events(tx, run_id, envelopes)?;
             Ok(())
         },
         PgError::into_store_error,
     )
+}
+
+/// Write `origin` beside `run_id`'s row, inside the transaction that
+/// inserted it. With none stated the column keeps its `NULL`.
+fn record_origin_host(
+    tx: &mut PgClient,
+    run_id: &str,
+    origin: Option<&str>,
+) -> Result<(), StoreError> {
+    let Some(origin) = origin else {
+        return Ok(());
+    };
+    let origin = encode_pg_text(origin);
+    tx.query(
+        UPDATE_RUN_ORIGIN_HOST_SQL,
+        &[Some(run_id), Some(origin.as_ref())],
+    )
+    .map_err(PgError::into_store_error)?;
+    Ok(())
 }
 
 pub(crate) fn create_run_with_metadata_order(
@@ -426,8 +454,18 @@ pub(crate) fn run_claim_lease(
     client: &mut PgClient,
     run_id: &str,
 ) -> Result<Option<String>, StoreError> {
+    read_nullable_run_text(client, SELECT_RUN_CLAIM_LEASE_SQL, run_id)
+}
+
+/// One nullable `TEXT` column of `run_id`'s row, as `sql` selects it by
+/// run id: `None` for `NULL`, [`StoreError::RunNotFound`] for no row.
+fn read_nullable_run_text(
+    client: &mut PgClient,
+    sql: &str,
+    run_id: &str,
+) -> Result<Option<String>, StoreError> {
     let res = client
-        .query(SELECT_RUN_CLAIM_LEASE_SQL, &[Some(run_id)])
+        .query(sql, &[Some(run_id)])
         .map_err(PgError::into_store_error)?;
     let Some(row) = res.rows.first() else {
         return Err(StoreError::RunNotFound(run_id.to_string()));
@@ -438,6 +476,15 @@ pub(crate) fn run_claim_lease(
     decode_pg_text(raw)
         .map(Some)
         .map_err(PgError::into_store_error)
+}
+
+/// The origin [`create_run_from`] recorded for `run_id`: `None` while the
+/// column is `NULL`, and [`StoreError::RunNotFound`] for no such run.
+pub(crate) fn run_origin_host(
+    client: &mut PgClient,
+    run_id: &str,
+) -> Result<Option<String>, StoreError> {
+    read_nullable_run_text(client, SELECT_RUN_ORIGIN_HOST_SQL, run_id)
 }
 
 pub(crate) fn list_run_ids(client: &mut PgClient) -> Result<Vec<String>, StoreError> {

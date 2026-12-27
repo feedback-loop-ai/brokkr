@@ -8,8 +8,11 @@ use brokkr_core::EventEnvelope;
 use serde_json::{Map, Value};
 
 use super::super::terminal;
+use crate::agents::Candidate;
 use crate::bundle::{Aggregate, Invocation, PanelMember, SequenceStep, StepBody};
 use crate::engine::carry::record::Tag;
+use crate::engine::refusal_after_start::Unreadable;
+use crate::engine::selection::ChainFailures;
 use crate::engine::{chain_index, Selection, Site};
 
 /// The sequence step and member a wait's site names. An exact step name is
@@ -101,17 +104,12 @@ pub(in crate::engine::cooldown) fn step_context(
 /// names it by. A seat-level member and a sequence step's member take this
 /// one composition.
 pub(super) fn probe_member_invocation(
-    events: &[EventEnvelope],
-    effect_id: &str,
-    tag: Option<String>,
+    failures: &ChainFailures,
+    tag: Site,
     member: &PanelMember,
     aggregate: Aggregate,
 ) -> (Selection, Invocation) {
-    let mut selection = Selection::new();
-    if !member.candidates.is_empty() {
-        let index = refused_index(events, effect_id, &tag, member.candidates.len());
-        selection.insert(tag, member.candidates[index].clone());
-    }
+    let selection = refused_selection(failures, tag, &member.candidates);
     let one = Invocation::Panel {
         members: vec![member.clone()],
         aggregate,
@@ -119,16 +117,26 @@ pub(super) fn probe_member_invocation(
     (selection, one)
 }
 
-/// The chain link the refused attempt used: the start failures recorded
-/// before the effect's last terminal event, clamped as `chain_index` does.
-pub(super) fn refused_index(
+/// Candidate-ending failures before the cooled attempt, whose own link
+/// the probe must use.
+pub(super) fn refused_failures(
     events: &[EventEnvelope],
     effect_id: &str,
-    site: &Site,
-    chain: usize,
-) -> usize {
+) -> Result<ChainFailures, Unreadable> {
     let before = terminal(events, effect_id)
         .and_then(|last| events.iter().position(|event| event.seq == last.seq))
         .map_or(events, |at| &events[..at]);
-    chain_index(before, effect_id, site, chain)
+    ChainFailures::read(before, effect_id)
+}
+
+pub(super) fn refused_selection(
+    failures: &ChainFailures,
+    site: Site,
+    candidates: &[Candidate],
+) -> Selection {
+    let mut selection = Selection::new();
+    if let Some(candidate) = candidates.get(chain_index(failures, &site, candidates.len())) {
+        selection.insert(site, candidate.clone());
+    }
+    selection
 }

@@ -7,9 +7,11 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::calls::{schema, Evidence};
+use super::fault::Check;
 use super::wire::{
     Command, Correlation, EditFacts, Envelope, Event, Facet, JsonSource, PreWorkState, Record,
-    Status, ToolResult, Totals,
+    Status, ToolFailure, ToolResult, Totals,
 };
 use super::Error;
 use crate::adapters::escapes::without_ansi;
@@ -35,7 +37,7 @@ pub(super) struct Fold {
     denial: Option<String>,
     pub(super) blocked: BTreeMap<String, String>,
     pub(super) ran: BTreeMap<String, RanTool>,
-    pub(super) evidence: super::calls::Evidence,
+    pub(super) evidence: Evidence,
 }
 
 #[derive(Debug)]
@@ -48,14 +50,19 @@ pub(super) enum Terminal {
 impl Fold {
     pub(super) fn read(&mut self, row: &[u8], pin: &str) -> Result<(), Error> {
         let raw = super::wire::parse_verified(row, pin, JsonSource::Stream)?;
-        let (wire, pre_work) = Record::deserialize(&raw)
+        self.observe_row(&raw)
+            .map_err(|error| error.in_row(schema::known_tag(&raw)))
+    }
+
+    fn observe_row(&mut self, raw: &Value) -> Result<(), Error> {
+        let (wire, pre_work) = Record::deserialize(raw)
             .ok()
             .and_then(|record| record.stream(&mut self.pre_work))
-            .ok_or(Error::Row)?;
+            .ok_or_else(|| undecodable(raw))?;
         self.observe_session(&wire)?;
         self.worked |= !pre_work;
         self.observe_event(wire.event)?;
-        self.evidence.record(&raw, JsonSource::Stream)
+        self.evidence.record(raw, JsonSource::Stream)
     }
 
     fn observe_event(&mut self, event: Event) -> Result<(), Error> {
@@ -112,9 +119,9 @@ impl Fold {
                     let id = detail
                         .and_then(|item| item.response_id)
                         .filter(|id| !id.is_empty())
-                        .ok_or(Error::Row)?;
+                        .ok_or_else(|| response_fault(Check::Missing))?;
                     if response.as_deref().is_some_and(|prev| prev != id) {
-                        return Err(Error::Row);
+                        return Err(response_fault(Check::Repeated));
                     }
                     response = Some(id);
                 }
@@ -122,9 +129,9 @@ impl Fold {
             }
         }
         if succeeded {
-            let id = response.ok_or(Error::Row)?;
+            let id = response.ok_or_else(|| response_fault(Check::Missing))?;
             if self.stream_responses.iter().any(|seen| seen == &id) {
-                return Err(Error::Row);
+                return Err(response_fault(Check::Repeated));
             }
             self.stream_responses.push(id);
         }
@@ -134,7 +141,7 @@ impl Fold {
     fn tool(&mut self, tool: ToolResult) -> Result<(), Error> {
         let text = without_ansi(&tool.text);
         if (text.starts_with("tool denied:") && text.contains("headless run"))
-            || text.starts_with("tool failed: environment failure:")
+            || ToolFailure::read(&text) == Some(ToolFailure::Environment)
         {
             self.denial = Some(text);
         } else if self.ran.contains_key(&tool.call_id) || self.blocked.contains_key(&tool.call_id) {
@@ -186,7 +193,11 @@ impl Fold {
         if self.evidence.hidden_call {
             return Err(Error::Hidden);
         }
-        self.terminal_answer()
+        let answer = self.terminal_answer()?;
+        match self.evidence.failure_outside_tools() {
+            Some(reason) => Err(Error::Failed(reason.into())),
+            None => Ok(answer),
+        }
     }
 
     fn terminal_answer(&self) -> Result<&str, Error> {
@@ -203,6 +214,20 @@ impl Fold {
     }
 }
 
+/// The refusal of a row the typed projection cannot read. Its decoder's own
+/// error can quote the row, so the member at fault is the one the schema finds.
+fn undecodable(raw: &Value) -> Error {
+    match Evidence::default().record(raw, JsonSource::Stream) {
+        Err(error @ Error::Row(_)) => error,
+        _ => Error::row(Check::Decode),
+    }
+}
+
+/// The refusal of a finished model step without its one response ID.
+fn response_fault(check: Check) -> Error {
+    Error::row(check).within("payload.event.details.facets.detail.response_id")
+}
+
 fn parse_ran_tool(
     correlation: Option<Correlation>,
     edit: Option<EditFacts>,
@@ -216,7 +241,10 @@ fn parse_ran_tool(
     if edit_tool.is_some() && edit_tool != tool_name {
         return Err(Error::ShellResult);
     }
-    let command = if tool_name.as_deref().is_some_and(super::gate::is_shell_tool) {
+    let command = if ToolFailure::read(&text).is_some() {
+        // A failed call reports its reason in place of its result.
+        None
+    } else if tool_name.as_deref().is_some_and(super::gate::is_shell_tool) {
         Some(
             serde_json::from_str::<Command>(&text)
                 .map_err(|_| Error::ShellResult)?

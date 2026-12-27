@@ -376,6 +376,10 @@ fn assert_corrupt_and_bad_fold_fail_closed(
     e2: brokkr_store::EntryId,
 ) {
     let mut noop = |_: &str| {};
+    // Add a second queued candidate so a census failure on the first candidate
+    // also exercises the short-circuit `census_err.is_some()` branch on the next.
+    let e2_payload = journal.coordination().queue_entry(e2).unwrap().payload;
+    let e3 = enqueue_at(journal, &e2_payload, 5, "2026-12-06T00:00:02Z");
     // Create an unlinked live run so `reconcile_port` does not touch it and
     // `port_live_runs` is what must propagate the `load_verified` error.
     let unlinked = "run-corrupt-census";
@@ -397,10 +401,12 @@ fn assert_corrupt_and_bad_fold_fail_closed(
         err,
         launch::LaunchError::Engine(EngineError::Store(_))
     ));
-    assert_eq!(
-        journal.coordination().queue_entry(e2).unwrap().state,
-        EntryState::Queued
-    );
+    for id in [e2, e3] {
+        assert_eq!(
+            journal.coordination().queue_entry(id).unwrap().state,
+            EntryState::Queued
+        );
+    }
 
     fs::write(&events_file, &orig).unwrap();
     let bad_fold = "run-bad-fold";
@@ -1462,5 +1468,49 @@ fn judge_within_is_public_and_preserves_listing_order() {
     assert_eq!(
         ids(judge_within(&mut store, &host, by).unwrap().0),
         [first, second]
+    );
+}
+
+#[test]
+fn empty_queue_skips_live_run_census() {
+    let dir = tempfile::tempdir().unwrap();
+    let list_calls = Arc::new(AtomicUsize::new(0));
+    let journal = DynJournal::new(
+        Box::new(CountingLog {
+            inner: FsEventLog::open(dir.path().join("log")).unwrap(),
+            list_calls: Arc::clone(&list_calls),
+        }),
+        Box::new(SqliteProjectionStore::open(dir.path().join("proj.db")).unwrap()),
+        Box::new(SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap()),
+    )
+    .unwrap();
+    journal
+        .event_log()
+        .create_run(
+            "existing-run",
+            &json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}}),
+        )
+        .unwrap();
+    let host_file = write_ok_host_file(dir.path());
+    let host = host_of(&host_file, dir.path());
+    let req = pass_req(Some(dir.path().to_path_buf()), Some(&host));
+    let dispatcher = take_port_dispatch(&journal, Some(dir.path()))
+        .unwrap()
+        .unwrap();
+    let report = port_pass_held(
+        &journal,
+        &dispatcher,
+        &req,
+        || unreachable!("empty queue never opens a run journal"),
+        |_, _| unreachable!("empty queue never starts a run"),
+        &mut |_| {},
+    )
+    .unwrap();
+    assert!(report.started.is_empty());
+    assert_eq!(report.deferred, 0);
+    assert_eq!(
+        list_calls.load(Ordering::SeqCst),
+        0,
+        "empty queue must skip port_live_runs census"
     );
 }

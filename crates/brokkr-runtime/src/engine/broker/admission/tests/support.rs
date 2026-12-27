@@ -10,7 +10,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_store::Store;
 use serde_json::json;
 
-use super::{boxed, claim, Coordinated, Host};
+use super::{boxed, claim, open, worktree, Coordinated, Host};
 use crate::engine::broker::admission::{Held, Protects, Reservation, Witnessed};
 use crate::engine::broker::settlement::Driver;
 
@@ -354,4 +354,20 @@ pub(in crate::engine) fn quarantined_drivers(drivers: &[(&str, Witnessed)]) -> (
         },
         held,
     )
+}
+
+/// Admits an unboxed (`Reach::Unbounded`) attempt `attempt` for `engine` on a
+/// fresh host, naming `engine`'s own journal: returns the host's directory and
+/// the run's directory in its coordination root.
+pub(in crate::engine) fn unboxed_lease(
+    engine: &mut crate::engine::Engine,
+    attempt: &str,
+) -> (tempfile::TempDir, PathBuf) {
+    let host = Host::new();
+    let (work, run) = (worktree(engine), engine.run_id.clone());
+    let mut leased = open(&work, [&run, attempt]);
+    leased.journal = std::fs::canonicalize(engine.store.path()).unwrap();
+    engine.held = Some(host.admit(&leased).unwrap());
+    let at = host.root().join(&leased.repo).join(run);
+    (host.dir, at)
 }

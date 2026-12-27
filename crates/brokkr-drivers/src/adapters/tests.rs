@@ -152,7 +152,11 @@ mod decision_0114a;
 mod decision_0114b;
 mod decision_0114c;
 pub(super) mod decision_0114d;
-pub(super) use decision_0114b::words as bound_words;
+pub(crate) use decision_0114a::{drive_seat, Driven};
+pub(crate) use decision_0114b::{
+    assert_masked_text, assert_seat_bound_word_outcome, assert_seat_refusal_guarded,
+    assert_seat_wire_guarded, words as bound_words, BoundWordCheck,
+};
 #[cfg(unix)]
 mod seat_git;
 use codex_isolation::{
@@ -1110,18 +1114,19 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     let argv = dir.path().join("argv");
+    let stdin_log = dir.path().join("stdin");
     let overlay = dir.path().join("overlay.yml");
     let settings = dir.path().join("settings.yaml");
-    // A stand-in launcher: records its argv one per line and keeps a
-    // copy of whatever file follows `--patch`, which is gone by the
-    // time the driver returns — and of the settings document that
+    // A stand-in launcher: records its argv one per line, captures stdin,
+    // and keeps a copy of whatever file follows `--patch`, which is gone by
+    // the time the driver returns — and of the settings document that
     // patch points at, when the seat pinned an effort, echoing the
     // level it finds there the way a real dsh's request header does.
     let fake = executable(
         dir.path(),
         "dsh",
         &format!(
-            "#!/bin/sh\ncat >/dev/null\n: > {argv}\nprev=\n\
+            "#!/bin/sh\ncat > {stdin_log}\n: > {argv}\nprev=\n\
              for a in \"$@\"; do printf '%s\\n' \"$a\" >> {argv}; \
              if [ \"$prev\" = --patch ]; then cp \"$a\" {overlay}; fi; prev=$a; done\n\
              root=$(awk -F\"'\" '/^    root: /{{print $2}}' {overlay}); d=\"$root/--p--/s\"; mkdir -p \"$d\"\n\
@@ -1131,6 +1136,7 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
              printf '{{\"type\":\"request/header\",\"data\":{{\"header\":{{\"config\":{{\"reasoningEffort\":\"%s\"}}}}}}}}\n' \"$lvl\" >> \"$d/session.v3.jsonl\"; fi\n\
              printf '{{\"type\":\"assistant/message\",\"data\":{{\"turn\":1,\"step\":1,\"message\":{{\"source\":{{\"model\":\"served-by-dsh\"}}}}}}}}\n' >> \"$d/session.v3.jsonl\"\n",
             argv = argv.display(),
+            stdin_log = stdin_log.display(),
             overlay = overlay.display(),
             settings = settings.display()
         ),
@@ -1140,33 +1146,44 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
     // that home is this test's own directory, never the operator's.
     env.set("DSH_HOME", dir.path());
 
-    let extra: Vec<String> = ["--model", "deepseek-v4-flash"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let mut started = Vec::new();
-    let invocation = invoke(
-        AdapterKind::Dsh,
-        &extra,
-        "the prompt",
-        &json!({"workdir": dir.path()}),
-        None,
-        &[],
-        &mut |event| started.push(event.clone()),
-    )
-    .unwrap();
+    let check_stdin_argv = |expected_prompt: &str| {
+        let lines: Vec<String> = std::fs::read_to_string(&argv)
+            .unwrap()
+            .lines()
+            .map(str::to_string)
+            .collect();
+        assert_eq!(&lines[..3], ["--profile", "headless", "--patch"]);
+        assert_eq!(&lines[4..], ["-"], "{lines:?}");
+        assert_eq!(
+            std::fs::read_to_string(&stdin_log).unwrap(),
+            expected_prompt
+        );
+        lines
+    };
+    let invoke_dsh_case = |args: &[&str], prompt: &str| {
+        let extra: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+        let mut started = Vec::new();
+        let invocation = invoke(
+            AdapterKind::Dsh,
+            &extra,
+            prompt,
+            &json!({"workdir": dir.path()}),
+            None,
+            &[],
+            &mut |event| started.push(event.clone()),
+        )
+        .unwrap();
+        let lines = check_stdin_argv(prompt);
+        (invocation, started, lines)
+    };
 
-    let lines: Vec<String> = std::fs::read_to_string(&argv)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(&lines[..3], ["--profile", "headless", "--patch"]);
+    let (invocation, started, lines) =
+        invoke_dsh_case(&["--model", "deepseek-v4-flash"], "the prompt");
     assert!(lines[3].ends_with(".yml"), "{lines:?}");
     // The pair itself never reaches the launcher, which has no such
-    // flag; every residual argument is refused, so only the task follows
-    // the launcher's own rows.
-    assert_eq!(&lines[4..], ["the prompt"]);
+    // flag; every residual argument is refused, so only stdin's `-`
+    // positional follows the launcher's own rows while the task travels
+    // on stdin (#1674).
     assert!(!lines.iter().any(|l| l == "--model"), "{lines:?}");
 
     let written = std::fs::read_to_string(&overlay).unwrap();
@@ -1208,28 +1225,10 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
     // pinned selection with the level on it, and the level the launcher
     // echoes back is the one the record carries — read from the header,
     // never copied from the pin (decision 0035 addendum, 2026-09-05).
-    let extra: Vec<String> = ["--model", "dashscope/qwen3.8-max", "--effort", "high"]
-        .iter()
-        .map(|s| s.to_string())
-        .collect();
-    let mut started = Vec::new();
-    let invocation = invoke(
-        AdapterKind::Dsh,
-        &extra,
+    let (invocation, started, lines) = invoke_dsh_case(
+        &["--model", "dashscope/qwen3.8-max", "--effort", "high"],
         "the prompt",
-        &json!({"workdir": dir.path()}),
-        None,
-        &[],
-        &mut |event| started.push(event.clone()),
-    )
-    .unwrap();
-    let lines: Vec<String> = std::fs::read_to_string(&argv)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(&lines[..3], ["--profile", "headless", "--patch"]);
-    assert_eq!(&lines[4..], ["the prompt"], "{lines:?}");
+    );
     assert!(
         !lines.iter().any(|l| l.starts_with("--effort")),
         "{lines:?}"
@@ -1281,13 +1280,7 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
         &mut |event| started.push(event.clone()),
     )
     .unwrap();
-    let lines: Vec<String> = std::fs::read_to_string(&argv)
-        .unwrap()
-        .lines()
-        .map(str::to_string)
-        .collect();
-    assert_eq!(&lines[..3], ["--profile", "headless", "--patch"]);
-    assert_eq!(&lines[4..], ["p"]);
+    let _ = check_stdin_argv("p");
     let written = std::fs::read_to_string(&overlay).unwrap();
     assert!(
         written.contains("- id: session-persistence-jsonl\n"),
@@ -3709,6 +3702,7 @@ fn the_launch_hold_bounds_its_facts_and_publishes_exactly_once() {
         persistent: true,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     };
     let confirm = |hold: &mut LaunchHold, id: &str, rows: &mut Vec<Value>| {
         hold.confirm(&Ident::from_offered(id), id, &mut |row| {
@@ -3849,9 +3843,7 @@ fn qualify_refuses_an_originating_version_drift() {
         "#!/bin/sh\nprintf '0.153.4\\n'\n",
     );
     let probe = vec![shim.to_string_lossy().into_owned()];
-    let gate = ResumeGate::Enabled {
-        applies_to: "0.153.4".to_string(),
-    };
+    let gate = ResumeGate::exact("0.153.4");
 
     // The version probe can fail transiently under load; retry without
     // changing what is asserted.
@@ -3910,9 +3902,7 @@ fn qualify_refuses_a_current_version_stale_origin() {
         "#!/bin/sh\nprintf '0.154.0\\n'\n",
     );
     let current_probe = vec![current_shim.to_string_lossy().into_owned()];
-    let current_gate = ResumeGate::Enabled {
-        applies_to: "0.154.0".to_string(),
-    };
+    let current_gate = ResumeGate::exact("0.154.0");
     let mut current_same = qualify(&current_gate, &current_probe, Some("0.154.0"), ("", &[]));
     for _ in 0..7 {
         if current_same.observed.is_some() {
@@ -5706,7 +5696,7 @@ fn the_dsh_launch_hold_needs_every_confirmation_before_it_publishes() {
         let file = root.join("--w--").join("session-1").join(DSH_TRANSCRIPT);
         let result = dir.path().join("result.json");
         let delivers = case.ends_with("delivered result");
-        let mut body = "#!/bin/sh\n".to_string();
+        let mut body = "#!/bin/sh\nset -e\nPATH=\"/usr/bin:/bin${PATH:+:$PATH}\"\n".to_string();
         if emits_init {
             body.push_str(init);
         }
@@ -6314,7 +6304,7 @@ fn run_dsh_latch(case: &DshLatchCase, delivers: bool) -> DshLatchRun {
             let command = [launch.command.clone(), vec![prompt.to_string()]].concat();
             super::dsh_launch::invoke_dsh_launch_observed(
                 launch,
-                command,
+                super::dsh_launch::DshCommand::argv_only(command),
                 &[],
                 &mut crate::adapters::probe::ProbeAnswer::new(false),
                 &mut emit,
@@ -8672,7 +8662,7 @@ fn the_dsh_driver_promotes_the_seats_branch_out_of_the_private_store() {
         dir.path(),
         "dsh",
         &format!(
-            "#!/bin/sh\nset -e\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--patch\" ]; then patch=\"$a\"; fi\n  prev=\"$a\"\ndone\n\
+            "#!/bin/sh\nset -e\ncat >/dev/null\nprev=\"\"\nfor a in \"$@\"; do\n  if [ \"$prev\" = \"--patch\" ]; then patch=\"$a\"; fi\n  prev=\"$a\"\ndone\n\
              store=$(grep -A 1 -e '--store' \"$patch\" | tail -n 1 | sed -e \"s/^ *- '//\" -e \"s/'$//\")\n\
              real=$(cat '{gitdir}/commondir')\nprintf '%s\\n' \"$store\" > '{gitdir}/commondir'\n\
              echo boxed > b.txt\ngit add b.txt\ngit commit -q -m 'seat commit'\n\
@@ -8697,7 +8687,11 @@ fn the_dsh_driver_promotes_the_seats_branch_out_of_the_private_store() {
 
     // A seat that committed nothing — a verify or review seat reusing the
     // same worktree — leaves the branch where it was and says nothing.
-    let idle = executable(dir.path(), "idle-dsh", "#!/bin/sh\nexit 0\n");
+    let idle = executable(
+        dir.path(),
+        "idle-dsh",
+        "#!/bin/sh\ncat >/dev/null\nexit 0\n",
+    );
     env.set("BROKKR_DSH_BIN", &idle);
     let quiet = invoke(
         AdapterKind::Dsh,
@@ -17345,13 +17339,14 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
         ))
     };
 
-    // As the composer settled it, cold and streamed: the prompt is the last
-    // argument, one positional however it reads.
+    // As the composer settled it, cold uses `-` on argv (prompt on stdin,
+    // #1674) while legacy-plugin streamed carries the prompt as its last
+    // positional however it reads.
     let settled = launch_for_dsh_final_check(workdir, input);
     let cold = words(&[bin, "--profile", "headless", "--patch", &overlay(&settled)]);
     assert_eq!(
         dsh_launch_command(bin, &settled, &[], prompt, workdir, input),
-        Ok([cold.clone(), words(&[prompt])].concat())
+        Ok([cold.clone(), words(&["-"])].concat())
     );
     let mut streamed = launch_for_dsh_final_check(workdir, input);
     streamed.stream_mode = Some(DshStreamMode::LegacyPlugin);
@@ -17469,7 +17464,7 @@ fn the_dsh_reading_doctor_calls_is_the_launch_own_judgment() {
 
     let pinned = s(&["--model", "deepseek-v4-flash"]);
     let (launched, reading, overlay) = both(&pinned, &sealed(&pinned));
-    let admitted = s(&[bin, "--profile", "headless", "--patch", &overlay, prompt]);
+    let admitted = s(&[bin, "--profile", "headless", "--patch", &overlay, "-"]);
     assert_eq!((launched, reading), (Ok(admitted.clone()), Ok(admitted)));
 
     let effort = s(&["--effort", "high"]);

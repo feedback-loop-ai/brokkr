@@ -2863,6 +2863,7 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
             version: "0.166.0".into(),
             applies_to: "0.166.0".into(),
             wrapper_digest: None,
+            semver_compatible: false,
         }
     );
     assert_eq!(
@@ -2910,6 +2911,7 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
                 version: "0.2.2-rc.5".into(),
                 applies_to: "0.2.2-rc.5".into(),
                 wrapper_digest: None,
+                semver_compatible: false,
             }
         );
     }
@@ -3250,6 +3252,16 @@ fn present_and_malformed_resume_data_is_refused_and_never_read_as_unmeasured() {
     }
 }
 
+/// A measured identity that applies to the version it was taken on, exactly.
+fn measured(version: &str, wrapper_digest: Option<String>) -> ResumeIdentity {
+    ResumeIdentity::Measured {
+        version: version.into(),
+        applies_to: version.into(),
+        wrapper_digest,
+        semver_compatible: false,
+    }
+}
+
 /// Design D6 / task 8.8(a): the optional `wrapper_digest` member is
 /// admitted in the measured form only, carried into the closed data the
 /// driver reads, moves the adapter content digest, and is refused by name
@@ -3271,14 +3283,7 @@ fn the_optional_wrapper_digest_member_loads_carries_and_is_refused_by_name() {
         .resume
         .shape("work-site")
         .unwrap();
-    assert_eq!(
-        shape.identity,
-        ResumeIdentity::Measured {
-            version: "1.2.3".into(),
-            applies_to: "1.2.3".into(),
-            wrapper_digest: None,
-        }
-    );
+    assert_eq!(shape.identity, measured("1.2.3", None));
 
     // Present and well formed: loaded and carried in the closed data.
     let wrapped = with_resume(json!({
@@ -3293,14 +3298,7 @@ fn the_optional_wrapper_digest_member_loads_carries_and_is_refused_by_name() {
         .resume
         .shape("work-site")
         .unwrap();
-    assert_eq!(
-        shape.identity,
-        ResumeIdentity::Measured {
-            version: "1.2.3".into(),
-            applies_to: "1.2.3".into(),
-            wrapper_digest: Some(digest.clone()),
-        }
-    );
+    assert_eq!(shape.identity, measured("1.2.3", Some(digest.clone())));
     assert_eq!(shape.identity.value()["wrapper_digest"], json!(digest));
     // The adapter content digest moves when the member moves.
     assert_ne!(
@@ -3323,14 +3321,7 @@ fn the_optional_wrapper_digest_member_loads_carries_and_is_refused_by_name() {
         .resume
         .shape("work-site")
         .unwrap();
-    assert_eq!(
-        shape.identity,
-        ResumeIdentity::Measured {
-            version: "1.2.3".into(),
-            applies_to: "1.2.3".into(),
-            wrapper_digest: Some(digits.clone()),
-        }
-    );
+    assert_eq!(shape.identity, measured("1.2.3", Some(digits.clone())));
 
     // Malformed: refused by the RESPONSIBLE reason, not merely by a
     // message that happens to carry the field's name. Uppercase, short,

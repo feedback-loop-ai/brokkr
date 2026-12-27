@@ -120,7 +120,9 @@ controller can follow this procedure.
    `agent-default-model` row alone and once with the release's hands rows
    (`Release::pinned_rows`: the ten common rows, and on 0.2.2-rc.1 the
    `tool-executor-ptc` pin as well; on 0.2.2-rc.5 the `tool-agent-team`
-   pin after it). Record both lists and every tool that changed.
+   pin after it; on 0.3.0-rc.4 the three pins
+   [its record](dsh-hands-0-3-0.md#the-overlay) names). Record both lists
+   and every tool that changed.
 5. Check the sandbox rows: `sandbox`, `sandbox-policy`, `bash-sandbox`,
    `pwsh-sandbox`, `permission` and `fs-sandbox` keep their ids and
    packages, and the hands overlay's `sandbox-policy` row carries the

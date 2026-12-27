@@ -23,6 +23,7 @@ mod lock_identity;
 mod phase_name;
 pub mod places;
 pub mod realms;
+pub mod reap_sessions;
 mod run_lock;
 pub(crate) mod snapshot;
 pub mod sweep;
@@ -106,6 +107,9 @@ mod run_state;
 #[path = "../../../tests/support/witness.rs"]
 mod witness;
 
+#[cfg(all(test, unix))]
+#[path = "../../../tests/support/agy_tempdir.rs"]
+mod agy_tempdir;
 #[cfg(test)]
 #[path = "../../../tests/support/entry_records.rs"]
 mod entry_records;

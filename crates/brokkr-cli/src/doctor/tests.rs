@@ -2187,6 +2187,7 @@ fn dsh_provider_line_reports_an_unknown_identity_and_a_readable_composite() {
         version: "0.1.5-rc.2".into(),
         applies_to: "0.1.5-rc.2".into(),
         wrapper_digest: Some(digest.clone()),
+        semver_compatible: false,
     }));
     let observed = probe_dsh(&measured);
     assert!(!observed.warning, "{}", observed.suffix);
@@ -2666,14 +2667,19 @@ fn the_dsh_seam_precedence_moves_the_version_and_the_composite_together() {
 /// A failed HOME seam is a named composite failure, not evidence that the
 /// binary is missing: the version the selected executable answered with
 /// stays visible beside the unreadable reason (design D10's scenario).
+fn measured_dsh_adapter(digest: &str) -> Adapter {
+    dsh_adapter_declaring(Some(ResumeIdentity::Measured {
+        version: "0.1.5-rc.2".into(),
+        applies_to: "0.1.5-rc.2".into(),
+        wrapper_digest: Some(digest.to_string()),
+        semver_compatible: false,
+    }))
+}
+
 #[test]
 fn a_failed_home_seam_leaves_the_version_visible_beside_the_reason() {
     let digest = "a".repeat(64);
-    let adapter = dsh_adapter_declaring(Some(ResumeIdentity::Measured {
-        version: "0.1.5-rc.2".into(),
-        applies_to: "0.1.5-rc.2".into(),
-        wrapper_digest: Some(digest.clone()),
-    }));
+    let adapter = measured_dsh_adapter(&digest);
     let observed = dsh_provider_line_with(
         &adapter,
         |_| Some("0.1.5-rc.2".into()),
@@ -2738,6 +2744,7 @@ fn a_failed_selection_probes_nothing_and_carries_its_cause() {
         version: "0.1.5-rc.2".into(),
         applies_to: "0.1.5-rc.2".into(),
         wrapper_digest: Some("a".repeat(64)),
+        semver_compatible: false,
     }));
     let observed = dsh_provider_line_with(
         &supported,
@@ -2857,11 +2864,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
     use std::cell::Cell;
 
     let digest = "a".repeat(64);
-    let adapter = dsh_adapter_declaring(Some(ResumeIdentity::Measured {
-        version: "0.1.5-rc.2".into(),
-        applies_to: "0.1.5-rc.2".into(),
-        wrapper_digest: Some(digest.clone()),
-    }));
+    let adapter = measured_dsh_adapter(&digest);
     let package = "lockfileVersion: '9.0'\n\npackages:\n\n  debug@2.6.9:\n    \
                    resolution: {integrity: sha512-D}\n";
     for (child, reason) in [

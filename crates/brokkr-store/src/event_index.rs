@@ -780,10 +780,13 @@ impl Store {
                     // The row's text as SQLite holds it, borrowed, so the
                     // parse is the one copy of the envelope, as the
                     // opening's is.
-                    let parsed = statement.query_row(params![run_id, *seq as i64], |row| {
-                        Ok(serde_json::from_str(row.get_ref(0)?.as_str()?))
-                    })?;
-                    Ok(parsed?)
+                    statement.query_row(params![run_id, *seq as i64], |row| {
+                        Ok(crate::damage::envelope(
+                            run_id,
+                            *seq as i64,
+                            row.get_ref(0)?.as_str()?,
+                        ))
+                    })?
                 })
                 .collect()
         })

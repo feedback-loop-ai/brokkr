@@ -1,26 +1,41 @@
-//! In-process macOS process table reads via `libproc` (`proc_listpids` and
+//! Platform process table helpers: non-blocking child reaping on Unix and
+//! in-process macOS process table reads via `libproc` (`proc_listpids` and
 //! `proc_pidinfo`), avoiding two `/bin/ps` forks per Git question (#1088).
 
+#[cfg(target_os = "macos")]
 use std::mem::{size_of, MaybeUninit};
+#[cfg(target_os = "macos")]
 use std::time::Duration;
 
+#[cfg(target_os = "macos")]
 use super::{Entry, Identity, Sample, TableError};
 
+/// Reap one exited child without blocking.
+pub(in crate::process) fn reap(pid: i32) {
+    use rustix::process::{waitpid, Pid, WaitOptions};
+    let _ = Pid::from_raw(pid).map(|pid| waitpid(Some(pid), WaitOptions::NOHANG));
+}
+
 /// `PROC_ALL_PIDS` from `<libproc.h>`.
+#[cfg(target_os = "macos")]
 const PROC_ALL_PIDS: u32 = 1;
 /// `PROC_FLAG_INEXIT` from `<sys/proc_info.h>`: process is in `exit()`.
+#[cfg(target_os = "macos")]
 const PROC_FLAG_INEXIT: u32 = 4;
 
+#[cfg(target_os = "macos")]
 #[repr(C)]
 struct TimebaseInfo {
     num: u32,
     den: u32,
 }
 
+#[cfg(target_os = "macos")]
 extern "C" {
     fn mach_timebase_info(info: *mut TimebaseInfo) -> libc::c_int;
 }
 
+#[cfg(target_os = "macos")]
 fn mach_timebase() -> (u64, u64) {
     let mut info = MaybeUninit::<TimebaseInfo>::zeroed();
     // SAFETY: `info` is a valid out-pointer for `mach_timebase_info`.
@@ -35,6 +50,7 @@ fn mach_timebase() -> (u64, u64) {
     (1, 1)
 }
 
+#[cfg(target_os = "macos")]
 fn entry_from_bsd(bsd: &libc::proc_bsdinfo, usage: Option<Sample>) -> Entry {
     Entry {
         id: Identity {
@@ -49,6 +65,7 @@ fn entry_from_bsd(bsd: &libc::proc_bsdinfo, usage: Option<Sample>) -> Entry {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn read_pid(pid: i32, timebase: (u64, u64)) -> Option<Entry> {
     let all_size = size_of::<libc::proc_taskallinfo>() as libc::c_int;
     let mut all = MaybeUninit::<libc::proc_taskallinfo>::zeroed();
@@ -95,6 +112,7 @@ pub(super) fn read_pid(pid: i32, timebase: (u64, u64)) -> Option<Entry> {
     None
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
     // SAFETY: passing null buffer and 0 size queries the required byte size.
     let needed = unsafe { libc::proc_listpids(PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };

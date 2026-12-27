@@ -148,6 +148,7 @@ fn render(adapter: &Adapter, dialects: &[ToolDialect]) -> Rendered {
         hint: _,
         driver: _,
         models: _,
+        model_min_cli_versions: _,
         // Which models may be seated where is the compile's to judge and
         // doctor's to list (decision 0075 ruling 5).
         provisional: _,
@@ -413,8 +414,12 @@ fn resume_shapes(provider: &str, resume: &ResumeAssessment, gaps: &mut Vec<Strin
                 version,
                 applies_to: _,
                 wrapper_digest: _,
-            } => version.as_str(),
-            ResumeIdentity::Unknown { reason: _ } => "version unknown",
+                semver_compatible,
+            } => match semver_compatible {
+                true => format!("{version} and later releases of its major version"),
+                false => version.clone(),
+            },
+            ResumeIdentity::Unknown { reason: _ } => "version unknown".into(),
         };
         cells.push(format!(
             "`{name}`: {} ({version}); classes {}; boundaries {}; hands `{hands}`; evidence {}",

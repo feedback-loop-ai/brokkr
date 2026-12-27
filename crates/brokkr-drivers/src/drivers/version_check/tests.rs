@@ -10,10 +10,10 @@ use serde_json::{json, Value};
 
 use crate::adapter_data::AdapterKind;
 use crate::adapters::agy::tests::FLASH;
+use crate::adapters::agy::tests::{operator_home, workspace_tempdir};
 use crate::adapters::opencode::tests as opencode_fixture;
 use crate::adapters::spawn::{observed_version_in, VersionCacheGuard};
 use crate::adapters::tests::binding;
-use crate::drivers::agy::tests::agy_work_env;
 use crate::drivers::claude::seal_claude_unboxed_launch;
 use crate::drivers::pi::tests as pi_fixture;
 use crate::drivers::tests::helpers::{
@@ -371,17 +371,29 @@ esac
 }
 
 fn version_test_env() -> (tempfile::TempDir, PathBuf, crate::env_guard::EnvGuard) {
-    let (dir, _op_home, work, mut env) = agy_work_env();
+    let dir = tempfile::tempdir().unwrap();
+    let op_home = operator_home(dir.path());
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
     let dsh_home = dir.path().join("dsh-home");
     std::fs::create_dir(&dsh_home).unwrap();
+    let mut env = crate::env_guard::EnvGuard::lock();
+    env.set("HOME", &op_home);
     env.set("DSH_HOME", &dsh_home);
     (dir, work, env)
+}
+
+fn agy_version_workdir() -> (tempfile::TempDir, PathBuf) {
+    let dir = workspace_tempdir();
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
+    (dir, work)
 }
 
 #[test]
 fn every_harness_enforces_major_version_and_respects_probe_and_unmeasured_plans() {
     let (dir, work, _env) = version_test_env();
-    let workdir = work.to_str().unwrap();
+    let (_agy_dir, agy_work) = agy_version_workdir();
 
     let kinds = [
         (AdapterKind::Claude, "claude"),
@@ -395,6 +407,11 @@ fn every_harness_enforces_major_version_and_respects_probe_and_unmeasured_plans(
     ];
 
     for (kind, harness_name) in kinds {
+        let workdir = if kind == AdapterKind::Agy {
+            agy_work.to_str().unwrap()
+        } else {
+            work.to_str().unwrap()
+        };
         // 1. Another major (with free-text sibling) refuses before spawn.
         let v_log = dir.path().join(format!("{harness_name}_incompat.v"));
         let marker = dir.path().join(format!("{harness_name}_incompat.ran"));
@@ -606,6 +623,8 @@ fn dsh_hands_and_agy_cold_probe_version_once_not_twice() {
     let workdir = work.to_str().unwrap();
 
     // 1. agy cold with declared_root = true: must probe --version ONCE.
+    let (_agy_dir, agy_work) = agy_version_workdir();
+    let agy_workdir = agy_work.to_str().unwrap();
     let agy_v_log = dir.path().join("agy_cold.v");
     let agy_marker = dir.path().join("agy_cold.ran");
     let agy_bin = version_counting_stub(
@@ -618,13 +637,13 @@ fn dsh_hands_and_agy_cold_probe_version_once_not_twice() {
     );
     let agy_seat = SeatArgv::parse_for(AdapterKind::Agy, &strings(&["--model", FLASH]));
     let agy_input = json!({
-        "workdir": workdir,
+        "workdir": agy_workdir,
         "resume_context": {
             "declared_root_session_kind": "agy-conversation",
         },
         SERVING_INPUTS: sealed_unboxed(&["1.5.20"]),
     });
-    let agy_ctx = launch_ctx(&agy_bin, &agy_seat, workdir, &agy_input);
+    let agy_ctx = launch_ctx(&agy_bin, &agy_seat, agy_workdir, &agy_input);
     invoke_kind(AdapterKind::Agy, &agy_ctx, false).expect("agy cold same major launches");
     assert!(agy_marker.exists(), "agy cold session must run");
     assert_eq!(
@@ -974,6 +993,8 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
 
     let dir = tempfile::tempdir().unwrap();
     let canon_dir = dir.path().canonicalize().unwrap();
+    let agy_dir = workspace_tempdir();
+    let agy_canon_dir = agy_dir.path().canonicalize().unwrap();
 
     let cases = [
         (AdapterKind::Claude, "claude", "2.1.287", "3.0.0"),
@@ -1006,7 +1027,12 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
         // exact same relative override resolves to `bad_bin` (incompatible major)
         // from the seat workdir while resolving to `good_bin` (compatible major)
         // from `driver_cwd`.
-        let fake_root = canon_dir.join(format!("fake-{name}"));
+        let fake_base = if kind == AdapterKind::Agy {
+            &agy_canon_dir
+        } else {
+            &canon_dir
+        };
+        let fake_root = fake_base.join(format!("fake-{name}"));
         let mut seat_workdir = fake_root.clone();
         for _ in 0..depth {
             seat_workdir.push("s");
@@ -1157,9 +1183,10 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
 #[test]
 fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
     let (dir, work, mut env) = version_test_env();
+    let (_agy_dir, agy_work) = agy_version_workdir();
     env.set("BROKKR_TEST_INHERITED", "inherited");
     std::fs::write(work.join("version-probe-workdir"), "").unwrap();
-    let workdir = work.to_str().unwrap();
+    std::fs::write(agy_work.join("version-probe-workdir"), "").unwrap();
     let cases = environment_probe_cases(&dir.path().join("dsh-home"));
     for EnvProbeCase {
         kind,
@@ -1191,6 +1218,11 @@ fn environment_selecting_wrapper_sees_session_env_for_every_harness() {
             ),
         );
 
+        let workdir = if kind == AdapterKind::Agy {
+            agy_work.to_str().unwrap()
+        } else {
+            work.to_str().unwrap()
+        };
         let (seat, input) = if kind == AdapterKind::Dsh {
             seal_dsh_engine_home(json!({"workdir": workdir}), &[compat])
         } else {
@@ -1256,7 +1288,8 @@ fn agy_and_dsh_pre_spawn_refusals_spawn_no_version_probe_child() {
 
     // 1. H2: agy unconfigured-workspace refusal with measured versions sealed
     //    refuses exactly as main does and invokes the agy binary 0 times.
-    let agy_work = dir.path().join("agy-configured-work");
+    let (_agy_dir, agy_base) = agy_version_workdir();
+    let agy_work = agy_base.join("agy-configured-work");
     std::fs::create_dir_all(agy_work.join(".agents")).unwrap();
     std::fs::write(agy_work.join(".agents/mcp_config.json"), "{}").unwrap();
     let agy_v_log = dir.path().join("agy-h2.v");

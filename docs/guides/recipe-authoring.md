@@ -1227,7 +1227,10 @@ while shipping low/info residuals via `REVIEW-RESIDUAL-OK`, and
 already offers automatic warm session resume on re-entered work seats
 (decision 0030, with no recipe or policy keys) whenever the seat's
 adapter declares a matching `"status": "supported"` `resume` shape and
-the installed CLI matches the shape's `identity.applies_to` version pin.
+the installed CLI matches the shape's `identity.applies_to` version pin, or
+is a later release of its major version where the shape declares
+`identity.semver_compatible`
+([which versions a shape admits](provider-adapters.md#which-versions-a-shape-admits)).
 `adapters/codex.json` supports `work-site` (`classes: ["work"]`,
 `boundaries: ["harness", "not applicable"]`, `hands: "none"`,
 `identity.applies_to: "0.166.0"`, covering inline `codex` work seats
@@ -1241,8 +1244,8 @@ cannot be probed, the driver declines the offer and launches cold with
 
 `adapters/claude.json` supports two Linux-qualified shapes at
 `identity.applies_to: "2.1.336"`. Both declare `classes: ["work"]`.
-`boxed-workspace` declares `boundaries: ["namespace"]` and `hands: "boxed"`
-and covers Linux `bwrap` only. `work-site` declares
+`boxed-workspace` declares `boundaries: ["namespace"]` and `hands: "boxed"`,
+covers Linux `bwrap` only and declares `semver_compatible`. `work-site` declares
 `boundaries: ["not applicable"]` and `hands: "none"` and uses a Linux
 `mcp.shapes` resume row.
 

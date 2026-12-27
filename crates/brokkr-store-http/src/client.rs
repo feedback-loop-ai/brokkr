@@ -36,6 +36,8 @@ use crate::{HttpStoreError, Token};
 
 mod coordination;
 mod ports;
+#[cfg(test)]
+pub(crate) use ports::unknown_to_server;
 mod sync;
 
 /// The largest answer a client reads, in bytes.
@@ -552,6 +554,16 @@ fn decode<R: DeserializeOwned>(op: Op, body: &[u8]) -> Result<R, StoreError> {
             source,
         })
         .map_err(StoreError::from)
+}
+
+/// The [`HttpStoreError`] carried inside a [`StoreError::Io`], if any.
+pub(super) fn http_store_error(err: &StoreError) -> Option<&HttpStoreError> {
+    match err {
+        StoreError::Io(io) => io
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<HttpStoreError>()),
+        _ => None,
+    }
 }
 
 /// The refusal a non-200 answer carries.

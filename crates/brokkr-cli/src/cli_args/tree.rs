@@ -207,7 +207,9 @@ enum JournalCmd {
     /// events fold, the run_id does not already exist here, and the
     /// export is not a redacted derivative.
     Import(ImportArgs),
-    /// Verify an exported journal offline: chain, envelopes, fold.
+    /// Verify an exported journal offline (chain, envelopes, fold), or with
+    /// `--db` verify a standalone SQLite journal read-only (integrity, every
+    /// run's chain and projections).
     Verify(VerifyRunArgs),
     /// Back up a whole journal — one consistent snapshot taken while
     /// writers may run, plus the versioned inventory that declares its
@@ -324,6 +326,11 @@ enum SystemCmd {
     },
     /// Serve the embedded read-only surface on loopback.
     Ui(UiArgs),
+    /// Reap host-wide kept harness sessions (`dsh-homes` and
+    /// `agy-conversations`) whose owning runs in known journals have ended.
+    /// `--dry-run` lists what would go and why; unreferenced sessions stay
+    /// unless `--orphans` is passed.
+    ReapSessions(crate::verbs::reap_sessions::ReapSessionsArgs),
 }
 
 /// The verbs the engine and its adapters spawn (decision 0113 ruling 2):
@@ -474,6 +481,7 @@ impl From<SystemCmd> for Cmd {
             SystemCmd::Configuration(command) => Cmd::Grouped(GroupedCmd::Configuration(command)),
             SystemCmd::Probe { command } => Cmd::Probe { command },
             SystemCmd::Ui(args) => Cmd::Ui(args),
+            SystemCmd::ReapSessions(args) => Cmd::Grouped(GroupedCmd::ReapSessions(args)),
         }
     }
 }

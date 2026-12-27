@@ -3,9 +3,9 @@
 //! journal and replay without executing any fixture hook.
 
 #[cfg(target_os = "linux")]
-#[path = "direction_tests/boxed.rs"]
+#[path = "direction_tests/boxed_tests.rs"]
 mod boxed;
-#[path = "direction_tests/stalled.rs"]
+#[path = "direction_tests/stalled_tests.rs"]
 mod stalled;
 
 use std::path::Path;

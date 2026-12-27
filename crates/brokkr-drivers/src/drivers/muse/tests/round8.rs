@@ -12,7 +12,10 @@ use super::super::proof;
 use super::super::wire::{self, JsonSource, PreWorkRow};
 use super::super::Error;
 use super::corpus::{CorpusKind, Disposition, EQUALITY_CORPUS};
+use super::live_tools::{reported_todo_rows, TODO_ROW};
+use super::output_refs::reported_output_rows;
 use super::round6::{assert_evidence_error, line_with, RecordedTurn};
+use super::synth::synth_ran_task;
 use super::{envelope, folded, recording, PIN, UPDATED_SESSION};
 
 const LS1_CALL: &str = "call_01a26cb139a3746bb6a143b167ebcf85";
@@ -102,7 +105,7 @@ impl ObservedObject {
                 continue;
             }
             match member.role {
-                Field::Object(child) => {
+                Field::Object(child) | Field::Settled(child) => {
                     let sub = self
                         .nested
                         .get(key)
@@ -134,6 +137,11 @@ impl ObservedObject {
                         Some(Types::STR),
                         "{context}.{key}[]: expected string array"
                     );
+                }
+                Field::Todos => {
+                    // `gate::todo_count` reads the items; the tool schema holds it.
+                    let items = &self.list_items[key].types;
+                    assert!(items.keys().eq(["status", "text"]), "{context}.{key}[]");
                 }
                 Field::EmptyList => {
                     assert!(
@@ -597,10 +605,36 @@ pub(super) fn observed_running_wire_aliases_in_corpus() -> BTreeSet<String> {
     aliases
 }
 
+/// The one array argument the gate reads, as `gate::todo_count` types it.
+fn recorded_todos_schema() -> Value {
+    json!({
+        "items": {
+            "additionalProperties": false,
+            "properties": {
+                "status": {
+                    "enum": ["pending", "in_progress", "completed", "cancelled"],
+                    "type": "string",
+                },
+                "text": {"description": "Todo item text.", "type": "string"},
+            },
+            "required": ["text", "status"],
+            "type": "object",
+        },
+        "type": "array",
+    })
+}
+
 pub(super) fn check_tools_table_equals_recorded_schema(
     admitted: &[ToolSpec],
 ) -> Result<(), String> {
-    let observed_running = observed_running_tools_in_corpus();
+    let mut observed_running = observed_running_tools_in_corpus();
+    let mut reported = BTreeSet::new();
+    collect_running_tools_from_rows(&reported_todo_rows(), &mut reported);
+    assert!(
+        reported.contains("write_todos") && !observed_running.contains("write_todos"),
+        "a recording now shows write_todos running: drop the reported call"
+    );
+    observed_running.insert("write_todos".into());
     let observed_aliases = observed_running_wire_aliases_in_corpus();
     assert!(
         !observed_aliases.is_empty(),
@@ -654,6 +688,7 @@ pub(super) fn check_tools_table_equals_recorded_schema(
                 "string" => ArgType::String,
                 "integer" => ArgType::Integer,
                 "boolean" => ArgType::Boolean,
+                "array" if props[arg.name] == recorded_todos_schema() => ArgType::Todos,
                 other => {
                     return Err(format!(
                         "unexpected JSON schema type {other} for {}.{}",
@@ -851,6 +886,67 @@ fn observe_export_recording(name: &str, corpus: &mut ObservedCorpus) {
     corpus.observe_rows(&rows, JsonSource::Export);
 }
 
+/// The one admitted row no recording shows: the durable twin of a recorded
+/// `task.lifecycle.failed`, in the envelope of a recorded durable task row
+/// (decision 0173 ruling 9). The first capture of it must replace this row.
+fn observe_ruled_task_failure(corpus: &mut ObservedCorpus) {
+    let key = ("runtime.session".into(), "task".into(), "failed".into());
+    assert!(
+        !corpus.rows.contains_key(&key),
+        "a recording now shows the durable task failure: drop the ruled row"
+    );
+    let failure = iter_ndjson_rows(&recording("cap-perm-readonly.ndjson"))
+        .into_iter()
+        .find(|row| row["payload_type"] == "task.lifecycle.failed")
+        .unwrap();
+    let mut durable = iter_ndjson_rows(&recording("seat-hook-gate-updated.session.jsonl"))
+        .into_iter()
+        .find(|row| {
+            row["payload_type"] == "runtime.session"
+                && row["payload"]["kind"] == "task"
+                && row["payload"]["event"]["kind"] == "completed"
+        })
+        .unwrap();
+    durable["payload"]["task_id"] = failure["payload"]["task_id"].clone();
+    durable["payload"]["event"] = failure["payload"]["event"].clone();
+    corpus.observe_rows(&[durable], JsonSource::SessionLog);
+}
+
+/// The one stdout row that is reported and not recorded (decision 0173 ruling
+/// 11). The first capture of it must replace this row.
+fn observe_reported_todo_snapshot(corpus: &mut ObservedCorpus) {
+    assert!(
+        !corpus.rows.keys().any(|(tag, ..)| tag == TODO_ROW),
+        "a recording now shows the todo snapshot: drop the reported row"
+    );
+    let rows: Vec<Value> = reported_todo_rows()
+        .into_iter()
+        .filter(|row| row["payload_type"] == TODO_ROW)
+        .collect();
+    corpus.observe_rows(&rows, JsonSource::Stream);
+}
+
+/// The reported `output_ref` of a large `bash` output, on stdout and in its
+/// ruled durable twin (decision 0173 ruling 14). It alone has no
+/// `patch_summary`: the first capture of one must replace these rows.
+fn observe_reported_output_refs(corpus: &mut ObservedCorpus) {
+    let [stream, session] = reported_output_rows();
+    for (raw, source) in [
+        (stream, JsonSource::Stream),
+        (session, JsonSource::SessionLog),
+    ] {
+        let rows = iter_ndjson_rows(&raw);
+        let spec = envelope_row_parts(&rows[0]);
+        let recorded = &corpus.rows[&(spec.0.into(), spec.1.into(), spec.2.into())];
+        let refs = &recorded.nested["output_ref"];
+        assert_eq!(
+            refs.counts["patch_summary"], refs.instances,
+            "a recording now shows an output without a patch summary: drop the reported rows"
+        );
+        corpus.observe_rows(&rows, source);
+    }
+}
+
 fn assert_gate_and_decisions_equal_record() {
     let mut obs_hook = ObservedObject::default();
     let mut obs_decisions = ObservedObject::default();
@@ -912,6 +1008,9 @@ fn assert_gate_and_decisions_equal_record() {
 fn muse_tables_equal_the_record() {
     let mut corpus = ObservedCorpus::default();
     observe_recorded_sources(&mut corpus);
+    observe_ruled_task_failure(&mut corpus);
+    observe_reported_todo_snapshot(&mut corpus);
+    observe_reported_output_refs(&mut corpus);
 
     corpus
         .env
@@ -967,7 +1066,7 @@ fn muse_tables_equal_the_record() {
         .result_text
         .assert_matches_shape(&schema::RESULT_TEXT, "RESULT_TEXT", None);
 
-    let table_kinds: BTreeSet<(String, String, String)> = schema::all_rows()
+    let table_kinds: BTreeSet<(String, String, String)> = schema::rows(JsonSource::Stream)
         .map(|spec| {
             (
                 spec.tag.into(),
@@ -979,9 +1078,9 @@ fn muse_tables_equal_the_record() {
     let observed_kinds: BTreeSet<(String, String, String)> = corpus.rows.keys().cloned().collect();
     assert_eq!(
         table_kinds, observed_kinds,
-        "schema::all_rows kinds must equal every recorded row kind in both directions"
+        "stdout row kinds must equal every recorded or ruled row kind in both directions"
     );
-    for spec in schema::all_rows() {
+    for spec in schema::rows(JsonSource::Stream) {
         if let Some(reason) = spec.ignored_reason {
             assert!(!reason.is_empty(), "ignored row {} needs reason", spec.tag);
         }
@@ -1013,7 +1112,7 @@ fn muse_tables_equal_the_record() {
     RecordedTurn::read().audit().unwrap();
 }
 
-fn first_recorded_hook() -> Value {
+pub(super) fn first_recorded_hook() -> Value {
     serde_json::from_str(
         recording("seat-hook-gate-updated.gate.txt")
             .lines()
@@ -1023,7 +1122,7 @@ fn first_recorded_hook() -> Value {
     .unwrap()
 }
 
-fn run_single_hook(hook: &Value) -> (Value, String) {
+pub(super) fn run_single_hook(hook: &Value) -> (Value, String) {
     let temp = tempfile::NamedTempFile::new().unwrap();
     let mut out = Vec::new();
     gate::run(
@@ -1120,7 +1219,7 @@ fn round8_a1_task_failed_named_only_through_task_stream_id_refuses() {
         .join("\n");
     assert!(rewritten);
     assert!(
-        matches!(turn.audit(), Err(Error::Row)),
+        matches!(turn.audit(), Err(Error::Row(_))),
         "missing required task_id refuses at production schema edge"
     );
     // An unknown row naming a task only through task_stream.id still hits has_task.
@@ -1348,7 +1447,19 @@ fn round8_a6_consistent_nonzero_exit_answers_and_mismatch_refuses() {
     let session: Uuid = UPDATED_SESSION.parse().unwrap();
     for (code, should_pass) in [(1_i64, true), (0_i64, false)] {
         let mut ev = Evidence::default();
-        let row = serde_json::from_str::<Value>(&envelope(
+        let text = json!({
+            "chunk_id": "ch1",
+            "command": "ls -1",
+            "description": "list",
+            "exit_code": code,
+            "original_output_bytes": 0,
+            "original_output_tokens": 0,
+            "output": "",
+            "terminal_status": "completed",
+            "truncated": false
+        })
+        .to_string();
+        let result = envelope(
             session,
             "tool.result",
             json!({
@@ -1357,21 +1468,16 @@ fn round8_a6_consistent_nonzero_exit_answers_and_mismatch_refuses() {
                 "kind": "tool_result",
                 "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
                 "correlation_facts": {"tool_name": "bash", "outcome": "failure"},
-                "text": json!({
-                    "chunk_id": "ch1",
-                    "command": "ls -1",
-                    "description": "list",
-                    "exit_code": code,
-                    "original_output_bytes": 0,
-                    "original_output_tokens": 0,
-                    "output": "",
-                    "terminal_status": "completed",
-                    "truncated": false
-                }).to_string()
+                "text": text
             }),
-        ))
-        .unwrap();
-        ev.record(&row, JsonSource::Stream).unwrap();
+        );
+        for raw in synth_ran_task(LS1_CALL, LS1_TASK, &text)
+            .iter()
+            .chain([&result])
+        {
+            let row: Value = serde_json::from_str(raw).unwrap();
+            ev.record(&row, JsonSource::Stream).unwrap();
+        }
         let mut story = Story::default();
         let res = verify_all(
             &[(JsonSource::Stream, &ev)],
@@ -1428,7 +1534,7 @@ fn round8_a8_malformed_json_and_decoder_error_branches_bind() {
     .unwrap();
     assert!(matches!(
         ev.record(&bad_text, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 }
 
@@ -1510,7 +1616,7 @@ fn round8_a8_string_list_invalid_fields_and_float_refuse() {
         let row = parse_env(session, tag, payload);
         let mut bad = Evidence::default();
         assert!(
-            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row)),
+            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row(_))),
             "{row}"
         );
     }
@@ -1558,7 +1664,7 @@ fn round8_a8_binding_graph_and_wrapper_type_branches_bind() {
     bad_wrapper["sequence"] = json!("not-an-int");
     assert!(matches!(
         ev.record(&bad_wrapper, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 
     // 4. Artifact URI hidden inside an ignored metadata field hits mentions_call("uri").
@@ -1620,7 +1726,7 @@ fn round8_a8_binding_graph_and_wrapper_type_branches_bind() {
         );
         let mut bad = Evidence::default();
         assert!(
-            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row)),
+            matches!(bad.record(&row, JsonSource::Stream), Err(Error::Row(_))),
             "{row}"
         );
     }
@@ -1806,11 +1912,5 @@ pub(super) fn rewrite_ls1_result_in_turn(
     correlation: Option<&str>,
     edit: impl Fn(&mut Value),
 ) {
-    rewrite_ls1_result_in_ndjson(&mut turn.stdout, correlation, &edit);
-    rewrite_ls1_result_in_ndjson(&mut turn.session, correlation, &edit);
-    for ev in turn.events() {
-        if let Some(env) = ev.get_mut("envelope") {
-            rewrite_ls1_result_in_row(env, correlation, &edit);
-        }
-    }
+    turn.edit_rows(|row| rewrite_ls1_result_in_row(row, correlation, &edit));
 }

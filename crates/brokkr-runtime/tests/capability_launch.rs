@@ -8437,9 +8437,11 @@ fn recording_harness(root: &Path, name: &str) -> PathBuf {
         format!(
             "#!/bin/sh\ncase \"$1\" in --version) printf '{version}\\n'; exit 0;; esac\n\
              printf '%s\\0' \"$0\" \"$@\" > '{}'\n\
-             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n",
+             if [ \"$1\" = --profile ]; then cat \"$4\" > '{}'; fi\n\
+             cat > '{}'\n",
             root.join(format!("{name}-argv")).to_str().unwrap(),
             root.join(format!("{name}-overlay")).to_str().unwrap(),
+            root.join(format!("{name}-stdin")).to_str().unwrap(),
         ),
     )
     .unwrap();
@@ -8597,7 +8599,10 @@ fn matrix_offices() -> Vec<String> {
 /// seats with a typed or routed declaration: `claude-typed` (a typed
 /// `tools.allow`) and `dsh-route` (a `--patch` route overlay of this
 /// layer). The single inline Codex work seat and gate declare their typed
-/// sandbox classes; a nested inline site declares none (D5.3).
+/// sandbox classes, and the inline Claude gate `review` declares typed
+/// `tools.allow` so the adapter's write-granting permission template is
+/// composed under `harness` (#920); a nested inline site declares none
+/// (D5.3).
 ///
 /// Each inline site's charter is its own file of its layer, `# <label>\n`,
 /// and each office's is `# <office>\n`, so a site bound to a neighbour's
@@ -8722,11 +8727,17 @@ fn compile_every_shape_on(
             };
             let mut body = body;
             body["results"] = results.clone();
-            if (carrier, tag, inherited) == ("codex", "", false) {
-                body["tools"] = json!({"sandbox": match class {
-                    brokkr_runtime::SeatClass::Gate => "read-only",
-                    brokkr_runtime::SeatClass::Work => "workspace-write",
-                }});
+            match (carrier, tag, inherited, class) {
+                ("codex", "", false, brokkr_runtime::SeatClass::Gate) => {
+                    body["tools"] = json!({"sandbox": "read-only"});
+                }
+                ("codex", "", false, brokkr_runtime::SeatClass::Work) => {
+                    body["tools"] = json!({"sandbox": "workspace-write"});
+                }
+                ("claude", "", false, brokkr_runtime::SeatClass::Gate) => {
+                    body["tools"] = json!({"allow": ["cargo"]});
+                }
+                _ => {}
             }
             for result in ["complete", "clean", "pass", "fail"] {
                 if results.as_array().unwrap().contains(&json!(result)) {
@@ -8989,11 +9000,11 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
 
     // The cold command of a site seated with `carrier`, served by
     // `provider`, at `class`, on `program`.
-    let cold = |carrier: &str, label: &str, provider: &str, program: &str, charter: &str| {
+    let cold = |carrier: &str, label: &str, provider: &str, program: &str| {
         let inline = CARRIERS[..4].iter().any(|(name, _)| *name == carrier);
         let gate = label.ends_with("-gate");
         match (provider, inline) {
-            ("claude", true) if label == "claude-typed" => words(
+            ("claude", true) if matches!(label, "claude-typed" | "review") => words(
                 program,
                 &[&lead, &claude_pins, &template, &lowered, &denial],
             ),
@@ -9008,22 +9019,10 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
             ("codex", _) => words(program, &[&codex_lead, &codex_pins, &ISOLATING, &OFF]),
             ("lanetally", true) => words(lanetally_bin, &[&lead, &claude_pins]),
             ("lanetally", false) => words(lanetally_bin, &[&lead, &template, &claude_pins]),
-            ("dsh", _) => {
-                let workdir = match label {
-                    "dsh-route" => bundle.dir.to_str().unwrap(),
-                    _ => work,
-                };
-                words(
-                    dsh_bin,
-                    &[&[
-                        "--profile",
-                        "headless",
-                        "--patch",
-                        "<overlay>",
-                        &dsh_prompt(charter, label, workdir),
-                    ]],
-                )
-            }
+            ("dsh", _) => words(
+                dsh_bin,
+                &[&["--profile", "headless", "--patch", "<overlay>", "-"]],
+            ),
             other => panic!("no row for {other:?}"),
         }
     };
@@ -9049,12 +9048,9 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
     for (label, carrier, class, inherited) in &seated {
         let class = *class;
         let inline = CARRIERS[..4].iter().any(|(name, _)| name == carrier);
-        let (charter, told) = match inline {
-            true => (
-                layer(if *inherited { "base" } else { "matrix" }, label),
-                charters::titled(label),
-            ),
-            false => (office(carrier), charters::titled(carrier)),
+        let charter = match inline {
+            true => layer(if *inherited { "base" } else { "matrix" }, label),
+            false => office(carrier),
         };
         let providers: &[&str] = match *carrier {
             "pair" => &["codex", "claude"],
@@ -9065,7 +9061,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
             harness => &[harness],
         };
         for (candidate, provider) in providers.iter().enumerate() {
-            let cold_on = |program: &str| cold(carrier, label, provider, program, &told);
+            let cold_on = |program: &str| cold(carrier, label, provider, program);
             let plain = cold_on(match *provider {
                 "claude" => "claude",
                 _ => "codex",
@@ -9139,6 +9135,21 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
                     .ok()
                     .map(|bytes| bytes.starts_with(&route));
                 let _ = std::fs::remove_file(&staged);
+                if provider == "dsh" && spawned.is_ok() {
+                    let stdin_path = root.join("dsh-stdin");
+                    let got_prompt = std::fs::read_to_string(&stdin_path).unwrap();
+                    let _ = std::fs::remove_file(&stdin_path);
+                    let workdir = match label {
+                        "dsh-route" => bundle.dir.to_str().unwrap(),
+                        _ => work,
+                    };
+                    let expected_charter = std::fs::read_to_string(&charter.2).unwrap();
+                    assert_eq!(
+                        got_prompt,
+                        dsh_prompt(&expected_charter, label, workdir),
+                        "row {label}[{candidate}] dsh stdin prompt"
+                    );
+                }
                 let spawned = spawned.map(|argv| {
                     argv.into_iter()
                         .enumerate()
@@ -9381,13 +9392,15 @@ fn an_authored_capability_option_refuses_every_site_shape_of_every_harness() {
                     "cases": {"engine": inline("pick:engine")},
                     "default": inline("pick:default")}}}}),
         );
+        // Bare inline Claude gates are refused under `harness` (#920); compile
+        // under `namespace` so every bare inline site shape admits unpoisoned.
         Bundle::compile_with_capabilities(
             &root.join("authored"),
             &root.join("agents"),
             &workspace().join("adapters"),
             Some("private"),
             None,
-            Boundary::Harness,
+            Boundary::Namespace,
             &CapabilityContext::no_grants("private", root),
         )
         .map(|bundle| format!("compiled {} sites", bundle.sites.len()))
@@ -10650,7 +10663,7 @@ fn a_managed_read_or_empty_limit_reaches_every_compiled_claude_site_shape() {
             let site = bundle.sites[label].capabilities.as_ref().unwrap();
             let outcome = &site.outcomes[candidate];
             let served = |program: &str, last: &[&str]| -> Result<Vec<String>, String> {
-                if label == "claude-typed" {
+                if matches!(label, "claude-typed" | "review") {
                     return Err(typed.clone());
                 }
                 let template: &[&str] = if office { &template } else { &[] };
@@ -10663,7 +10676,7 @@ fn a_managed_read_or_empty_limit_reaches_every_compiled_claude_site_shape() {
                 record["model"] = json!("opus");
             }
             let local = match label {
-                "claude-typed" => json!(["Bash(cargo:*)"]),
+                "claude-typed" | "review" => json!(["Bash(cargo:*)"]),
                 _ => json!([]),
             };
             let seated = match seated {

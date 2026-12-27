@@ -306,6 +306,9 @@ pub(super) struct ConfirmedTurn {
     version: Option<String>,
 }
 
+type AddressCheck<'a> =
+    dyn FnMut(&Emitted, &Transcript, &[secret::BoundSecret]) -> Result<(), TurnError> + 'a;
+
 impl ConfirmedTurn {
     pub(super) fn publish(
         &self,
@@ -314,6 +317,18 @@ impl ConfirmedTurn {
         id: String,
         invocation: &mut Invocation,
         emit: &mut dyn FnMut(&Emitted),
+    ) -> Result<(), TurnError> {
+        self.publish_with(plan, ctx, id, invocation, emit, &mut check_address)
+    }
+
+    fn publish_with(
+        &self,
+        plan: &Plan,
+        ctx: &LaunchContext<'_>,
+        id: String,
+        invocation: &mut Invocation,
+        emit: &mut dyn FnMut(&Emitted),
+        check: &mut AddressCheck<'_>,
     ) -> Result<(), TurnError> {
         let mut hold = launch_hold(plan);
         let mut transcript = Transcript::none();
@@ -327,18 +342,10 @@ impl ConfirmedTurn {
             });
             address = Some(value);
         }
-        let resumed = plan.offered.is_some();
-        let launch = hold.build_launch_row(resumed, root.as_ref(), address.as_ref());
-        check_address(&launch, &transcript, &ctx.secrets.current())?;
-        settle_launch(
-            &mut hold,
-            &mut transcript,
-            root,
-            address,
-            &id,
-            &mut invocation.session_meta,
-            emit,
-        );
+        hold.confirm_deferred(&crate::adapters::row::Ident::from_offered(&id));
+        let launch = hold.settle(root, address);
+        check(&launch, &transcript, &ctx.secrets.current())?;
+        settle_launch(&launch, &mut transcript, &mut invocation.session_meta, emit);
         invocation.launch = hold.terminal();
         Ok(())
     }

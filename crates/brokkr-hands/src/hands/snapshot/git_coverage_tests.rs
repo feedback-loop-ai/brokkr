@@ -51,6 +51,21 @@ fn git_snapshot_edge_cases_cover_fifo_marker_noncanonical_head_and_missing_entry
         &dir.path().join("does-not-exist"),
         SnapshotKey::GitWorktree,
         Path::new("does-not-exist"),
+        true,
+        &mut missing_entries,
+    )
+    .unwrap();
+    assert!(missing_entries.is_empty());
+
+    // 6. snapshot_dot_git_marker treats a file that vanished after metadata as absent.
+    let vanished_file = dir.path().join("vanished.git");
+    fs::write(&vanished_file, "gitdir: /tmp/x\n").unwrap();
+    let vanished_meta = fs::symlink_metadata(&vanished_file).unwrap();
+    fs::remove_file(&vanished_file).unwrap();
+    snapshot_dot_git_marker(
+        dir.path(),
+        &vanished_file,
+        &vanished_meta,
         &mut missing_entries,
     )
     .unwrap();

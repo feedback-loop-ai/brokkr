@@ -98,6 +98,8 @@ piped in.
 - **Auth.**
   - The signed-in state lives in the config root: `~/.qoder` by default, or
     `--config-dir` or `QODER_CONFIG_DIR`. An empty root is signed out.
+  - The browser login is two files, `.auth/user` and `.auth/machine_id`
+    ([below](#the-login-under-auth)).
   - The binary names `QODER_PERSONAL_ACCESS_TOKEN`, `QODER_PAT`,
     `QODER_SDK_ACCESS_TOKEN`, `QODER_DEVICE_TOKEN` and `QODER_AUTH_STDIN`.
     None was exercised.
@@ -318,8 +320,34 @@ box's command line holds the git identity the box gives its commands, so
 that recording was deleted and the turn recorded again printing the first
 48 bytes. Its other nine outputs were the same.
 
+## The login under `.auth`
+
+The operator reported this from a live check on Qoder CLI 1.1.92, in the
+commission dated 2026-12-24. No recording of it is kept here, and the
+implementing seat had no signed-in Qoder to repeat it.
+
+- The CLI keeps its browser login in `~/.qoder/.auth/user` and
+  `~/.qoder/.auth/machine_id`. The driver staged only six top-level files
+  (`auth.json`, `credentials.json`, `token.json`, `login.json`, `oauth.json`,
+  `account.json`), so every boxed seat ended before its first turn with
+  `not_logged_in: Qoder CLI is signed out`.
+- An otherwise empty `QODER_CONFIG_DIR` holding those two files alone, the
+  directory at `0700` and the files at `0600`, is signed in.
+- `.auth/` also holds files that are no login, such as
+  `dynamic-error-codes.json` and `dynamic-texts.json`.
+
+The driver therefore stages `.auth/user` and `.auth/machine_id` into
+`<config-dir>/.auth/` at those modes, beside any of the six top-level files,
+and nothing else from `.auth/`. It refuses the seat before Qoder starts when
+`.auth` is a link or no directory, or when either file is a link or no
+regular file. Every string in a file that parses as JSON, or the whole
+trimmed text of one that does not, joins the seat's mask.
+
 ## Not measured
 
+- A boxed seat driven by Brokkr with the `.auth/` login staged.
+- The format of `.auth/user`. If the CLI encrypts its token there, the mask
+  holds the file's text and not the token inside it.
 - A token-authenticated turn (`QODER_PERSONAL_ACCESS_TOKEN` under an empty
   config root).
 - A managed or enterprise MCP configuration, which this account does not
