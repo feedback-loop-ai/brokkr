@@ -1011,6 +1011,18 @@ fn boxed_ordinary_operation_table_runs_every_buildable_pair() {
                     mode: crate::hands::BindMode::Ro,
                     mask: Vec::new(),
                 });
+            } else if layout == Layout::Route(Route::NestedKind(NestedKind::ExternalNested)) {
+                spec.binds.push(crate::hands::Bind {
+                    path: fixture.root.join("external").display().to_string(),
+                    mode: crate::hands::BindMode::Rw,
+                    mask: Vec::new(),
+                });
+            } else if layout == Layout::Route(Route::NestedKind(NestedKind::ExternalObjects)) {
+                spec.binds.push(crate::hands::Bind {
+                    path: fixture.root.join("store").display().to_string(),
+                    mode: crate::hands::BindMode::Rw,
+                    mask: Vec::new(),
+                });
             }
             let ran = run_box_with(&fixture, spec, &script);
             assert_eq!(
