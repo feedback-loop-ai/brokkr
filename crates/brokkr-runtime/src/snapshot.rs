@@ -242,11 +242,12 @@ fn run_after_stage(
     let temp_index = TempIndex::from_existing(repo, &real_index)?;
     stage_excluding_scratch(&pins, trust, temp_index.path(), &config.ignore)?;
     after_stage();
+    let old_head_ref = old_head.as_deref();
     unstage_excluded(
         &pins,
         trust,
         temp_index.path(),
-        old_head.as_deref(),
+        old_head_ref,
         &config.ignore,
     )?;
     if !has_staged_changes(&pins, trust, temp_index.path(), old_head.as_deref())? {
@@ -848,3 +849,6 @@ fn stderr_text(out: &Output) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod filter_coverage_tests;

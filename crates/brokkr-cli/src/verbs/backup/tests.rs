@@ -1485,6 +1485,49 @@ mod bundle_tests {
         assert_eq!(drill.git_anchors_verified, 1);
         assert_eq!(drill.git_refs_verified, 2);
     }
+
+    #[test]
+    fn resolve_git_common_dir_handles_relative_primary_and_absolute_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_cmd(&repo, &["init", "-q"], None).unwrap();
+        git_cmd(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "init",
+            ],
+            None,
+        )
+        .unwrap();
+        let expected = repo.join(".git").canonicalize().unwrap();
+        assert_eq!(
+            super::super::git::resolve_git_common_dir(&repo).unwrap(),
+            expected
+        );
+
+        let wt = dir.path().join("wt");
+        git_cmd(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::git::resolve_git_common_dir(&wt).unwrap(),
+            expected
+        );
+    }
 }
 
 mod hardening;

@@ -36,7 +36,7 @@ mod questions;
 
 use super::input::{spelled, RunPath, Unspelled};
 
-use brokkr_hands::hands::{bounded_output_with_input, GitPinError, Unanswered};
+use brokkr_hands::hands::{GitPinError, Unanswered};
 use questions::{read_bounded_output, BoundedReadError, Questions};
 
 use crate::snapshot::{
@@ -368,8 +368,7 @@ fn observe_worktree(
     let check_ignore = |stdin: &[u8]| {
         let mut cmd = pinned_cmd();
         cmd.args(CHECK_IGNORE_ARGS);
-        let answer = || bounded_output_with_input(&mut cmd, stdin);
-        asked.ask(answer, |cause| Some(cause))
+        asked.output_with_input(&mut cmd, stdin)
     };
     worktree_state(&run_git, check_ignore, allow_forge, |gitlinks| {
         observe_submodules((repo, trust), asked, &run_git, gitlinks)

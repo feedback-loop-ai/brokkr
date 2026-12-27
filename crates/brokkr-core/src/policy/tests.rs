@@ -1610,3 +1610,38 @@ fn blocked_by_in_guide_lists_every_blocker_and_no_other() {
     assert_ne!(drifted, guide, "control must mutate the blocked_by_in row");
     assert_ne!(blocked_by_in_guide_names(&drifted), expected);
 }
+
+#[test]
+fn gate_threshold_ignores_non_residual_severity_conditions() {
+    assert_eq!(
+        gate_threshold(&Condition::SeverityAbove {
+            name: "max_residual_severity".into(),
+            threshold_rank: 1,
+        }),
+        Some(Severity::Low)
+    );
+    for condition in [
+        Condition::SeverityAbove {
+            name: "other_severity".into(),
+            threshold_rank: 1,
+        },
+        Condition::SeverityAtMost {
+            name: "max_residual_severity".into(),
+            threshold_rank: 1,
+        },
+        Condition::Flag {
+            name: "has_security_residual".into(),
+            expected: true,
+        },
+        Condition::CounterGte {
+            name: "consecutive_failures".into(),
+            threshold: 2.0,
+        },
+        Condition::EnumIn {
+            name: "blocked_by".into(),
+            allowed: vec!["work".into()],
+        },
+    ] {
+        assert_eq!(gate_threshold(&condition), None);
+    }
+}

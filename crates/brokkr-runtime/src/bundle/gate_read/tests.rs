@@ -430,4 +430,23 @@ fn sequence_panel_members_can_make_a_select_default_security_class() {
             phase, reason: "sole review gate seat",
         }) if phase == "review"
     ));
+
+    let dialect_seq = SeatBody::Sequence {
+        steps: vec![SequenceStep {
+            name: "check".into(),
+            class: SeatClass::Work,
+            body: StepBody::Dialect {
+                execution: crate::bundle::DialectExecution {
+                    argv: vec!["true".into()],
+                    state: None,
+                },
+            },
+            results: vec!["ok".into()],
+            ends_on: Vec::new(),
+            hard_results: Vec::new(),
+            residual: ResidualPair::declared_in::<&str>(&[]),
+            declares_change: false,
+        }],
+    };
+    assert!(!super::body_has_security_agent(&dialect_seq, &|_| true));
 }

@@ -135,3 +135,22 @@ pub(super) fn git_refusal(output: &std::process::Output, verb: &str) -> String {
         format!("git {verb} answered {}: {stderr}", output.status)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn git_ignored_returns_false_outside_work_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let dot_git = dir.path().join(".git");
+        assert!(!git_ignored(&dot_git, "config").unwrap());
+    }
+}

@@ -218,13 +218,9 @@ impl Engine {
         // admission and provisioning decide on one observation of the host
         // and spend one startup deadline from here.
         let observed = observed();
-        if !self.admit(
-            ids,
-            (body, at.gate),
-            &selection,
-            (began, deadline.bound()),
-            &observed,
-        )? {
+        let target = (body, at.gate);
+        let window = (began, deadline.bound());
+        if !self.admit(ids, target, &selection, window, &observed)? {
             return Ok(());
         }
         let timed = (began, deadline);

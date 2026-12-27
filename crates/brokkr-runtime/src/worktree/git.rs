@@ -32,7 +32,7 @@ pub fn refuse_active_content_filters(
     repo: &Path,
     boundary: HandsBoundary,
 ) -> Result<(), ContentFilterError> {
-    use crate::snapshot::{refuse_active_content_filters as refuse_shared, SnapshotError};
+    use crate::snapshot::refuse_active_content_filters as refuse_shared;
     let trust = GitPinTrust::from(boundary);
     let pins = GitPins::resolve(repo, trust)?;
     let command = || {
@@ -40,28 +40,28 @@ pub fn refuse_active_content_filters(
         cmd.env("GIT_NO_LAZY_FETCH", "1");
         cmd
     };
-    match refuse_shared(command) {
-        Ok(()) => Ok(()),
-        Err(SnapshotError::ContentFilterConfigured { key }) => {
-            Err(ContentFilterError::Configured { key })
-        }
-        Err(SnapshotError::WorktreeConfigEnabled) => Err(ContentFilterError::WorktreeConfigEnabled),
-        Err(SnapshotError::Pin(error)) => Err(ContentFilterError::Pin(error)),
-        Err(
-            error @ (SnapshotError::NotRepository { .. }
-            | SnapshotError::NotRepositoryRoot { .. }
-            | SnapshotError::HostConfigUnreadable { .. }
-            | SnapshotError::InProgressOperation { .. }
-            | SnapshotError::UnbornHead { .. }
-            | SnapshotError::Unanswered { .. }
-            | SnapshotError::GitFailed { .. }
-            | SnapshotError::TempIndex { .. }
-            | SnapshotError::IndexLocked { .. }
-            | SnapshotError::IndexModified { .. }
-            | SnapshotError::HeadMoved { .. }),
-        ) => Err(ContentFilterError::Unreadable {
+    refuse_shared(command).map_err(map_content_filter_error)
+}
+
+fn map_content_filter_error(error: crate::snapshot::SnapshotError) -> ContentFilterError {
+    use crate::snapshot::SnapshotError;
+    match error {
+        SnapshotError::ContentFilterConfigured { key } => ContentFilterError::Configured { key },
+        SnapshotError::WorktreeConfigEnabled => ContentFilterError::WorktreeConfigEnabled,
+        SnapshotError::Pin(error) => ContentFilterError::Pin(error),
+        error @ (SnapshotError::NotRepository { .. }
+        | SnapshotError::NotRepositoryRoot { .. }
+        | SnapshotError::HostConfigUnreadable { .. }
+        | SnapshotError::InProgressOperation { .. }
+        | SnapshotError::UnbornHead { .. }
+        | SnapshotError::Unanswered { .. }
+        | SnapshotError::GitFailed { .. }
+        | SnapshotError::TempIndex { .. }
+        | SnapshotError::IndexLocked { .. }
+        | SnapshotError::IndexModified { .. }
+        | SnapshotError::HeadMoved { .. }) => ContentFilterError::Unreadable {
             detail: error.to_string(),
-        }),
+        },
     }
 }
 
@@ -330,4 +330,35 @@ pub fn check_branch_available_with(
         });
     }
     Ok(branch)
+}
+
+#[cfg(test)]
+mod git_helper_tests {
+    use super::*;
+    use crate::snapshot::SnapshotError;
+
+    #[test]
+    fn map_content_filter_error_preserves_worktree_config_and_pin() {
+        assert!(matches!(
+            map_content_filter_error(SnapshotError::WorktreeConfigEnabled),
+            ContentFilterError::WorktreeConfigEnabled
+        ));
+        let pin = GitPinError::EntryChanged {
+            path: PathBuf::from(".git"),
+        };
+        assert!(matches!(
+            map_content_filter_error(SnapshotError::Pin(pin)),
+            ContentFilterError::Pin(_)
+        ));
+    }
+
+    #[test]
+    fn printed_returns_none_when_git_was_not_started() {
+        let repo = Path::new(".");
+        let err = || io::Error::other(Unanswered::NotStarted(io::ErrorKind::NotFound));
+        assert_eq!(
+            printed(repo, &["rev-parse"], &|_, _| Err(err())).unwrap(),
+            None
+        );
+    }
 }

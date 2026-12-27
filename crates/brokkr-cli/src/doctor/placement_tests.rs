@@ -118,3 +118,19 @@ fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
     };
     assert_eq!(err, format!("the box could not be built: {refused}"));
 }
+
+#[test]
+fn probe_in_box_wraps_git_facts_refusal_as_unbuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap().join("home");
+    let work = dir.path().canonicalize().unwrap().join("broken-git");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::create_dir_all(work.join(".git")).unwrap();
+    std::fs::write(work.join(".git/commondir"), "../elsewhere\n").unwrap();
+    crate::hands::HOME.set(home);
+    let err = probe_in_box(&HandsSpec::default(), &work, "sh").unwrap_err();
+    assert!(
+        err.starts_with("the box could not be built:"),
+        "expected unbuilt prefix, got: {err}"
+    );
+}

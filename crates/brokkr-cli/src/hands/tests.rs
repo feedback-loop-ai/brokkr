@@ -1889,4 +1889,14 @@ fn placement_inside_worktree_asks_git_ignored_and_surfaces_git_error() {
     std::fs::write(broken.join(".git"), "gitdir: /nonexistent-gitdir\n").unwrap();
     let detail = git_ignored_detail(&broken, "x").unwrap_err();
     assert!(!detail.is_empty(), "expected non-empty git failure detail");
+
+    // A primary `.git` carrying a `commondir` file fails `git_ignored_detail` with `SkipError::Pin`.
+    let pinned = dir.path().join("primary-commondir");
+    std::fs::create_dir_all(pinned.join(".git")).unwrap();
+    std::fs::write(pinned.join(".git/commondir"), "../other\n").unwrap();
+    let pin_detail = git_ignored_detail(&pinned, "x").unwrap_err();
+    assert!(
+        !pin_detail.is_empty(),
+        "expected non-empty pin failure detail"
+    );
 }

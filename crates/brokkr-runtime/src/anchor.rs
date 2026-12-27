@@ -265,19 +265,32 @@ fn patch_identity(
     trust: GitPinTrust,
     head: &str,
 ) -> Result<Option<PatchIdentity>, AnchorError> {
-    let Some(branch) = default_branch_under(pins, trust)? else {
+    patch_identity_with(
+        || default_branch_under(pins, trust),
+        |branch| answered(git_under(pins, trust, &["merge-base", branch, head], None)),
+        |base| changed_paths_pinned(pins, trust, base, head),
+        |base, path| answered(patch_id(pins, trust, [base, head], path)),
+    )
+}
+
+fn patch_identity_with(
+    default_branch: impl FnOnce() -> Result<Option<String>, AnchorError>,
+    merge_base: impl FnOnce(&str) -> Result<Option<String>, AnchorError>,
+    changed_paths: impl FnOnce(&str) -> Result<Option<Vec<String>>, AnchorError>,
+    mut patch_id_for: impl FnMut(&str, &str) -> Result<Option<String>, AnchorError>,
+) -> Result<Option<PatchIdentity>, AnchorError> {
+    let Some(branch) = default_branch()? else {
         return Ok(None);
     };
-    let merge_base = git_under(pins, trust, &["merge-base", &branch, head], None);
-    let Some(base) = answered(merge_base)? else {
+    let Some(base) = merge_base(&branch)? else {
         return Ok(None);
     };
-    let Some(paths) = changed_paths_pinned(pins, trust, &base, head)? else {
+    let Some(paths) = changed_paths(&base)? else {
         return Ok(None);
     };
     let mut patch = Map::new();
     for path in paths {
-        let Some(id) = answered(patch_id(pins, trust, [&base, head], &path))? else {
+        let Some(id) = patch_id_for(&base, &path)? else {
             return Ok(None);
         };
         let Some(id) = id.split_whitespace().next() else {
@@ -500,6 +513,36 @@ fn default_branch(repo: &Path) -> Option<String> {
     let trust = GitPinTrust::from(HandsBoundary::Namespace);
     let pins = GitPins::resolve(repo, trust).ok()?;
     default_branch_under(&pins, trust).unwrap()
+}
+
+#[cfg(test)]
+mod patch_identity_tests {
+    use super::*;
+
+    #[test]
+    fn patch_identity_with_returns_none_at_each_missing_step() {
+        let ok_branch = || Ok(Some("main".to_string()));
+        let ok_base = |_: &str| Ok(Some("a".repeat(40)));
+        let ok_paths = |_: &str| Ok(Some(vec!["a.rs".to_string()]));
+
+        assert_eq!(
+            patch_identity_with(ok_branch, |_| Ok(None), ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, |_| Ok(None), |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, ok_paths, |_, _| Ok(Some("   ".into())))
+                .unwrap(),
+            None
+        );
+    }
 }
 
 #[cfg(test)]

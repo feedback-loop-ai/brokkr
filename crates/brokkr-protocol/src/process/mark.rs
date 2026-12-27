@@ -20,14 +20,24 @@ const MARK: libc::rlim_t = 1 << 62;
 /// above it, and `unmarked` clears nothing. Async-signal-safe: two system
 /// calls, and an error that allocates nothing.
 pub(super) fn mark() -> std::io::Result<()> {
-    let mut limit = read(0).ok_or_else(std::io::Error::last_os_error)?;
+    // SAFETY: `limit` is an initialised limit, read and not kept.
+    lower_limit(
+        || read(0),
+        |limit| unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, limit) },
+    )
+}
+
+fn lower_limit(
+    read_limit: impl FnOnce() -> Option<libc::rlimit>,
+    set_limit: impl FnOnce(&libc::rlimit) -> libc::c_int,
+) -> std::io::Result<()> {
+    let mut limit = read_limit().ok_or_else(std::io::Error::last_os_error)?;
     if limit.rlim_max <= MARK {
         return Ok(());
     }
     limit.rlim_max = MARK;
     limit.rlim_cur = limit.rlim_cur.min(MARK);
-    // SAFETY: `limit` is an initialised limit, read and not kept.
-    match unsafe { libc::setrlimit(libc::RLIMIT_RTTIME, &limit) } {
+    match set_limit(&limit) {
         0 => Ok(()),
         _ => Err(std::io::Error::last_os_error()),
     }
@@ -48,4 +58,38 @@ fn read(pid: i32) -> Option<libc::rlimit> {
     // SAFETY: a null new limit only reads the current one, into `limit`.
     let read = unsafe { libc::prlimit(pid, libc::RLIMIT_RTTIME, std::ptr::null(), &mut limit) };
     (read == 0).then_some(limit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lower_limit_handles_read_failure_already_marked_and_set_failure() {
+        assert!(lower_limit(|| None, |_| 0).is_err());
+
+        let marked = libc::rlimit {
+            rlim_cur: MARK,
+            rlim_max: MARK,
+        };
+        assert!(lower_limit(|| Some(marked), |_| -1).is_ok());
+
+        let high = libc::rlimit {
+            rlim_cur: libc::RLIM_INFINITY,
+            rlim_max: libc::RLIM_INFINITY,
+        };
+        assert!(lower_limit(|| Some(high), |_| -1).is_err());
+    }
+
+    #[test]
+    fn mark_lowers_rttime_limit_in_its_own_engine() {
+        if !crate::process::in_its_own_engine(
+            "process::mark::tests::mark_lowers_rttime_limit_in_its_own_engine",
+        ) {
+            return;
+        }
+        mark().unwrap();
+        mark().unwrap();
+        assert!(!unmarked(rustix::process::getpid()));
+    }
 }

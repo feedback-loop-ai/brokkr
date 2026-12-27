@@ -5,7 +5,9 @@ use std::cell::OnceCell;
 use std::process::{Command, ExitStatus, Output};
 use std::rc::Rc;
 
-use brokkr_hands::hands::{bounded_output, bounded_output_within, Unanswered};
+use brokkr_hands::hands::{
+    bounded_output, bounded_output_with_input, bounded_output_within, Unanswered,
+};
 use thiserror::Error;
 
 /// Why a question of one observation got no answer, once one got none.
@@ -42,8 +44,17 @@ impl Questions {
 
     /// The output `command` gives this observation.
     pub(super) fn output(&self, command: &mut Command) -> Option<Output> {
-        self.ask(|| bounded_output(command), |cause| Some(cause))
+        self.ask(|| bounded_output(command), all_unanswered)
     }
+
+    /// The output `command` gives this observation for `stdin`.
+    pub(super) fn output_with_input(&self, command: &mut Command, stdin: &[u8]) -> Option<Output> {
+        self.ask(|| bounded_output_with_input(command, stdin), all_unanswered)
+    }
+}
+
+fn all_unanswered(cause: &Unanswered) -> Option<&Unanswered> {
+    Some(cause)
 }
 
 #[derive(Debug, Error)]
@@ -76,5 +87,23 @@ pub(super) fn read_bounded_output(
         Ok(out) => Err(BoundedReadError::Git(out.status)),
         Err(Unanswered::OverBound) => Ok(None),
         Err(cause) => Err(cause.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn bounded_read_error_unanswered_classifies_all_variants() {
+        let over = BoundedReadError::Unanswered(Unanswered::OverBound);
+        assert!(over.unanswered().is_none());
+
+        let git = BoundedReadError::Git(ExitStatus::from_raw(1 << 8));
+        assert!(git.unanswered().is_none());
+
+        let deadline = BoundedReadError::Unanswered(Unanswered::Deadline);
+        assert_eq!(deadline.unanswered(), Some(&Unanswered::Deadline));
     }
 }
