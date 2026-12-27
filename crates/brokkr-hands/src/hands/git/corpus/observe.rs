@@ -65,9 +65,13 @@ impl<'a> Plain<'a> {
         out.stdout
     }
 
-    fn directory(&self, flags: &[&str]) -> Observation {
+    fn directory_path(&self, flags: &[&str]) -> PathBuf {
         let args = [&["rev-parse", "--path-format=absolute"][..], flags].concat();
-        Observation::Directory(answers::directory(&self.answer(&args)).unwrap())
+        answers::directory(&self.answer(&args)).unwrap()
+    }
+
+    fn directory(&self, flags: &[&str]) -> Observation {
+        Observation::Directory(self.directory_path(flags))
     }
 
     fn collect(&self, probe: Probe<'_>) -> Observation {
@@ -177,9 +181,7 @@ impl<'a> Plain<'a> {
         child: &str,
         contents: Option<&[u8]>,
     ) {
-        let Observation::Directory(base) = self.collect(Probe::Hooks) else {
-            panic!("expected hooks base")
-        };
+        let base = self.directory_path(&["--git-path", "hooks"]);
         assert_eq!(
             base.as_os_str(),
             expected.as_os_str(),
@@ -195,5 +197,48 @@ impl<'a> Plain<'a> {
             },
         };
         self.check(Probe::Child(&base, child), entry);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hands::git::corpus::{Layout, Ordinary};
+
+    #[test]
+    fn observe_error_and_panic_paths() {
+        let f = Layout::Ordinary(Ordinary::Plain).build();
+        let plain = Plain::at(&f, &f.repo);
+
+        // answer() failure panic.
+        assert!(std::panic::catch_unwind(|| {
+            plain.answer(&["rev-parse", "--verify", "no-such-ref-1088"]);
+        })
+        .is_err());
+
+        // listing() on non-listing probe panics.
+        assert!(std::panic::catch_unwind(|| {
+            plain.listing(Probe::GitDir);
+        })
+        .is_err());
+
+        // local() on a non-Local-scope row panics.
+        let list = ConfigListing(vec![answers::ConfigEntry {
+            source: ConfigSource::Report(answers::ListedScope::Global, ConfigOrigin::CommandLine),
+            key: b"user.name".to_vec(),
+            value: answers::ConfigValue::Explicit(b"x".to_vec()),
+        }]);
+        assert!(std::panic::catch_unwind(|| {
+            plain.local(&list, "user.name", &[(Path::new("a"), Path::new("b"), "x")]);
+        })
+        .is_err());
+
+        // Probe::Child non-NotFound symlink_metadata error.
+        let locked = f.root.join("locked-child");
+        fs::create_dir(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let res = std::panic::catch_unwind(|| plain.collect(Probe::Child(&locked, "entry")));
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(res.is_err());
     }
 }

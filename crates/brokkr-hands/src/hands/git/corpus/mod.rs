@@ -179,10 +179,7 @@ impl Fixture {
         // without changing the concurrent test runner's mask.
         // SAFETY: the child calls only the async-signal-safe umask.
         unsafe {
-            git.pre_exec(|| {
-                libc::umask(0o022);
-                Ok(())
-            });
+            git.pre_exec(child_umask);
         }
         git.current_dir(cwd).env_clear().envs(&self.env);
         git
@@ -195,8 +192,16 @@ impl Fixture {
     }
 
     pub(in crate::hands::git) fn output_command(
+        command: Command,
+        args: &[&str],
+    ) -> std::process::Output {
+        Self::output_command_within(command, args, Duration::from_secs(30))
+    }
+
+    fn output_command_within(
         mut command: Command,
         args: &[&str],
+        timeout: Duration,
     ) -> std::process::Output {
         use std::io::{Read, Seek};
         use std::process::Stdio;
@@ -209,7 +214,7 @@ impl Fixture {
             .stdout(stdout.try_clone().unwrap())
             .stderr(stderr.try_clone().unwrap());
         let mut child = crate::process::spawned::spawn(&mut command).unwrap();
-        let until = Instant::now() + Duration::from_secs(30);
+        let until = Instant::now() + timeout;
         let status = loop {
             if let Some(status) = child.try_wait().unwrap() {
                 break status;
@@ -750,85 +755,34 @@ impl Fixture {
             Err(e) => panic!("lookup at {parent:?}/{name}: {e}"),
         });
         let exact = names.map(|name| entries.iter().any(|entry| entry == name));
-        [0, 1].map(|i| match (exact[i], lookup[i]) {
-            (true, Some(_)) => Occupancy::Occupied,
-            (false, None) => Occupancy::Absent,
-            (false, Some(id)) => {
-                let other = 1 - i;
-                assert!(exact[other], "unaccounted alias at {parent:?}");
-                assert_eq!(lookup[other], Some(id));
-                Occupancy::Alias
-            }
-            (true, None) => panic!("missing listed entry at {parent:?}"),
-        })
+        classify_occupancy(parent, exact, lookup)
     }
 }
 
-#[test]
-fn discovery_names_distinguish_absence_aliases_and_existing_entries() {
-    use Occupancy::*;
-    let f = Layout::Ordinary(Ordinary::Plain).build();
-    let child = f.repo.join("src");
-    assert_eq!(f.discovery_names(&child), [Absent, Absent]);
-
-    // Establish the volume's rule independently with a third spelling.
-    let git = f.repo.join(".git");
-    let folding = f.repo.join(".Git").try_exists().unwrap();
-    let second = if folding { Alias } else { Absent };
-    assert_eq!(f.discovery_names(&f.repo), [Occupied, second]);
-    link("missing", child.join(".git"));
-    assert_eq!(f.discovery_names(&child), [Occupied, second]);
-    assert!(git.is_dir());
-
-    if !folding {
-        fs::remove_file(child.join(".git")).unwrap();
-        write(child.join(".git"), "one");
-        fs::hard_link(child.join(".git"), child.join(".GIT")).unwrap();
-        assert_eq!(f.discovery_names(&child), [Occupied, Occupied]);
+fn child_umask() -> std::io::Result<()> {
+    // SAFETY: `umask` is async-signal-safe and sets the process file creation mask.
+    unsafe {
+        libc::umask(0o022);
     }
+    Ok(())
 }
 
-#[test]
-fn discovery_plan_keeps_tracked_parents_links_and_the_negative_start() {
-    let f = Layout::Route(Route::DirectoryLinks).build();
-    let starts = DiscoveryStart::plan(&f);
-    let paths = starts
-        .iter()
-        .map(|s| name(s.spelling.strip_prefix(&f.repo).unwrap()))
-        .collect::<Vec<_>>();
-    assert_eq!(
-        paths,
-        [
-            "",
-            "alias",
-            "lib",
-            "lib/d1",
-            "lib/src",
-            "outside",
-            "src",
-            "untracked"
-        ]
-    );
-    let external = Layout::Route(Route::ExternalMods).build();
-    let expected = vec![
-        DiscoveryStart {
-            spelling: external.repo.join("lib"),
-            expected: Discovery::Repository {
-                top: external.repo.join("lib"),
-                git: external.root.join("old/lib"),
-            },
-        },
-        DiscoveryStart {
-            spelling: external.repo.join("mods"),
-            expected: Discovery::Outside {
-                target: external.root.join("old"),
-            },
-        },
-    ];
-    let starts = DiscoveryStart::plan(&external);
-    for start in expected {
-        assert!(starts.contains(&start), "{start:?} missing in {starts:?}");
-    }
+fn classify_occupancy(
+    parent: &Path,
+    exact: [bool; 2],
+    lookup: [Option<(u64, u64)>; 2],
+) -> [Occupancy; 2] {
+    [0, 1].map(|i| match (exact[i], lookup[i]) {
+        (true, Some(_)) => Occupancy::Occupied,
+        (false, None) => Occupancy::Absent,
+        (false, Some(id)) => {
+            let other = 1 - i;
+            assert!(exact[other], "unaccounted alias at {parent:?}");
+            assert_eq!(lookup[other], Some(id));
+            Occupancy::Alias
+        }
+        (true, None) => panic!("missing listed entry at {parent:?}"),
+    })
 }
 
 #[cfg(test)]

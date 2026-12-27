@@ -253,3 +253,125 @@ fn every_arms_layout_has_applicable_operations_and_others_have_none() {
         }
     }
 }
+
+fn folded_occupancy(folding: bool) -> Occupancy {
+    if folding {
+        Occupancy::Alias
+    } else {
+        Occupancy::Absent
+    }
+}
+
+fn verify_distinct_hardlinks(f: &Fixture, folding: bool, child: &Path) {
+    if !folding {
+        fs::remove_file(child.join(".git")).unwrap();
+        write(child.join(".git"), "one");
+        fs::hard_link(child.join(".git"), child.join(".GIT")).unwrap();
+        assert_eq!(
+            f.discovery_names(child),
+            [Occupancy::Occupied, Occupancy::Occupied]
+        );
+    }
+}
+
+#[test]
+fn discovery_names_distinguish_absence_aliases_and_existing_entries() {
+    use Occupancy::*;
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    let child = f.repo.join("src");
+    assert_eq!(f.discovery_names(&child), [Absent, Absent]);
+
+    // Establish the volume's rule independently with a third spelling.
+    let git = f.repo.join(".git");
+    let folding = f.repo.join(".Git").try_exists().unwrap();
+    assert_eq!(folded_occupancy(true), Alias);
+    assert_eq!(folded_occupancy(false), Absent);
+    let second = folded_occupancy(folding);
+    assert_eq!(f.discovery_names(&f.repo), [Occupied, second]);
+    link("missing", child.join(".git"));
+    assert_eq!(f.discovery_names(&child), [Occupied, second]);
+    assert!(git.is_dir());
+
+    verify_distinct_hardlinks(&f, true, &child);
+    verify_distinct_hardlinks(&f, folding, &child);
+}
+
+#[test]
+fn corpus_helpers_cover_umask_occupancy_and_errors() {
+    assert!(child_umask().is_ok());
+
+    // classify_occupancy covers Alias and missing-listed-entry panic.
+    let p = Path::new("/tmp/fake");
+    assert_eq!(
+        classify_occupancy(p, [true, false], [Some((1, 2)), Some((1, 2))]),
+        [Occupancy::Occupied, Occupancy::Alias]
+    );
+    assert!(std::panic::catch_unwind(|| {
+        classify_occupancy(p, [true, false], [None, None]);
+    })
+    .is_err());
+
+    // output_command_within deadline panic.
+    assert!(std::panic::catch_unwind(|| {
+        Fixture::output_command_within(Command::new("sleep"), &["10"], Duration::from_millis(10));
+    })
+    .is_err());
+
+    // Fixture::run non-zero exit panic.
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    assert!(std::panic::catch_unwind(|| {
+        f.run(&f.repo, &["rev-parse", "--verify", "no-such-ref-1088"]);
+    })
+    .is_err());
+
+    // discovery_names non-NotFound symlink_metadata error (chmod 0o444 allows read_dir but blocks stat).
+    let locked = f.root.join("locked-dir");
+    fs::create_dir(&locked).unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o444)).unwrap();
+    let res = std::panic::catch_unwind(|| f.discovery_names(&locked));
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(res.is_err());
+}
+
+#[test]
+fn discovery_plan_keeps_tracked_parents_links_and_the_negative_start() {
+    let f = Layout::Route(Route::DirectoryLinks).build();
+    let starts = DiscoveryStart::plan(&f);
+    let paths = starts
+        .iter()
+        .map(|s| name(s.spelling.strip_prefix(&f.repo).unwrap()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        [
+            "",
+            "alias",
+            "lib",
+            "lib/d1",
+            "lib/src",
+            "outside",
+            "src",
+            "untracked"
+        ]
+    );
+    let external = Layout::Route(Route::ExternalMods).build();
+    let expected = vec![
+        DiscoveryStart {
+            spelling: external.repo.join("lib"),
+            expected: Discovery::Repository {
+                top: external.repo.join("lib"),
+                git: external.root.join("old/lib"),
+            },
+        },
+        DiscoveryStart {
+            spelling: external.repo.join("mods"),
+            expected: Discovery::Outside {
+                target: external.root.join("old"),
+            },
+        },
+    ];
+    let starts = DiscoveryStart::plan(&external);
+    for start in expected {
+        assert!(starts.contains(&start), "{start:?} missing in {starts:?}");
+    }
+}
