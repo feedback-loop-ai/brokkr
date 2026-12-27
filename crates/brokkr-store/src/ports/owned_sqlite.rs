@@ -17,7 +17,7 @@ use super::sqlite_coord_ops::{
 use super::sqlite_probes::CarriedCache;
 use super::{
     ClaimLease, CoordinationStore, EventLog, Journal, ProjectionStore, RebuildCheck, RunMetadata,
-    SqlitePorts,
+    RunStarter, SqlitePorts,
 };
 
 /// Owned SQLite port adapter implementing [`EventLog`], [`ProjectionStore`],
@@ -94,6 +94,13 @@ impl EventLog for OwnedSqlitePorts {
             envelopes: &[EventEnvelope],
             lease: ClaimLease<'_>,
         ) -> (),
+        create_run_from(
+            run_id: &str,
+            manifest: &Value,
+            envelopes: &[EventEnvelope],
+            starter: RunStarter<'_>,
+        ) -> (),
+        run_origin_host(run_id: &str) -> Option<String>,
         append_envelopes(
             run_id: &str,
             expected_head: (u64, &str),

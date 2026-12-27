@@ -349,13 +349,23 @@ fn sample_cooldown_or_lift_body(op: crate::op::Op) -> Vec<u8> {
     }
 }
 
+/// `create` as an origin operation carries it, from the host `h`.
+fn sample_from_body<Q: serde::Serialize>(create: Q) -> Vec<u8> {
+    let origin_host = "h".to_owned();
+    serde_json::to_vec(&crate::body::FromReq {
+        create,
+        origin_host,
+    })
+    .unwrap()
+}
+
 fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
     use crate::body::{
         AdoptReq, AppendReq, ApplyReq, FencedCreateReq, LeaseReq, LinkReq, ManifestReq,
         PendingReadReq, ReadReq, RunReq, SpawnReq, StepReq, StreamReq, SyncPendingReq,
         SyncPendingScope,
     };
-    use crate::op::{ClaimOp, LockOp, LogOp, Op, ProjectionOp};
+    use crate::op::{ClaimOp, LockOp, LogOp, Op, OriginOp, ProjectionOp};
 
     let run = || "r1".to_owned();
     let stream = || StreamReq {
@@ -382,6 +392,11 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
             lease: lease(),
         })
         .unwrap(),
+        Op::Origin(OriginOp::CreateRunFrom) => sample_from_body(stream()),
+        Op::Origin(OriginOp::CreateRunFencedFrom) => sample_from_body(FencedCreateReq {
+            stream: stream(),
+            lease: lease(),
+        }),
         Op::Log(LogOp::AppendEnvelopes) => serde_json::to_vec(&AppendReq {
             run_id: run(),
             head_seq: 0,
@@ -391,6 +406,7 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
         })
         .unwrap(),
         Op::Log(LogOp::Head | LogOp::Manifest | LogOp::RunMetadata | LogOp::RunClaimLease)
+        | Op::Origin(OriginOp::RunOriginHost)
         | Op::Lock(LockOp::Run) => serde_json::to_vec(&RunReq { run_id: run() }).unwrap(),
         Op::Log(LogOp::ReadStream) => serde_json::to_vec(&ReadReq {
             run_id: run(),
@@ -442,9 +458,12 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
 }
 
 fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
-    use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, ProjectionOp};
+    use crate::op::{
+        ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, OriginOp, ProjectionOp,
+    };
     match op {
-        Op::Log(
+        Op::Origin(OriginOp::CreateRunFrom | OriginOp::RunOriginHost)
+        | Op::Log(
             LogOp::CreateRun
             | LogOp::CreateRunWithEvents
             | LogOp::AppendEnvelopes
@@ -470,6 +489,7 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
         )
         | Op::Lock(LockOp::Run) => (false, false, true, false),
         Op::Log(LogOp::CreateRunWithEventsFenced)
+        | Op::Origin(OriginOp::CreateRunFencedFrom)
         | Op::Claim(ClaimOp::LinkPort | ClaimOp::ReconcileLink) => (true, false, true, false),
         Op::Projection(ProjectionOp::RebuildFrom) => (false, false, true, true),
         Op::Claim(
@@ -989,11 +1009,99 @@ fn server_routes_fenced_create_projection_and_cooldown_through_session_ports() {
         Err(brokkr_store::StoreError::RunNotFound(_))
     ));
 
+    assert_origin_operations_ride_their_lock_sessions(
+        &server,
+        &tok,
+        (&disp_proof, &run_proof),
+        (&disp_dir, &run_dir),
+        &base_ro,
+    );
     assert_session_proj_and_coord_writes(
         &server, &tok, disp_proof, run_proof, &disp_dir, &run_dir, &base_ro,
     );
 
     assert_dead_coord_session_refuses_writes(&server, &tok, &base_ro);
+}
+
+/// The origin operations ride the lock session their siblings without an
+/// origin ride (decision 0183 ruling 4): a fenced creation the dispatch
+/// session's event log, an unfenced one and the read the run's.
+fn assert_origin_operations_ride_their_lock_sessions(
+    server: &crate::server::Server<brokkr_store::ports::OwnedSqlitePorts>,
+    tok: &Option<Vec<u8>>,
+    (disp_proof, run_proof): (&crate::body::LockProof, &crate::body::LockProof),
+    (disp_dir, run_dir): (&tempfile::TempDir, &tempfile::TempDir),
+    base_ro: &brokkr_store::ports::OwnedSqlitePorts,
+) {
+    use crate::body::{FencedCreateReq, FromReq, LeaseReq, RunReq, StreamReq};
+
+    let stream = |run: &str| StreamReq {
+        run_id: run.into(),
+        manifest: super::manifest("origin"),
+        envelopes: vec![],
+    };
+    let session_log = |dir: &tempfile::TempDir, name: &str| {
+        OwnedSqlitePorts::new(brokkr_store::Store::open_read_only(&dir.path().join(name)).unwrap())
+    };
+    let fenced = FromReq {
+        create: FencedCreateReq {
+            stream: stream("run-fenced-from"),
+            lease: LeaseReq {
+                entry: 1,
+                worker: "w1".into(),
+                generation: 1,
+            },
+        },
+        origin_host: "host-f".to_owned(),
+    };
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-fenced-from".into(),
+        token: tok.clone(),
+        locks: vec![disp_proof],
+        body: serde_json::to_vec(&fenced).unwrap(),
+    }));
+    assert_eq!(status, Status::Ok);
+    assert_eq!(
+        EventLog::run_origin_host(&session_log(disp_dir, "disp-l.db"), "run-fenced-from").unwrap(),
+        Some("host-f".to_string())
+    );
+
+    let unfenced = FromReq {
+        create: stream("run-s"),
+        origin_host: "host-s".to_owned(),
+    };
+    let (status, _) = whole(server.answer_proved(&Request {
+        path: "/v1/event-log/create-run-from".into(),
+        token: tok.clone(),
+        locks: vec![run_proof],
+        body: serde_json::to_vec(&unfenced).unwrap(),
+    }));
+    assert_eq!(status, Status::Ok);
+    assert_eq!(
+        EventLog::run_origin_host(&session_log(run_dir, "run-l.db"), "run-s").unwrap(),
+        Some("host-s".to_string())
+    );
+
+    let (status, body) = whole(
+        server.answer_proved(&Request {
+            path: "/v1/event-log/run-origin-host".into(),
+            token: tok.clone(),
+            locks: vec![run_proof],
+            body: serde_json::to_vec(&RunReq {
+                run_id: "run-s".into(),
+            })
+            .unwrap(),
+        }),
+    );
+    assert_eq!((status, body.as_str()), (Status::Ok, r#""host-s""#));
+
+    // The base event log received neither run.
+    for run in ["run-fenced-from", "run-s"] {
+        assert!(matches!(
+            EventLog::run_origin_host(base_ro, run),
+            Err(brokkr_store::StoreError::RunNotFound(_))
+        ));
+    }
 }
 
 fn assert_dead_coord_session_refuses_writes(

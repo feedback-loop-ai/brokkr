@@ -15,7 +15,7 @@ use brokkr_store::ports::{
     read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, ClearAppend,
     CooldownApply, CooldownLockCheck, CoordinationStore, EventLog, Judge, KeptAsk, ListedRun,
     OffsetDateTime, PendingEvents, PortLockOutcome, PortStoreIdentity, ProjectionStore,
-    RebuildCheck, RunMetadata,
+    RebuildCheck, RunMetadata, RunStarter,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -73,6 +73,27 @@ macro_rules! impl_pg_event_log {
                     envelopes,
                     lease,
                 )
+            }
+
+            fn create_run_from(
+                &self,
+                run_id: &str,
+                manifest: &Value,
+                envelopes: &[EventEnvelope],
+                starter: RunStarter<'_>,
+            ) -> Result<(), StoreError> {
+                event_log::create_run_from(
+                    &mut lock_client(&self.$field),
+                    run_id,
+                    manifest,
+                    envelopes,
+                    starter.lease,
+                    starter.origin,
+                )
+            }
+
+            fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
+                event_log::run_origin_host(&mut lock_client(&self.$field), run_id)
             }
 
             fn append_envelopes(

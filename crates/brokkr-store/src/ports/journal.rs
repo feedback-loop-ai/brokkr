@@ -10,11 +10,11 @@ use brokkr_core::envelope::{
 };
 use serde_json::Value;
 
-use crate::{import, seat_record, ImportError, StoreError, VerifyError};
+use crate::{import, origin, seat_record, ImportError, StoreError, VerifyError};
 
 use super::{
     catch_up_runs, has_wait_event, keeping::Keeping, ClaimLease, ClearAppend, CooldownApply,
-    CoordinationStore, EventLog, PortLock, ProjectionStore,
+    CoordinationStore, EventLog, PortLock, ProjectionStore, RunStarter,
 };
 
 struct PendingWaitAppend {
@@ -123,7 +123,9 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
 
     /// Atomically create `run_id` with `manifest` and persist its sealed
     /// initial `run/started` envelope at `(0, ZERO_HASH)`, then project it so
-    /// a crash cannot leave an unstarted zero-event run blocking retry.
+    /// a crash cannot leave an unstarted zero-event run blocking retry. The
+    /// caller drives the run, so this process's fingerprint is recorded as
+    /// its origin (decision 0183 ruling 1).
     pub fn start_run(
         &self,
         run_id: &str,
@@ -134,10 +136,53 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         super::validate_manifest(run_id, manifest)?;
         let envelope = started.seal(run_id, 1, uuid::Uuid::new_v4().to_string(), ZERO_HASH);
         let batch = std::slice::from_ref(&envelope);
-        self.event_log
-            .create_run_with_events(run_id, manifest, batch)?;
+        self.create_started(run_id, manifest, batch, None)?;
         self.apply_appended_batch(run_id, manifest, batch)?;
         Ok(envelope)
+    }
+
+    /// Create `run_id` in the event log as this process starts it: under
+    /// `lease` when the queue handed one, and from this machine and account
+    /// (decision 0183 ruling 1). The fingerprint is asked before the
+    /// backend's unit of work, never inside it (#354).
+    fn create_started(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        batch: &[EventEnvelope],
+        lease: Option<ClaimLease<'_>>,
+    ) -> Result<(), StoreError> {
+        let origin = origin::local_host();
+        let starter = RunStarter {
+            lease,
+            origin: origin.as_deref(),
+        };
+        self.event_log
+            .create_run_from(run_id, manifest, batch, starter)
+    }
+
+    /// Is `run_id` still being driven from where it started: the same
+    /// machine, the same account (decision 0030 ruling 4)? The one answer
+    /// for every port backend (decision 0183 ruling 2): the origin this
+    /// journal's event log recorded when [`Journal::start_run`] or
+    /// [`Journal::start_run_fenced`] created the run, against this
+    /// process's own fingerprint. `false` for a run with no recorded
+    /// origin and for an installation that cannot place itself, exactly as
+    /// [`crate::Store::started_here`] answers on monolithic SQLite.
+    pub fn started_here(&self, run_id: &str) -> Result<bool, StoreError> {
+        self.started_under(run_id, origin::local_host())
+    }
+
+    /// [`Journal::started_here`] against a given fingerprint, so a test on
+    /// a machine that knows who it is reaches the answer of one that does
+    /// not.
+    pub(super) fn started_under(
+        &self,
+        run_id: &str,
+        local: Option<String>,
+    ) -> Result<bool, StoreError> {
+        let recorded = self.event_log.run_origin_host(run_id)?;
+        Ok(origin::same_origin(recorded.as_deref(), local.as_deref()))
     }
 
     /// Atomically create `run_id` with `manifest` and its initial `run/started`
@@ -161,8 +206,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         }
         let envelope = started.seal(run_id, 1, uuid::Uuid::new_v4().to_string(), ZERO_HASH);
         let batch = std::slice::from_ref(&envelope);
-        self.event_log
-            .create_run_with_events_fenced(run_id, manifest, batch, lease)?;
+        self.create_started(run_id, manifest, batch, Some(lease))?;
         self.apply_appended_batch(run_id, manifest, batch)?;
         Ok(envelope)
     }

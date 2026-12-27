@@ -150,6 +150,8 @@ pub struct MockDb {
     pub runs: BTreeMap<String, (String, String, String)>,
     pub runs_jsonb: BTreeMap<String, Option<String>>,
     pub run_claim_leases: BTreeMap<String, String>,
+    /// Each run's `origin_host`, where its creator stated one.
+    pub run_origin_hosts: BTreeMap<String, String>,
     pub events: BTreeMap<(String, i64), EventDbRow>,
     pub events_jsonb: BTreeMap<(String, i64), Option<String>>,
     pub proj_runs: BTreeMap<String, (String, String, String, i64, String)>,
@@ -773,12 +775,6 @@ fn before_commit(locks: &(Mutex<LockTable>, Condvar), norm: &str) {
     }
 }
 
-fn is_epoch_query(norm: &str) -> bool {
-    fence_sql::is_bump_epoch_sql(norm)
-        || fence_sql::is_update_epoch_cooldown_sql(norm)
-        || fence_sql::is_lock_epoch_share_sql(norm)
-}
-
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -816,7 +812,7 @@ fn exec_sql(
         Ok(res) => return res,
         Err(db) => db,
     };
-    if is_epoch_query(&norm) {
+    if fence_sql::is_epoch_query(&norm) {
         let schema = schema_sql::resolved_schema(&db, tx.schema_override.as_deref())
             .unwrap_or("public".to_owned());
         drop(db);

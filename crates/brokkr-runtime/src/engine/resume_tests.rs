@@ -58,7 +58,7 @@ fn machine() -> Machine {
 /// invocation, the last repeating. `"start-failure"` fails without ever
 /// accepting and without a checkpoint, which is the structural
 /// fail-to-start decision 0016 walks a chain on.
-pub(super) fn driver(dir: &Path, tag: &str, results: &[&str]) -> Vec<String> {
+pub(in crate::engine) fn driver(dir: &Path, tag: &str, results: &[&str]) -> Vec<String> {
     let capabilities = serde_json::to_string(&Message::new(Body::Capabilities {
         probe: None,
         driver: "test".into(),
@@ -123,7 +123,7 @@ fn status_of(store: &Store, run_id: &str) -> Status {
     fold(&store.load(run_id).unwrap()).unwrap().run.status()
 }
 /// Every message one driver was sent, in order.
-pub(super) fn received(dir: &Path, tag: &str) -> Vec<Value> {
+pub(in crate::engine) fn received(dir: &Path, tag: &str) -> Vec<Value> {
     std::fs::read_to_string(dir.join(format!("{tag}.log")))
         .unwrap_or_default()
         .lines()
@@ -245,7 +245,7 @@ fn dsh_model_driver(
     );
     vec![command[0].clone(), command[1].clone(), script]
 }
-pub(super) fn seat(body: SeatBody, results: &[&str], max_attempts: u64) -> Seat {
+pub(in crate::engine) fn seat(body: SeatBody, results: &[&str], max_attempts: u64) -> Seat {
     gate_seat(body, results, max_attempts, false)
 }
 
@@ -279,7 +279,7 @@ fn panel(members: Vec<PanelMember>) -> SeatBody {
     })
 }
 
-fn single(command: Vec<String>, candidates: Vec<Candidate>) -> SeatBody {
+pub(in crate::engine) fn single(command: Vec<String>, candidates: Vec<Candidate>) -> SeatBody {
     SeatBody::Invocation(Invocation::Single {
         role_path: PathBuf::from("role.md"),
         command,
@@ -391,7 +391,7 @@ fn dsh_served(bundle: &mut Bundle, label: &str, link: &Candidate) -> PathBuf {
 }
 
 /// The engine suite's bundle, named, seated and pinned as this suite's.
-pub(super) fn bundle(dir: &Path, seats: BTreeMap<String, Seat>) -> Bundle {
+pub(in crate::engine) fn bundle(dir: &Path, seats: BTreeMap<String, Seat>) -> Bundle {
     Bundle {
         name: "resume".into(),
         machine: machine(),
@@ -415,7 +415,7 @@ fn run(dir: &Path, bundle: Bundle) -> Vec<EventEnvelope> {
 
 /// Which sessions the engine offered, in journal order, and whether it
 /// said so on the attempt's own start event.
-pub(super) fn offers(received: &[Value]) -> Vec<Option<String>> {
+pub(in crate::engine) fn offers(received: &[Value]) -> Vec<Option<String>> {
     let mut offers = Vec::new();
     let mut pending: Option<String> = None;
     for message in received {

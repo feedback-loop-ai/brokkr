@@ -233,6 +233,18 @@ impl SchemaKind {
             ],
         }
     }
+
+    /// Version 7 records where a run is driven from (decision 0183 ruling
+    /// 3). A run that predates the column keeps `NULL`, which no host
+    /// equals.
+    fn v6_to_v7_alters(self) -> &'static [&'static str] {
+        match self {
+            SchemaKind::EventLog => {
+                &["ALTER TABLE brokkr_runs ADD COLUMN IF NOT EXISTS origin_host TEXT"]
+            }
+            SchemaKind::Projection | SchemaKind::Coordination => &[],
+        }
+    }
 }
 
 pub(crate) const QUEUE_AUDIT_COLUMNS: [ColumnSpec; 5] = [
@@ -301,6 +313,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
             col!("created_at", Text, false, "DEFAULT ''"),
             col!("list_order", BigSerial, false, ""),
             col!("claim_lease", Text, true, ""),
+            col!("origin_host", Text, true, ""),
         ],
         checks: &[],
         table_constraints: &[],

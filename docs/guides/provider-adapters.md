@@ -2930,8 +2930,9 @@ Three limits this guide will not hide:
   its first turn journals neither, and its retry starts cold. That is
   ruling 1's price, named.
 - **The local origin check is not account authentication.**
-  `Store::started_here` says the run was created on this machine and
-  account. It cannot ask a provider who owns a session, and cannot see a
+  `started_here` says the run was created on this machine and account,
+  on SQLite, PostgreSQL and a served journal alike. It cannot ask a
+  provider who owns a session, and cannot see a
   credential home re-pointed between two attempts a second apart. The
   engine fails closed on a detectable owner rejection and does not
   inspect credentials to invent a stronger guarantee.

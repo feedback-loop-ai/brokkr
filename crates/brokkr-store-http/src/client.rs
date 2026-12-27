@@ -556,6 +556,16 @@ fn decode<R: DeserializeOwned>(op: Op, body: &[u8]) -> Result<R, StoreError> {
         .map_err(StoreError::from)
 }
 
+/// The [`HttpStoreError`] carried inside a [`StoreError::Io`], if any.
+pub(super) fn http_store_error(err: &StoreError) -> Option<&HttpStoreError> {
+    match err {
+        StoreError::Io(io) => io
+            .get_ref()
+            .and_then(|source| source.downcast_ref::<HttpStoreError>()),
+        _ => None,
+    }
+}
+
 /// The refusal a non-200 answer carries.
 fn refused(op: Op, status: u16, body: &[u8]) -> StoreError {
     match status {
