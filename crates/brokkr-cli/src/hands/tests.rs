@@ -1890,6 +1890,13 @@ fn placement_inside_worktree_asks_git_ignored_and_surfaces_git_error() {
     let detail = git_ignored_detail(&broken, "x").unwrap_err();
     assert!(!detail.is_empty(), "expected non-empty git failure detail");
 
+    // An operand outside the repository fails `git_ignored_detail` with `SkipError::Git`.
+    let git_detail = git_ignored_detail(&repo, "../outside").unwrap_err();
+    assert!(
+        git_detail.contains("outside repository"),
+        "expected git check-ignore refusal, got: {git_detail}"
+    );
+
     // A primary `.git` carrying a `commondir` file fails `git_ignored_detail` with `SkipError::Pin`.
     let pinned = dir.path().join("primary-commondir");
     std::fs::create_dir_all(&pinned).unwrap();

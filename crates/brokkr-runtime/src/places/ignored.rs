@@ -64,6 +64,14 @@ pub(crate) fn git_ignored_under(
     // ignored"; a refused repository pin refuses the same way.
     let trust = GitPinTrust::from(boundary);
     let pins = GitPins::resolve(dir, trust)?;
+    // A resolved repository with no worktree toplevel (Git's own metadata
+    // directory or a bare repository) stands outside any work tree: pin as a
+    // bundle outside a work tree without asking `check-ignore`. Asking
+    // `rev-parse --is-inside-work-tree` through pinned `--git-dir` +
+    // `GIT_COMMON_DIR` would report `true` even inside `.git/`.
+    if pins.is_repository() && pins.toplevel().is_none() {
+        return Ok(false);
+    }
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
         bounded_output(git_command_for(&pins, trust).args(args))
             .map_err(std::io::Error::from)
@@ -74,9 +82,7 @@ pub(crate) fn git_ignored_under(
             })
     };
     // Git's own test for the question. A repository git cannot read is a
-    // refusal by name carrying git's stderr: only a successful `false`
-    // answer says the bundle is inside no work tree (a bare repository or
-    // git's own metadata), which pins as it always did.
+    // refusal by name carrying git's stderr.
     let inside = run(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() {
         return Err(SkipError::Git {
@@ -84,9 +90,6 @@ pub(crate) fn git_ignored_under(
             detail: git_refusal(&inside, "rev-parse"),
             kind: None,
         });
-    }
-    if String::from_utf8_lossy(&inside.stdout).trim() != "true" {
-        return Ok(false);
     }
     // Git reads a bare relative operand as a pathspec, and `--` ends
     // options without making it literal: a `:`-leading name is pathspec
@@ -156,6 +159,6 @@ mod tests {
             .status()
             .unwrap();
         assert!(bare.success());
-        assert!(!git_ignored(dir.path(), "config").unwrap());
+        assert!(!git_ignored(&dir.path().join(".git"), "config").unwrap());
     }
 }
