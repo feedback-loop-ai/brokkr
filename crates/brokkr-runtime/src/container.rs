@@ -553,6 +553,11 @@ pub(crate) struct ResultPaths {
 }
 
 impl ResultPaths {
+    /// The directory holding seat result JSON files.
+    pub(crate) fn dir(&self) -> &Path {
+        &self.dir
+    }
+
     /// `<effect><suffix>.json` in the directory, spelled as the seat's
     /// input carries it.
     pub(crate) fn file(&self, effect_id: &str, suffix: &str) -> String {

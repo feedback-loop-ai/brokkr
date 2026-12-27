@@ -911,7 +911,7 @@ impl Engine {
         self.mark_serving(
             label,
             link,
-            (&[], self.hands_for(label).as_ref()),
+            (&[], self.runtime_hands(label).as_ref()),
             spawn,
             input,
         );
