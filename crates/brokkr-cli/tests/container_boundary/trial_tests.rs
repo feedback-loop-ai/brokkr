@@ -382,7 +382,10 @@ fn new_subdir_container_fixture(
 ) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf) {
     let (dir, repo, bundle) = new_container_fixture();
     write_realms_at(&repo, "packages/app", "container");
-    setup_adopter_container(&repo, r#"{"network_isolated":true}"#);
+    setup_adopter_container(
+        &repo,
+        r#"{"network_isolated":true,"allow_unisolated_binds":true}"#,
+    );
     let sub = repo.join("packages/app");
     fs::create_dir_all(&sub).unwrap();
     fs::write(sub.join("note.txt"), note).unwrap();
