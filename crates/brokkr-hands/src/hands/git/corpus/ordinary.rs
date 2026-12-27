@@ -221,11 +221,12 @@ fn lfs(f: &Fixture, seeded: bool) {
             .status()
             .unwrap();
         assert!(status.success(), "git-lfs update failed");
-        if let Ok(entries) = fs::read_dir(f.repo.join(".git/hooks")) {
-            use std::os::unix::fs::PermissionsExt;
-            for entry in entries.flatten() {
-                let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o644));
-            }
+        use std::os::unix::fs::PermissionsExt;
+        for hook in ["pre-push", "post-checkout", "post-commit", "post-merge"] {
+            let _ = fs::set_permissions(
+                f.repo.join(".git/hooks").join(hook),
+                fs::Permissions::from_mode(0o644),
+            );
         }
         if !seeded {
             let _ = fs::remove_dir_all(f.repo.join(".git/lfs"));
