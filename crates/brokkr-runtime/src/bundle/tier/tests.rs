@@ -2171,7 +2171,7 @@ fn the_grok_example_is_provisional_and_never_admits_a_gate() {
         grok.models.keys().collect::<Vec<_>>()
     );
     assert_eq!(grok.judges, Vec::<String>::new());
-    assert_eq!(grok.hands, None);
+    assert_eq!(grok.hands, Some(Vec::new()));
     assert_eq!(grok.trust_tier, TrustTier::Untrusted);
     assert_eq!(
         example_argv(&workspace)[1..],
@@ -2188,6 +2188,17 @@ fn the_grok_example_is_provisional_and_never_admits_a_gate() {
         ]
     );
     provisional_office_refusals(&workspace, "grok-47", "grok");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_grok_in_the_boxed_shape_without_native_grants() {
+    let workspace = example_workspace("grok", "grok-47", true);
+    assert_boxed_hands_argv(
+        &workspace,
+        "grok",
+        &["-m", "grok-4.7", "--reasoning-effort", "high"],
+    );
 }
 
 #[test]

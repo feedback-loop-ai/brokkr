@@ -103,7 +103,7 @@ fn hook_denied_error() -> Value {
     json!([{"type": "content", "content": {"type": "text", "text": text}}])
 }
 
-fn ruled_results(row: &Value) -> Vec<Value> {
+pub(super) fn ruled_results(row: &Value) -> Vec<Value> {
     let mut results = vec![
         json!({"error": {"errorMessage": "Error: no"}}),
         json!({"error": "Error: no"}),

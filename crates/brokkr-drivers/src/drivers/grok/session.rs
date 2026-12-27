@@ -2,7 +2,7 @@
 
 use std::{
     collections::BTreeMap,
-    fs::{self, File},
+    fs,
     io::{self, BufRead, BufReader},
     path::{Path, PathBuf},
 };
@@ -10,6 +10,7 @@ use std::{
 use serde_json::value::RawValue;
 
 use super::{
+    boxed::{self, ToolSurface},
     rows::{self, StreamCall},
     wire::{self, opt, req, FieldSchema, Object, Schema},
 };
@@ -79,25 +80,35 @@ pub(super) enum Error {
     },
     #[error("grok session history tool call '{id}' ({tool}) does not match the stream")]
     ToolCallMismatch { id: String, tool: String },
+    #[error(transparent)]
+    Boxed(#[from] boxed::Error),
 }
 
-fn check_history_calls(raw_calls: &str, calls: &BTreeMap<String, StreamCall>) -> Result<(), Error> {
+fn check_history_calls(
+    raw_calls: &str,
+    calls: &BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
+) -> Result<(), Error> {
     let items: Vec<&RawValue> = serde_json::from_str(raw_calls)
         .map_err(wire::Error::from)
         .map_err(io::Error::other)?;
     for item in items {
-        check_history_call(item.get(), calls)?;
+        check_history_call(item.get(), calls, surface)?;
     }
     Ok(())
 }
 
-fn check_history_call(raw: &str, calls: &BTreeMap<String, StreamCall>) -> Result<(), Error> {
+fn check_history_call(
+    raw: &str,
+    calls: &BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
+) -> Result<(), Error> {
     let call = Object::read(raw).map_err(io::Error::other)?;
     call.check(HISTORY_CALL_ENVELOPE)
         .map_err(io::Error::other)?;
     let id: String = call.read_opt("id").unwrap_or_default();
     let name: String = call.read_opt("name").unwrap_or_default();
-    let tool = rows::admitted_tool(&name)
+    let tool = rows::admitted_tool_for(surface, &name)
         .ok_or(wire::Error::Value)
         .map_err(io::Error::other)?;
     let encoded: String = call.read_opt("arguments").unwrap_or_default();
@@ -112,6 +123,7 @@ fn check_history_call(raw: &str, calls: &BTreeMap<String, StreamCall>) -> Result
 fn history_model(
     line: &str,
     calls: &BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
 ) -> Result<Option<String>, Error> {
     let item = Object::read(line).map_err(io::Error::other)?;
     let kind: String = item.field("type").map_err(io::Error::other)?;
@@ -124,7 +136,7 @@ fn history_model(
         item.check_except(&["tool_calls"], fields)
             .map_err(io::Error::other)?;
         if let Some(raw_calls) = item.get("tool_calls") {
-            check_history_calls(raw_calls, calls)?;
+            check_history_calls(raw_calls, calls, surface)?;
         }
         return Ok(Some(item.read_opt("model_id").unwrap_or_default()));
     }
@@ -143,18 +155,36 @@ pub(super) fn check_model(observed: &str, expected: &'static str) -> Result<(), 
     }
 }
 
+#[cfg(test)]
 pub(super) fn verify(
     home: &Path,
     id: &str,
     expected: &'static str,
     calls: &BTreeMap<String, StreamCall>,
 ) -> Result<(), Error> {
-    let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
-    let path = find_history(&home.canonicalize()?, &id.hyphenated().to_string())?;
-    check_history(BufReader::new(File::open(path)?), expected, calls)
+    verify_for(home, id, expected, calls, ToolSurface::Native)
 }
 
-fn find_history(home: &Path, id: &str) -> io::Result<PathBuf> {
+pub(super) fn verify_for(
+    home: &Path,
+    id: &str,
+    expected: &'static str,
+    calls: &BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
+) -> Result<(), Error> {
+    let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
+    let session_dir = find_session_dir(&home.canonicalize()?, &id.hyphenated().to_string())?;
+    if let ToolSurface::Boxed { server, tool } = surface {
+        boxed::verify_session(&session_dir, server, tool)?;
+    }
+    let mut history = BufReader::new(boxed::canonical_session_file(
+        &session_dir,
+        "chat_history.jsonl",
+    )?);
+    check_history_for(&mut history, expected, calls, surface)
+}
+
+fn find_session_dir(home: &Path, id: &str) -> io::Result<PathBuf> {
     let sessions = home.join(".grok/sessions");
     let mut found = None;
     for workspace in fs::read_dir(sessions)? {
@@ -162,10 +192,14 @@ fn find_history(home: &Path, id: &str) -> io::Result<PathBuf> {
         if !workspace.file_type()?.is_dir() {
             continue;
         }
-        let history = workspace.path().join(id).join("chat_history.jsonl");
-        match fs::canonicalize(&history) {
-            Ok(path) if path == history && path.is_file() && found.is_none() => found = Some(path),
-            Ok(_) => return Err(io::Error::other("ambiguous or redirected session history")),
+        let dir = workspace.path().join(id);
+        match fs::canonicalize(&dir) {
+            Ok(path) if path == dir && path.is_dir() && found.is_none() => found = Some(path),
+            Ok(_) => {
+                return Err(io::Error::other(
+                    "ambiguous or redirected session directory",
+                ))
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
@@ -176,15 +210,25 @@ fn find_history(home: &Path, id: &str) -> io::Result<PathBuf> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn check_history(
-    history: impl BufRead,
+    mut history: impl BufRead,
     expected: &'static str,
     calls: &BTreeMap<String, StreamCall>,
+) -> Result<(), Error> {
+    check_history_for(&mut history, expected, calls, ToolSurface::Native)
+}
+
+pub(super) fn check_history_for(
+    history: &mut dyn BufRead,
+    expected: &'static str,
+    calls: &BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
 ) -> Result<(), Error> {
     let mut assistant = false;
     for line in history.lines() {
         let line = line?;
-        if let Some(model_id) = history_model(&line, calls)? {
+        if let Some(model_id) = history_model(&line, calls, surface)? {
             check_model(&model_id, expected)?;
             assistant = true;
         }

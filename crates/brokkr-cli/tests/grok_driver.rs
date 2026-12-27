@@ -3,9 +3,10 @@
 use std::{collections::BTreeMap, fs, path::Path, time::Duration};
 
 use brokkr_protocol::{
+    hands_data::HandsSpec,
     native_controls::{
-        SealedAssessment, SealedDialect, SealedFence, SealedIsolation, SealedServers,
-        SealedServing, SERVING_INPUTS,
+        SealedAssessment, SealedBoundary, SealedDialect, SealedFence, SealedIsolation,
+        SealedServers, SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
     },
     process::{in_its_own_engine, DriverProcess, SpawnEnv},
     AttemptOutcome, AttemptReport, Cleanup,
@@ -801,4 +802,155 @@ fn grok_driver_parks_delivered_refusal_and_refuses_session_switch() {
     );
     assert_parked_case(&d2, "unadmitted tool 'search_tool'");
     assert!(d2.checkpoints.is_empty(), "{d2:?}");
+}
+
+fn stage_boxed_fixture(root: &Path, events: &str, tool_defs: &str) {
+    fs::create_dir(root.join(".grok")).unwrap();
+    fs::write(root.join(".grok/auth.json"), "{}").unwrap();
+    fs::write(root.join("charter.md"), "Use the boxed hands fixture.").unwrap();
+    fs::create_dir(root.join("artifacts")).unwrap();
+    fs::write(root.join("events.jsonl"), events).unwrap();
+    fs::write(root.join("tool_definitions.json"), tool_defs).unwrap();
+    let stream = [
+        format!(r#"{{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/work","session_id":"{SESSION}","model":"{PIN}","permissionMode":"default"}}"#),
+        format!(r#"{{"type":"tool_call","subtype":"started","call_id":"call-s","tool_call":{{"function":{{"name":"search_tool","arguments":"{{\"query\":\"brokkr workspace\"}}"}},"startedAtMs":"1"}},"session_id":"{SESSION}","timestamp_ms":1}}"#),
+        format!(r#"{{"type":"tool_call","subtype":"completed","call_id":"call-s","tool_call":{{"function":{{"name":"search_tool","arguments":"{{\"query\":\"brokkr workspace\"}}","result":{{"success":{{"type":"SearchTool","result_count":1,"content":"[]"}}}}}},"startedAtMs":"1","completedAtMs":"2"}},"session_id":"{SESSION}","timestamp_ms":2}}"#),
+        format!(r#"{{"type":"tool_call","subtype":"started","call_id":"call-u","tool_call":{{"function":{{"name":"use_tool","arguments":"{{\"tool_name\":\"brokkr__workspace\",\"tool_input\":{{\"command\":\"echo ok\"}}}}"}},"startedAtMs":"3"}},"session_id":"{SESSION}","timestamp_ms":3}}"#),
+        format!(r#"{{"type":"tool_call","subtype":"completed","call_id":"call-u","tool_call":{{"function":{{"name":"use_tool","arguments":"{{\"tool_name\":\"brokkr__workspace\",\"tool_input\":{{\"command\":\"echo ok\"}}}}","result":{{"success":{{"type":"MCP","tool_name":"workspace","server_name":"brokkr","output":{{"OkayOutput":"ok"}}}}}}}},"startedAtMs":"3","completedAtMs":"4"}},"session_id":"{SESSION}","timestamp_ms":4}}"#),
+        format!(r#"{{"type":"result","subtype":"success","duration_ms":10,"duration_api_ms":10,"is_error":false,"result":"boxed ok","session_id":"{SESSION}","request_id":"req-1","usage":{{"inputTokens":12,"outputTokens":4,"cacheReadTokens":0,"cacheWriteTokens":0,"reasoningTokens":0}}}}"#),
+    ]
+    .join("\n")
+        + "\n";
+    fs::write(root.join("stream.ndjson"), stream).unwrap();
+    write_mode(
+        &root.join("fake-grok"),
+        format!(
+            r#"#!/bin/sh
+set -eu
+[ -L "$HOME/.grok/auth.json" ]
+[ ! -e "$HOME/.grok/config.toml" ]
+if [ "$1" = --version ]; then
+    printf 'grok 1.0.106\n'
+    exit 0
+fi
+agent=""
+tools=""
+allow=""
+prompt=""
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --always-approve) exit 11 ;;
+        --prompt-file) prompt="$2"; shift 2 ;;
+        --agent) agent="$2"; shift 2 ;;
+        --tools) tools="$2"; shift 2 ;;
+        --allow) allow="$2"; shift 2 ;;
+        *) shift ;;
+    esac
+done
+[ "$tools" = "search_tool,use_tool" ]
+[ "$allow" = "MCPTool(brokkr__*)" ]
+grep -q 'brokkr__workspace' "$prompt"
+grep -q 'search_tool' "$prompt"
+grep -q 'use_tool' "$prompt"
+grep -q 'name: brokkr' "$agent"
+grep -q '"hands","serve"' "$agent"
+session="$HOME/.grok/sessions/work/{SESSION}"
+mkdir -p "$session"
+cp events.jsonl "$session/events.jsonl"
+cp tool_definitions.json "$session/tool_definitions.json"
+printf '%s\n' '{{"type":"assistant","content":"boxed ok","model_id":"grok-4.7-build","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"call-s","name":"search_tool","arguments":"{{\"query\":\"brokkr workspace\"}}"}},{{"id":"call-u","name":"use_tool","arguments":"{{\"tool_name\":\"brokkr__workspace\",\"tool_input\":{{\"command\":\"echo ok\"}}}}"}}]}}' > "$session/chat_history.jsonl"
+printf '{{"result":"complete"}}' > result.json
+cat stream.ndjson
+"#
+        )
+        .as_bytes(),
+        0o755,
+    );
+}
+
+fn run_boxed_case(events: &str, tool_defs: &str) -> AttemptReport {
+    let (_temp, root) = root();
+    let root = root.as_path();
+    stage_boxed_fixture(root, events, tool_defs);
+    let argv = crate::built_argv!([
+        "driver",
+        "grok",
+        "--",
+        "-m",
+        PIN,
+        "--reasoning-effort",
+        "high"
+    ]);
+    let driver = DriverProcess::spawn(
+        &argv,
+        root,
+        Some(Duration::from_secs(30)),
+        &SpawnEnv::InheritWith(BTreeMap::from([
+            (
+                "BROKKR_GROK_BIN".into(),
+                root.join("fake-grok").to_string_lossy().into_owned(),
+            ),
+            ("HOME".into(), root.to_string_lossy().into_owned()),
+        ])),
+    )
+    .unwrap();
+    let mut sealed = SealedServing {
+        dialect: SealedDialect::default(),
+        pins: Vec::new(),
+        spec: Some(HandsSpec::default()),
+        isolation: SealedIsolation {
+            servers: SealedServers::Hands,
+            cold: SealedAssessment::Measured,
+            replacement: SealedAssessment::Measured,
+            resume: BTreeMap::new(),
+            fence: SealedFence::Standing,
+            measured_versions: Vec::new(),
+        },
+    };
+    sealed.dialect.stands = Some(SealedBoundary::Namespace);
+    let mut input = json!({
+        "feature": "grok boxed test turn",
+        "phase": "work",
+        "workdir": root,
+        "result_path": root.join("result.json"),
+        "allowed_results": ["complete"],
+        "scratch_dir": root.join("scratch"),
+        "role_path": root.join("charter.md"),
+        "hands": "boxed",
+    });
+    input[ARTIFACT_ROOT] = json!(root.join("artifacts"));
+    input[SERVING_INPUTS] = sealed.value();
+    driver.run_attempt("test", "effect", "attempt", "work", input, |_| {})
+}
+
+#[test]
+fn grok_driver_runs_boxed_hands_and_refuses_mcp_failure_or_extra_tools() {
+    if !in_its_own_engine(
+        "grok_driver::grok_driver_runs_boxed_hands_and_refuses_mcp_failure_or_extra_tools",
+    ) {
+        return;
+    }
+    let clean_events = recording("session-store-l3-hands-only/events.jsonl")
+        .replace("engine_sentinel", "brokkr")
+        .replace("sentinel_ping", "workspace");
+    let two_tools = recording("session-store-l3-hands-only/tool_definitions.json");
+
+    let ok = run_boxed_case(&clean_events, &two_tools);
+    let result = success_result(&ok);
+    assert_eq!(result["result"], "complete");
+    assert_eq!(result["model"], "grok-4.7-build");
+
+    let failed_events = [
+        r#"{"type":"mcp_config_resolved","servers":[{"name":"brokkr","transport":"stdio"}]}"#,
+        r#"{"type":"mcp_server_failed","server_name":"brokkr","error_type":"spawn_failed"}"#,
+        r#"{"type":"mcp_init_completed","total_servers":1,"succeeded":0,"failed":1,"auth_required":0,"failed_servers":["brokkr"]}"#,
+    ]
+    .join("\n")
+        + "\n";
+    let mcp_fail = run_boxed_case(&failed_events, &two_tools);
+    assert_parked_case(&mcp_fail, "failed to start");
+
+    let three_tools = r#"[{"type":"function","function":{"name":"search_tool"}},{"type":"function","function":{"name":"use_tool"}},{"type":"function","function":{"name":"read_file"}}]"#;
+    let extra_tools = run_boxed_case(&clean_events, three_tools);
+    assert_parked_case(&extra_tools, "must be exactly [search_tool, use_tool]");
 }

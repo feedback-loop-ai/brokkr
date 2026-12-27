@@ -763,9 +763,9 @@ same seat at launch too, rather than launch it with Qoder's own tools.
 
 ### Grok Build, a provisional harness
 
-Level 1 adds `brokkr driver grok`. Copy [the example adapter](../examples/adapters/grok.json)
+Levels 1 and 3 add `brokkr driver grok`. Copy [the example adapter](../examples/adapters/grok.json)
 into your world's adapters directory. All four models are provisional. A realm may
-hire them for unboxed work or review offices listed under `provisional_offices`.
+hire them for unboxed or boxed work or review offices listed under `provisional_offices`.
 They cannot hold a judge or gate office. These seats have transcript kind `none`
 and start a fresh turn on every attempt.
 
@@ -827,7 +827,19 @@ checkpoint), a session switch or a different model refuses the turn. The
 emitted in `stream-json`). Input tokens include cache reads, and cache
 writes are reported separately. The observed `grok-4.6-build` side call during
 title generation is absent from usage and makes the totals an
-undercount. [Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
+undercount.
+
+For a boxed seat (level 3, decision 0184), the driver omits `--always-approve`
+and the `PreToolUse` hook, refuses `--allow-bash`, stages a per-run `--agent`
+file declaring only the `brokkr` `hands serve` MCP server, and launches with
+`--tools search_tool,use_tool` and `--allow MCPTool(brokkr__*)`. The hands
+prompt directs the seat to `brokkr__workspace` through `search_tool` and
+`use_tool`. The decoder admits only those two gateway tools (with `use_tool`
+restricted to `brokkr__workspace`), and post-turn verification refuses any
+turn whose `events.jsonl` records `mcp_server_failed` or fails to confirm a
+clean `brokkr` connection, or whose `tool_definitions.json` does not offer
+exactly `search_tool` and `use_tool`.
+[Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
 
 ### Muse Code, a provisional harness
 
@@ -2755,7 +2767,7 @@ stands and nothing here is claimed. The evidence is
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | All four shapes on Qoder CLI 1.1.95, against planted user, local, project and plugin sentinels ([second measurement](../evidence/adapters/qoder-cli-1-1.md#second-measurement-on-1195-the-short-security-set-again-and-a-boxed-turn-2026-11-22)). Cold and replacement without hands, ambient: `q95-01-positive-control`, `q95-07-cold`, `q95-11-replacement`, `q95-15-carriage-replacement`, as Q01, Q07, Q10, Q11 and Q15 were on 1.1.92; carriage: `q95-14` and `q95-15`. Cold and replacement boxed, every axis: ambient `box-engine-workspace-tool` and its replacement; native write `box-other-natives` (no tool of Qoder's own exists, by Qoder's `--tools ""`) and the hands tool's write; store read `box-store-drive` against its control (the box's seal) and `box-store` (no native tool, Qoder's own); process read `box-reach` (4 `/proc` entries, bubblewrap as process 1). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. No shape stays on 1.1.92. | Native write, store read and process read without hands: Qoder's permission check refused the attempts (Q12, 1.1.92 only), and that check is not an isolation mechanism. The native-tool absence of a boxed shape is Qoder's own tool list, not an operating-system boundary. A managed or enterprise MCP configuration. A boxed turn on a model other than Fast and Qwen4-Max. |
 | `opencode` (example) | Cold and replacement on Linux on 2.5.1 without hands (iso-03, iso-04) and with only the configured engine sentinel (iso-08, iso-09). Resume on 2.5.1 without hands (iso-10) and with only the configured engine carriage (iso-11). Level 3 captures offer only the hands tool, and the driver refuses managed config. | HOME isolation needs a private HOME (iso-02) or `OPENCODE_CONFIG_DIR` (iso-14). The real box's reach, macOS and a real managed config were unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-2-5.md#mcp-isolation-si2) |
-| `grok` (example) | Unboxed cold and replacement on Linux use a fresh engine HOME and an untrusted workdir. | No MCP carriage. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
+| `grok` (example) | Cold and replacement on Linux, unboxed and boxed, use a fresh engine HOME and an untrusted workdir; boxed turns carry `brokkr hands serve` in a per-run `--agent` file with `--tools search_tool,use_tool` and `--allow MCPTool(brokkr__*)`. | Brokered capability servers, store reach, process reach and macOS are unmeasured. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
 | `pi` (example) | Cold and replacement on Linux. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
 | `muse` (example) | Cold and replacement, without hands, on Muse Code 1.4.28. The private HOME excludes user MCP configuration, and an untrusted workspace withholds project and run servers. | Native write, store read, process read and macOS are unmeasured. [Controller’s record](../evidence/adapters/muse-code-1-4.md#mcp-isolation-si2) |
 | `vibe` (example) | Cold and replacement on Linux on Vibe 3.2.7, with and without boxed hands, and resume `vibe-work-site` without hands. Every launch uses a fresh private VIBE_HOME with strict isolation defaults and copies only the measured credential files. | Unboxed native write, store read and process read; boxed rejoin, macOS and reach beyond the measured `run_typescript` canary. [Mistral Vibe record](../evidence/adapters/mistral-vibe-3-2.md) |
