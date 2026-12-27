@@ -199,30 +199,26 @@ pub(super) fn file_kind(meta: &Metadata) -> FileKind {
     }
 }
 
-pub(super) fn hash_regular(path: &Path) -> Result<([u8; 32], bool, u64), GitPinError> {
-    let mut file = std::fs::OpenOptions::new()
+fn open_regular_meta(path: &Path) -> std::io::Result<(std::fs::File, Metadata)> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
-        .open(path)
-        .map_err(|error| route::entry_io(path, error))?;
-    let meta = file
-        .metadata()
-        .map_err(|error| route::entry_io(path, error))?;
-    if !meta.file_type().is_file() {
-        return Err(route::entry_io(
-            path,
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "direction entry ceased to be a regular file",
-            ),
-        ));
-    }
-    Budgets::check_file_size(path, meta.len())?;
+        .open(path)?;
+    let meta = file.metadata()?;
+    Ok((file, meta))
+}
+
+fn hash_reader(
+    path: &Path,
+    expected_len: u64,
+    executable: bool,
+    reader: &mut dyn Read,
+) -> Result<([u8; 32], bool, u64), GitPinError> {
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 8192];
     let mut total = 0u64;
     loop {
-        let read = file
+        let read = reader
             .read(&mut buffer)
             .map_err(|error| route::entry_io(path, error))?;
         if read == 0 {
@@ -237,7 +233,7 @@ pub(super) fn hash_regular(path: &Path) -> Result<([u8; 32], bool, u64), GitPinE
         }
         hasher.update(&buffer[..read]);
     }
-    if total != meta.len() {
+    if total != expected_len {
         return Err(route::entry_io(
             path,
             std::io::Error::new(
@@ -246,5 +242,94 @@ pub(super) fn hash_regular(path: &Path) -> Result<([u8; 32], bool, u64), GitPinE
             ),
         ));
     }
-    Ok((hasher.finalize().into(), meta.mode() & 0o111 != 0, total))
+    Ok((hasher.finalize().into(), executable, total))
+}
+
+pub(super) fn hash_regular(path: &Path) -> Result<([u8; 32], bool, u64), GitPinError> {
+    let (mut file, meta) = open_regular_meta(path).map_err(|error| route::entry_io(path, error))?;
+    if !meta.file_type().is_file() {
+        return Err(route::entry_io(
+            path,
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "direction entry ceased to be a regular file",
+            ),
+        ));
+    }
+    Budgets::check_file_size(path, meta.len())?;
+    hash_reader(path, meta.len(), meta.mode() & 0o111 != 0, &mut file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::os::unix::fs::symlink;
+
+    struct FailingReader;
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("read boom"))
+        }
+    }
+
+    #[test]
+    fn slice_b_record_merge_observed_and_hash_edges() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+
+        // Record::merge covers all rank arms.
+        let reg = Record::Regular {
+            digest: [1; 32],
+            executable: false,
+        };
+        let sym = Record::Symlink {
+            link: b"target".to_vec(),
+        };
+        let id = Record::Identified {
+            device: 1,
+            inode: 2,
+        };
+        let spec = Record::Special {
+            format: libc::S_IFIFO,
+            rdev: 0,
+        };
+        assert_eq!(reg.clone().merge(sym.clone()), reg);
+        assert_eq!(sym.clone().merge(reg.clone()), reg);
+        assert_eq!(id.clone().merge(spec.clone()), id);
+        assert_eq!(spec.clone().merge(Record::Absent), spec);
+        assert_eq!(Record::Absent.merge(Record::Present), Record::Present);
+
+        // Record::observed read_link error when metadata is a symlink but path is not.
+        let target = root.join("target");
+        std::fs::write(&target, "hi").unwrap();
+        let link = root.join("link");
+        symlink(&target, &link).unwrap();
+        let link_meta = std::fs::symlink_metadata(&link).unwrap();
+        assert!(Record::observed(&target, &link_meta, false).is_err());
+
+        // hash_regular on a directory hits !meta.file_type().is_file().
+        assert!(matches!(
+            hash_regular(&root),
+            Err(GitPinError::Io {
+                kind: io::ErrorKind::InvalidData,
+                ..
+            })
+        ));
+
+        // hash_reader error, > byte limit, and size mismatch.
+        assert!(hash_reader(&target, 0, false, &mut FailingReader).is_err());
+        let oversized = vec![0u8; DIRECTION_FILE_BYTE_LIMIT as usize + 1];
+        assert!(matches!(
+            hash_reader(&target, 0, false, &mut oversized.as_slice()),
+            Err(GitPinError::DirectionEntryTooLarge { .. })
+        ));
+        assert!(matches!(
+            hash_reader(&target, 10, false, &mut b"short".as_slice()),
+            Err(GitPinError::Io {
+                kind: io::ErrorKind::InvalidData,
+                ..
+            })
+        ));
+    }
 }

@@ -91,10 +91,9 @@ impl Budgets {
             }
             let previous = existing.clone();
             let add = *charged_bytes;
-            if let Some(state) = self.used.get_mut(&previous) {
-                state.0 = state.0.saturating_sub(1);
-                state.1 = state.1.saturating_sub(add);
-            }
+            let prev = self.used.entry(previous).or_default();
+            prev.0 = prev.0.saturating_sub(1);
+            prev.1 = prev.1.saturating_sub(add);
             let state = self.used.entry(owner.clone()).or_default();
             if state.0 >= DIRECTION_ENTRY_LIMIT {
                 return Err(GitPinError::DirectionManifestTooLarge {
@@ -172,5 +171,85 @@ impl Budgets {
                     bytes.saturating_add(DIRECTION_TOTAL_BYTE_LIMIT.saturating_sub(used_bytes)),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn slice_b_owner_of_and_budget_transfer_edges() {
+        let tpl = Path::new("/tpl");
+        let held = BTreeSet::new();
+        assert_eq!(
+            owner_of(Path::new("/tpl/hook"), false, Some(tpl), &held, &[]),
+            BudgetOwner::HooksOrTemplate(tpl.to_path_buf())
+        );
+        assert_eq!(
+            owner_of(Path::new("/other"), false, Some(tpl), &held, &[]),
+            BudgetOwner::SharedConfig
+        );
+
+        let mut budgets = Budgets::new();
+        let git_owner = BudgetOwner::GitDir(PathBuf::from("/repo/.git"));
+        let shared_path = Path::new("/repo/.git/config");
+        budgets
+            .charge(git_owner.clone(), shared_path, Some(10))
+            .unwrap();
+        budgets
+            .charge(BudgetOwner::SharedConfig, shared_path, Some(10))
+            .unwrap();
+        assert_eq!(budgets.used(&git_owner), (1, 10));
+        assert_eq!(budgets.used(&BudgetOwner::SharedConfig), (0, 0));
+
+        // Duplicate charge_listing returns Ok without double-counting.
+        let file = Path::new("/cfg");
+        let base = Path::new("/base");
+        budgets
+            .charge_listing(BudgetOwner::SharedConfig, file, base)
+            .unwrap();
+        budgets
+            .charge_listing(BudgetOwner::SharedConfig, file, base)
+            .unwrap();
+        assert_eq!(budgets.used(&BudgetOwner::SharedConfig), (1, 0));
+
+        // Transfer from Repository to SharedConfig hitting entry limit.
+        let mut entry_full = Budgets::new();
+        for i in 0..DIRECTION_ENTRY_LIMIT {
+            entry_full
+                .charge(
+                    BudgetOwner::SharedConfig,
+                    &PathBuf::from(format!("/s/{i}")),
+                    Some(1),
+                )
+                .unwrap();
+        }
+        let repo_owner = BudgetOwner::Repository(PathBuf::from("/repo"));
+        let movable = Path::new("/repo/cfg");
+        entry_full
+            .charge(repo_owner.clone(), movable, Some(1))
+            .unwrap();
+        assert!(matches!(
+            entry_full.charge(BudgetOwner::SharedConfig, movable, Some(1)),
+            Err(GitPinError::DirectionManifestTooLarge { .. })
+        ));
+
+        // Transfer from Repository to SharedConfig hitting byte limit.
+        let mut bytes_full = Budgets::new();
+        for i in 0..8 {
+            bytes_full
+                .charge(
+                    BudgetOwner::SharedConfig,
+                    &PathBuf::from(format!("/b/{i}")),
+                    Some(DIRECTION_FILE_BYTE_LIMIT),
+                )
+                .unwrap();
+        }
+        bytes_full.charge(repo_owner, movable, Some(1)).unwrap();
+        assert!(matches!(
+            bytes_full.charge(BudgetOwner::SharedConfig, movable, Some(1)),
+            Err(GitPinError::DirectionManifestBytesTooLarge { .. })
+        ));
     }
 }

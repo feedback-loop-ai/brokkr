@@ -143,3 +143,78 @@ fn file_values_start_beside_the_spelled_link() {
         base.join("../next")
     );
 }
+
+#[test]
+fn slice_b_route_edge_paths_and_bounded_reads() {
+    struct FailingReader;
+    impl Read for FailingReader {
+        fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("boom"))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+
+    // Relative path + trailing slash + "/" root.
+    assert!(CanonicalPath::of(Path::new(".")).is_ok());
+    assert!(CanonicalPath::of(Path::new("/")).is_ok());
+    let trailing = format!("{}/", root.display());
+    assert!(resolve(&SpelledPath::observed(Path::new(&trailing))).is_ok());
+
+    // root_failure and read_link_at error paths.
+    assert!(matches!(
+        root_failure(io::Error::other("cwd gone")),
+        GitPinError::Io { .. }
+    ));
+    let reg = root.join("reg");
+    fs::write(&reg, "hello").unwrap();
+    assert!(read_link_at(&reg).is_err());
+
+    // Non-NotFound/PermissionDenied error in Walker::finish (ENAMETOOLONG) + canonical_entry fallback.
+    let too_long = root.join("a".repeat(300));
+    assert!(CanonicalPath::of(&too_long).is_err());
+    assert_eq!(canonical_entry(&too_long), too_long);
+    assert!(matches!(
+        entry_io_context(&too_long, "ctx", io::Error::other("err")),
+        GitPinError::Io { .. }
+    ));
+
+    // read_small_file missing, unreadable, directory, and read_small_opened(None).
+    assert_eq!(read_small_file(&root.join("missing")).unwrap(), None);
+    assert_eq!(read_small_opened(&reg, None).unwrap(), None);
+    assert_eq!(read_small_file(&root).unwrap(), None);
+
+    let denied = root.join("denied");
+    fs::write(&denied, "secret").unwrap();
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+    let small_err = read_small_file(&denied);
+    let reg_err = read_regular_bounded(&denied);
+    fs::set_permissions(&denied, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(small_err.is_err());
+    assert!(reg_err.is_err());
+
+    // read_regular_bounded missing, directory (irregular), and oversized.
+    assert_eq!(read_regular_bounded(&root.join("missing")).unwrap(), None);
+    assert!(matches!(
+        read_regular_bounded(&root),
+        Err(GitPinError::Io {
+            kind: io::ErrorKind::InvalidData,
+            ..
+        })
+    ));
+    let big = root.join("big");
+    fs::write(&big, vec![b'x'; DIRECTION_FILE_BYTE_LIMIT as usize + 1]).unwrap();
+    assert!(matches!(
+        read_regular_bounded(&big),
+        Err(GitPinError::DirectionEntryTooLarge { .. })
+    ));
+
+    // read_regular_from growing past limit and read_bounded_bytes error.
+    let oversized = vec![b'y'; DIRECTION_FILE_BYTE_LIMIT as usize + 1];
+    assert!(matches!(
+        read_regular_from(&reg, 0, &mut oversized.as_slice()),
+        Err(GitPinError::DirectionEntryTooLarge { .. })
+    ));
+    assert!(read_bounded_bytes(&reg, &mut FailingReader).is_err());
+}

@@ -96,6 +96,7 @@ fn record_operated_routes(
     paths: &PinPaths,
 ) -> Result<(), GitPinError> {
     let place = Place::new(0, 0, RecordClass::Entry);
+    let comp = Place::new(0, 0, RecordClass::Component);
     if let Some(top) = &paths.top {
         let entry = top.join(".git");
         if std::fs::symlink_metadata(&entry).is_ok() {
@@ -107,22 +108,16 @@ fn record_operated_routes(
                 .and_then(|(path, _)| read_small_file(&path).ok().flatten());
             if let Some(bytes) = bytes {
                 if let Some(raw) = super::route::gitfile_target(&entry, &bytes) {
-                    observer.record_spelling_route(
-                        &raw,
-                        paths.repo_owner.clone(),
-                        Place::new(0, 0, RecordClass::Component),
-                    )?;
+                    let owner = paths.repo_owner.clone();
+                    observer.record_spelling_route(&raw, owner, comp)?;
                 }
             }
         }
     }
     observer.record_commondir(&paths.git, paths.repo_owner.clone(), 0)?;
     for root in [&paths.git, &paths.common] {
-        observer.record_spelling_route(
-            root,
-            paths.repo_owner.clone(),
-            Place::new(0, 0, RecordClass::Component),
-        )?;
+        let owner = paths.repo_owner.clone();
+        observer.record_spelling_route(root, owner, comp)?;
     }
     Ok(())
 }
@@ -214,11 +209,8 @@ fn apply_config_plan(
     let mut resolved = Vec::new();
     for external in &plan.external_dirs {
         let place = Place::new(external.phase, external.repository, RecordClass::Content);
-        let resolution = observer.record_spelling_route(
-            &external.spelling,
-            external.route_owner.clone(),
-            place,
-        )?;
+        let owner = external.route_owner.clone();
+        let resolution = observer.record_spelling_route(&external.spelling, owner, place)?;
         if matches!(external.kind, config_record::ExternalKind::Hooks) {
             destinations.insert(resolution.path().clone(), DestinationKind::Hooks);
         }
@@ -239,14 +231,9 @@ fn apply_config_plan(
             config_record::ExternalKind::Hooks => data::Scope::Whole,
             config_record::ExternalKind::Template => data::Scope::Template,
         };
-        observer.start_content_root(
-            &canonical,
-            &canonical,
-            scope,
-            external.content_owner.clone(),
-            Place::new(external.phase, external.repository, RecordClass::Content),
-            false,
-        )?;
+        let place = Place::new(external.phase, external.repository, RecordClass::Content);
+        let owner = external.content_owner.clone();
+        observer.start_content_root(&canonical, &canonical, scope, owner, place, false)?;
     }
     Ok(())
 }
@@ -282,11 +269,8 @@ fn record_default_hooks(
         .map(|root| root.root.clone())
         .collect();
     for (spelling, owner, order) in roots {
-        let resolution = observer.record_spelling_route(
-            &spelling,
-            owner,
-            Place::new(0, order, RecordClass::Content),
-        )?;
+        let place = Place::new(0, order, RecordClass::Content);
+        let resolution = observer.record_spelling_route(&spelling, owner, place)?;
         destinations.insert(resolution.path().clone(), DestinationKind::Hooks);
         let super::route::Resolution::Reached { path, kind } = resolution else {
             continue;
@@ -299,14 +283,8 @@ fn record_default_hooks(
             continue;
         }
         let content_owner = BudgetOwner::HooksOrTemplate(canonical.clone());
-        observer.start_content_root(
-            &canonical,
-            &canonical,
-            data::Scope::Whole,
-            content_owner,
-            Place::new(0, order, RecordClass::Content),
-            false,
-        )?;
+        let scope = data::Scope::Whole;
+        observer.start_content_root(&canonical, &canonical, scope, content_owner, place, false)?;
     }
     Ok(())
 }
@@ -695,14 +673,16 @@ fn decide_route_candidates(
         }
         .into());
     }
-    for refusal in &plan.unsupported {
-        if let super::refusal::RouteOrigin::Command(_) = &refusal.origin {
-            return Err(ArmRefusal::UnsupportedRoute {
-                origin: refusal.origin.clone(),
-                cause: refusal.cause.clone(),
-            }
-            .into());
+    if let Some(refusal) = plan.unsupported.first() {
+        return Err(ArmRefusal::UnsupportedRoute {
+            origin: refusal.origin.clone(),
+            cause: refusal.cause.clone(),
         }
+        .into());
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "direction/tests_direction.rs"]
+mod tests_direction;

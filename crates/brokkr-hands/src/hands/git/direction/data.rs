@@ -254,8 +254,6 @@ mod tests {
             if text.ends_with('/') {
                 let kind = if text.starts_with("lfs/") {
                     Scope::Lfs
-                } else if text.starts_with("info/") {
-                    Scope::Info
                 } else {
                     Scope::Admin
                 };
@@ -414,6 +412,10 @@ mod tests {
         assert_eq!(
             classify(Scope::Admin, OsStr::new("objects"), FileKind::Dir),
             Classified::Descend(Scope::Store)
+        );
+        assert_eq!(
+            classify(Scope::Modules, OsStr::new("objects"), FileKind::Dir),
+            Classified::Data(DataName::Objects)
         );
     }
 }

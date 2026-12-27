@@ -17,8 +17,8 @@ use super::direction::DirectionManifest;
 use super::env::{EngineReadEnv, GitEnvironment, ObservedEnv};
 use super::refusal::{EntryCause, GitPinError};
 use super::route::{
-    canonical_target, destination, entry_io, gitfile_target, read_small_line, refuse_irregular,
-    CanonicalPath, NextStepFile,
+    canonical_target, destination, entry_io, entry_io_context, gitfile_target, read_small_line,
+    refuse_irregular, CanonicalPath, NextStepFile,
 };
 use crate::hands::HandsBoundary;
 
@@ -400,7 +400,7 @@ impl GitPins {
 fn unresolved_ceiling(cwd: &Path) -> Option<PathBuf> {
     let absolute = std::fs::canonicalize(cwd)
         .or_else(|_| std::path::absolute(cwd))
-        .unwrap_or_else(|_| cwd.to_path_buf());
+        .ok()?;
     absolute.parent().map(Path::to_path_buf)
 }
 
@@ -464,9 +464,17 @@ fn discovery_answer(
 }
 
 fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitPinError> {
+    resolve_bare_with(repo, trust, OsStr::new("git"))
+}
+
+fn resolve_bare_with(
+    repo: &Path,
+    trust: GitPinTrust,
+    program: &OsStr,
+) -> Result<Option<GitPins>, GitPinError> {
     refuse_irregular_alternates(repo)?;
     let discover =
-        |args: &[&str]| discovery_answer(super::scrubbed_git_command("git"), repo, trust, args);
+        |args: &[&str]| discovery_answer(super::scrubbed_git_command(program), repo, trust, args);
     let probe = ["-c", "safe.bareRepository=all"];
     let mut git_args = probe.to_vec();
     git_args.extend(["rev-parse", "--path-format=absolute", "--git-dir"]);
@@ -476,9 +484,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     let Some(reported) = super::parse_git_directory(&out) else {
         return Ok(None);
     };
-    let Some(canonical_repo) = std::fs::canonicalize(repo).ok() else {
-        return Ok(None);
-    };
+    let canonical_repo = canonical_target(repo);
     if canonical_target(&reported) != canonical_repo {
         return Ok(None);
     }
@@ -492,7 +498,7 @@ fn resolve_bare(repo: &Path, trust: GitPinTrust) -> Result<Option<GitPins>, GitP
     }
     refuse_commondir_entry(&canonical_repo)?;
     Ok(Some(GitPins {
-        program: "git".into(),
+        program: program.to_os_string(),
         cwd: repo.to_path_buf(),
         worktree: None,
         dirs: Some((canonical_repo.clone(), canonical_repo)),
@@ -612,7 +618,7 @@ fn classify_git_dirs(
         open_git_entry(&entry, false)
     };
     let refuse = |cause| GitPinError::entry(&entry, cause);
-    let (mut file, meta) = opened.map_err(|error| {
+    let (file, meta) = opened.map_err(|error| {
         refuse(EntryCause::Classify {
             kind: error.kind(),
             errno: error.raw_os_error(),
@@ -627,9 +633,7 @@ fn classify_git_dirs(
     if !meta.is_file() {
         return Err(refuse(EntryCause::WrongKind));
     }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
-        .map_err(|_| refuse(EntryCause::MalformedGitfile))?;
+    let bytes = read_gitfile_bytes(&entry, &mut { file })?;
     let target_dir = resolve_gitfile_target(&entry, &bytes)
         .ok_or_else(|| refuse(EntryCause::MalformedGitfile))?;
     if !target_dir.is_dir() {
@@ -640,6 +644,14 @@ fn classify_git_dirs(
     }
     refuse_commondir_entry(&target_dir)?;
     Ok((target_dir.clone(), target_dir))
+}
+
+fn read_gitfile_bytes(entry: &Path, reader: &mut dyn Read) -> Result<Vec<u8>, GitPinError> {
+    let mut bytes = Vec::new();
+    reader
+        .read_to_end(&mut bytes)
+        .map_err(|_| GitPinError::entry(entry, EntryCause::MalformedGitfile))?;
+    Ok(bytes)
 }
 
 fn canonical_dir(path: &Path) -> Result<PathBuf, GitPinError> {
@@ -726,34 +738,33 @@ fn gitfile_target_dir(git_entry: &Path) -> Option<PathBuf> {
     resolve_gitfile_target(git_entry, &bytes)
 }
 
+fn read_entry_bytes(path: &Path) -> std::io::Result<Vec<u8>> {
+    let (mut file, _) = open_git_entry(path, false)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn observe_link_bytes(path: &Path) -> Result<Vec<u8>, GitPinError> {
+    let target =
+        std::fs::read_link(path).map_err(|e| entry_io_context(path, "cannot read link", e))?;
+    Ok(target.as_os_str().as_encoded_bytes().to_vec())
+}
+
 /// The physical `.git` entry's identity, observed once without following
 /// symlinks so [`GitPins::verify_entry`] can compare it at close, together
 /// with the git and common directories it names.
 impl GitEntryIdentity {
     fn observe(path: &Path, git_dir: &Path, common_dir: &Path) -> Result<Self, GitPinError> {
-        let io_error = |what: &str, path: &Path, error: std::io::Error| {
-            let mut failure = entry_io(path, error);
-            if let GitPinError::Io { detail, .. } = &mut failure {
-                *detail = format!("{what}: {detail}");
-            }
-            failure
-        };
-        let meta =
-            std::fs::symlink_metadata(path).map_err(|e| io_error("cannot inspect", path, e))?;
+        let meta = std::fs::symlink_metadata(path)
+            .map_err(|e| entry_io_context(path, "cannot inspect", e))?;
         let bytes = if meta.file_type().is_file() {
-            let (mut file, _) =
-                open_git_entry(path, false).map_err(|e| io_error("cannot open", path, e))?;
-            let mut bytes = Vec::new();
-            file.read_to_end(&mut bytes)
-                .map_err(|e| io_error("cannot read", path, e))?;
-            Some(bytes)
+            Some(read_entry_bytes(path).map_err(|e| entry_io_context(path, "cannot read", e))?)
         } else {
             None
         };
         let link = if meta.file_type().is_symlink() {
-            let target =
-                std::fs::read_link(path).map_err(|e| io_error("cannot read link", path, e))?;
-            Some(target.as_os_str().as_encoded_bytes().to_vec())
+            Some(observe_link_bytes(path)?)
         } else {
             None
         };
@@ -763,7 +774,7 @@ impl GitEntryIdentity {
                 continue;
             }
             let meta = std::fs::symlink_metadata(dir)
-                .map_err(|e| io_error("cannot inspect git directory", dir, e))?;
+                .map_err(|e| entry_io_context(dir, "cannot inspect git directory", e))?;
             if !meta.is_dir() {
                 return Err(GitPinError::entry(dir, EntryCause::PinNotDirectory));
             }
@@ -800,13 +811,9 @@ impl GitEntryIdentity {
 
     fn changed_content(&self) -> Result<Option<PathBuf>, GitPinError> {
         if let Some(bytes) = &self.bytes {
-            let Some((mut file, _)) = present(&self.path, open_git_entry(&self.path, false))?
-            else {
+            let Some(now) = present(&self.path, read_entry_bytes(&self.path))? else {
                 return Ok(Some(self.path.clone()));
             };
-            let mut now = Vec::new();
-            file.read_to_end(&mut now)
-                .map_err(|error| entry_io(&self.path, error))?;
             return Ok((&now != bytes).then(|| self.path.clone()));
         }
         let Some(link) = &self.link else {
@@ -901,3 +908,7 @@ fn linked_direct_admin(git_dir: &Path) -> Result<bool, GitPinError> {
     let target = NextStepFile::AdminGitdir.target(&git_dir.join("gitdir"), &gitdir_bytes);
     Ok(target.file_name() == Some(std::ffi::OsStr::new(".git")))
 }
+
+#[cfg(test)]
+#[path = "tests/pins_slice_b.rs"]
+mod tests_pins_slice_b;

@@ -177,8 +177,9 @@ pub(in crate::hands::git) fn collect_report_with(
     discovery: &DiscoveryAnswers,
     regions: &[RegionArm],
     listings: &[(PathBuf, ConfigListing)],
-    launch: &impl Fn(&Invocation<'_>, Limits) -> Ran,
+    launch: &dyn Fn(&Invocation<'_>, Limits) -> Ran,
 ) -> Result<GitReport, GitPinError> {
+    let run = |inv: &Invocation<'_>, limits: Limits| launch(inv, limits);
     let mut reports = Vec::with_capacity(listings.len());
     for (index, (entry, config)) in listings.iter().enumerate() {
         let routes = Routes {
@@ -194,8 +195,8 @@ pub(in crate::hands::git) fn collect_report_with(
                 discovery.toplevel.clone(),
             )
         } else {
-            let git_dir = routes.directory_with(RouteQuestion::GitDir, launch)?;
-            let common_dir = routes.directory_with(RouteQuestion::CommonDir, launch)?;
+            let git_dir = routes.directory_with(RouteQuestion::GitDir, &run)?;
+            let common_dir = routes.directory_with(RouteQuestion::CommonDir, &run)?;
             let worktree = regions
                 .iter()
                 .find(|region| &region.top == entry)
@@ -203,8 +204,8 @@ pub(in crate::hands::git) fn collect_report_with(
                 .unwrap_or_else(|| Some(entry.clone()));
             (git_dir, common_dir, worktree)
         };
-        let hooks = routes.directory_with(RouteQuestion::HooksPath, launch)?;
-        let objects = routes.count_objects_with(launch)?;
+        let hooks = routes.directory_with(RouteQuestion::HooksPath, &run)?;
+        let objects = routes.count_objects_with(&run)?;
         reports.push(RegionReport {
             entry: entry.clone(),
             git_dir,
@@ -226,10 +227,10 @@ pub(in crate::hands::git) fn collect_report_with(
         entry: &operated_entry,
         trust,
     };
-    let worktrees = routes.worktree_list_with(launch)?;
-    let version = routes.version_with(launch)?;
+    let worktrees = routes.worktree_list_with(&run)?;
+    let version = routes.version_with(&run)?;
     let global = if version.reports_global() {
-        GlobalReport::Asked(routes.var_global_with(launch)?)
+        GlobalReport::Asked(routes.var_global_with(&run)?)
     } else {
         GlobalReport::Unasked { version }
     };
@@ -358,9 +359,8 @@ fn named_worktrees(
     let common = canonical_entry(operated_common);
     let linked = canonical_entry(operated_git) != common;
     let (mut candidates, main_entry) = report_worktree_candidates(report, &git_dirs, &top)?;
-    candidates.extend(admin_worktree_candidates(
-        observer, regions, &git_dirs, &top,
-    )?);
+    let admin_candidates = admin_worktree_candidates(observer, regions, &git_dirs, &top)?;
+    candidates.extend(admin_candidates);
     if linked {
         if let Some(main) = main_entry {
             if main.in_scope && !main.bare {
@@ -405,18 +405,11 @@ pub(super) fn decide_worktrees(
     observer: &Observer<'_>,
     regions: &[RegionArm],
     report: &GitReport,
-    operated_top: &Path,
-    operated_git: &Path,
-    operated_common: &Path,
+    top: &Path,
+    git: &Path,
+    common: &Path,
 ) -> Result<(), GitPinError> {
-    let mut candidates = named_worktrees(
-        observer,
-        regions,
-        report,
-        operated_top,
-        operated_git,
-        operated_common,
-    )?;
+    let mut candidates = named_worktrees(observer, regions, report, top, git, common)?;
     candidates.sort_by(|left, right| {
         let path = |candidate: &WorktreeCandidate| match candidate {
             WorktreeCandidate::InCheckout(path)
@@ -445,3 +438,7 @@ pub(super) fn add_global_destinations(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests_report.rs"]
+mod tests_report;

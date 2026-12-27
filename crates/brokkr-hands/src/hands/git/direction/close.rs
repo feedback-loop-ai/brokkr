@@ -84,10 +84,9 @@ fn prune_allows_removal(manifest: &DirectionManifest, path: &Path) -> bool {
                 .iter()
                 .filter(|entry| entry.parent.as_deref() == Some(path))
                 .collect();
-            if !children.is_empty()
-                && children
-                    .iter()
-                    .all(|entry| entry.eligible && missing(&entry.admin))
+            if children
+                .iter()
+                .all(|entry| entry.eligible && missing(&entry.admin))
             {
                 return true;
             }
@@ -172,13 +171,10 @@ fn is_git_root(manifest: &DirectionManifest, parent: &Path) -> bool {
 }
 
 fn lfs_first_add_allowed(manifest: &DirectionManifest, path: &Path) -> bool {
-    if path.file_name() != Some(OsStr::new("lfs")) {
-        return false;
-    }
-    let Some(parent) = path.parent() else {
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return false;
     };
-    if !is_git_root(manifest, parent) {
+    if name != OsStr::new("lfs") || !is_git_root(manifest, parent) {
         return false;
     }
     if manifest.entries.contains_key(path) {
@@ -290,20 +286,19 @@ fn fresh_content(manifest: &DirectionManifest) -> Result<Observer<'static>, GitP
         ) {
             continue;
         }
+        let class = if root.is_root_git {
+            super::record::RecordClass::Entry
+        } else {
+            super::record::RecordClass::Content
+        };
+        let place = super::observe::Place::new(root.phase, root.repository, class);
+        let owner = root.owner.clone();
         observer.start_content_root(
             &root.root,
             &root.spelled,
             root.scope,
-            root.owner.clone(),
-            super::observe::Place::new(
-                root.phase,
-                root.repository,
-                if root.is_root_git {
-                    super::record::RecordClass::Entry
-                } else {
-                    super::record::RecordClass::Content
-                },
-            ),
+            owner,
+            place,
             root.is_root_git,
         )?;
     }
@@ -462,3 +457,7 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "tests_close.rs"]
+mod tests_close;
