@@ -17,6 +17,8 @@ pub(in crate::bundle) mod bind;
 mod load;
 mod parse;
 
+#[cfg(test)]
+pub(in crate::bundle) use load::SeatBindingKind;
 pub(crate) use load::{crews_dir_for, manifest_diff, ResolvedCrew};
 pub(in crate::bundle) use load::{CrewInput, ResolvedSeatBinding};
 
@@ -112,6 +114,34 @@ pub enum CrewError {
         site: String,
         model: String,
         chain: Vec<String>,
+    },
+    #[error(
+        "duplicate --model override for '{seat}'; each seat may have at most one --model \
+         override on the command line"
+    )]
+    DuplicateModelFlag { seat: String },
+    #[error("invalid --model '{raw}': {reason}")]
+    InvalidModelFlag { raw: String, reason: String },
+    #[error(
+        "cannot combine --model and --seat for '{seat}'; use either --model to pin one of the \
+         agent's declared models or --seat for a full seat binding"
+    )]
+    ConflictingModelAndSeatFlag { seat: String },
+    #[error(
+        "cannot combine --model with a crew binding for '{seat}'; use --seat to replace the crew \
+         binding on '{seat}' or remove '{seat}' from the crew"
+    )]
+    ConflictingModelAndCrew { seat: String },
+    #[error(
+        "model override for seat '{site}' requests '{model}', which is not in agent '{agent}' \
+         declared models [{}]",
+        .declared.join(", ")
+    )]
+    UndeclaredModelOverride {
+        site: String,
+        agent: String,
+        model: String,
+        declared: Vec<String>,
     },
 }
 
@@ -301,7 +331,8 @@ impl CrewSeatSpec {
     }
 }
 
-/// The crew and per-seat overrides requested at launch or compile time.
+/// The crew, per-seat bindings, and per-seat declared-model overrides
+/// requested at launch or compile time (decision 0136; decision 0181).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CrewRequest {
@@ -309,18 +340,22 @@ pub struct CrewRequest {
     pub crew: Option<CrewSource>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub seats: BTreeMap<String, CrewSeatSpec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub models: BTreeMap<String, String>,
 }
 
 impl CrewRequest {
     pub fn is_empty(&self) -> bool {
-        self.crew.is_none() && self.seats.is_empty()
+        self.crew.is_none() && self.seats.is_empty() && self.models.is_empty()
     }
 
-    /// Parse `--crew` and repeatable `--seat` CLI flags into an optional typed
-    /// [`CrewRequest`], refusing malformed specs and duplicate `--seat` targets.
+    /// Parse `--crew`, repeatable `--seat`, and repeatable `--model` CLI flags
+    /// into an optional typed [`CrewRequest`], refusing malformed specs,
+    /// duplicates, and conflicting `--model`/`--seat` targets.
     pub fn from_cli(
         crew: Option<&str>,
         seats: &[String],
+        models: &[String],
     ) -> Result<Option<CrewRequest>, CrewError> {
         let crew = crew.map(CrewSource::parse).transpose()?;
         let mut parsed_seats = BTreeMap::new();
@@ -330,9 +365,20 @@ impl CrewRequest {
                 return Err(CrewError::DuplicateSeatFlag { seat });
             }
         }
+        let mut parsed_models = BTreeMap::new();
+        for raw in models {
+            let (seat, model) = parse::model_flag(raw)?;
+            if parsed_seats.contains_key(&seat) {
+                return Err(CrewError::ConflictingModelAndSeatFlag { seat });
+            }
+            if parsed_models.insert(seat.clone(), model).is_some() {
+                return Err(CrewError::DuplicateModelFlag { seat });
+            }
+        }
         let request = CrewRequest {
             crew,
             seats: parsed_seats,
+            models: parsed_models,
         };
         Ok((!request.is_empty()).then_some(request))
     }
@@ -347,6 +393,7 @@ impl CrewRequest {
         CrewRequest {
             crew,
             seats: self.seats.clone(),
+            models: self.models.clone(),
         }
     }
 }

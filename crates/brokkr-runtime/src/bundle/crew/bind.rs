@@ -2,12 +2,9 @@
 //! [`SiteCompiler`], `resolve_reference`, `compile_seat`, and `Bundle::assemble`
 //! (decision 0136 rulings 4-7, `#349` alignment).
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
-use brokkr_core::canonical::sha256_hex;
-use brokkr_core::chain::ChainManifestRecord;
-use brokkr_core::crew::CrewManifestRecord;
+use brokkr_core::crew::{base_recipe_digest, CrewManifestRecord};
 use brokkr_core::realms::Boundary;
 use serde_json::Value;
 
@@ -34,8 +31,8 @@ pub(in crate::bundle) fn check_seat_binding(
     let Some(binding) = crew.binding_for(phase) else {
         return Ok(shape);
     };
-    let binds_exec = binding.spec.binds_execution();
-    let has_agent = binding.spec.agent.is_some();
+    let binds_exec = binding.binds_execution();
+    let has_agent = binding.agent().is_some();
     match shape {
         SeatShape::Agent => Ok(SeatShape::Agent),
         SeatShape::Inline => {
@@ -94,14 +91,14 @@ fn check_nested(
     let Some(binding) = crew.binding_for(site) else {
         return Ok(false);
     };
-    if binding.spec.limits.is_some() {
+    if binding.limits().is_some() {
         return Err(CompileError::Crew(CrewError::MemberLimits {
             site: site.to_string(),
         }));
     }
     match kind {
         NestedKind::Agent => Ok(false),
-        NestedKind::Inline if binding.spec.agent.is_some() => Ok(true),
+        NestedKind::Inline if binding.agent().is_some() => Ok(true),
         NestedKind::Inline => Err(CompileError::Crew(CrewError::InlineRequiresAgent {
             site: site.to_string(),
         })),
@@ -180,7 +177,7 @@ pub(in crate::bundle) fn resolve_bound_report(
         .as_ref()
         .and_then(|crew| crew.binding_for(what))
         .cloned();
-    let name = match binding.as_ref().and_then(|b| b.spec.agent.as_deref()) {
+    let name = match binding.as_ref().and_then(|b| b.agent()) {
         Some(swapped) => swapped.to_string(),
         None => agent_name(what, raw)?.to_string(),
     };
@@ -205,6 +202,16 @@ pub(in crate::bundle) fn resolve_bound_report(
                 chain,
             })
         }
+        BoundReportError::UndeclaredModel {
+            agent,
+            model,
+            declared,
+        } => CompileError::Crew(CrewError::UndeclaredModelOverride {
+            site: what.to_string(),
+            agent,
+            model,
+            declared,
+        }),
     })?;
     if let Some(crew) = &mut compiler.crew {
         crew.mark_matched(what, Some(&report.agent.efforts));
@@ -232,76 +239,15 @@ pub(in crate::bundle) fn apply_seat_limits(
     }
 }
 
-/// Compute the base recipe structural digest (matching `compose/layers.rs`)
-/// from the already-walked `manifest` fields (whose `files` map already
-/// carries any pinned `@folder/<name>` digest) and attach `manifest["crew"]`
-/// when a crew is active (decision 0136 ruling 7).
-/// Compute the structural base recipe digest from an assembled manifest
-/// (independent of bound launch crews). For chain manifests, includes each
-/// stage's base identity so nested base edits move the digest.
-pub(in crate::bundle) fn base_recipe_digest_of(
-    manifest: &Value,
-    chain: Option<&ChainManifestRecord>,
-) -> String {
-    let mut base = serde_json::json!({
-        "engine": manifest["engine"],
-        "event_schema": manifest["event_schema"],
-        "database_schema": manifest["database_schema"],
-        "driver_protocol": manifest["driver_protocol"],
-        "bundle_name": manifest["bundle_name"],
-        "files": manifest["files"],
-    });
-    if let Some(chain) = chain {
-        let stages: Vec<Value> = chain
-            .stages
-            .iter()
-            .map(|stage| {
-                let mut entry = serde_json::json!({
-                    "id": stage.id,
-                    "recipe": stage.recipe,
-                    "base_recipe_digest": stage.base_recipe_digest,
-                    "continue_on": stage.continue_on,
-                });
-                if let Some(junction) = &stage.junction {
-                    entry["junction"] = junction_base_structure(junction);
-                }
-                entry
-            })
-            .collect();
-        base["chain_base"] = serde_json::json!({
-            "stages": stages,
-            "outline": chain.outline,
-        });
-    }
-    sha256_hex(&base)
-}
-
-fn junction_base_structure(junction: &brokkr_core::chain::StageJunctionRecord) -> Value {
-    let arms: BTreeMap<&str, Value> = junction
-        .on_ending
-        .iter()
-        .map(|(ending, target)| (ending.as_str(), junction_target_base(target)))
-        .collect();
-    serde_json::json!({ "on_ending": arms })
-}
-
-fn junction_target_base(target: &brokkr_core::chain::JunctionTarget) -> Value {
-    match target {
-        brokkr_core::chain::JunctionTarget::Stage { stage, .. } => {
-            serde_json::json!({"kind": "stage", "stage": stage})
-        }
-        brokkr_core::chain::JunctionTarget::End { terminal } => {
-            serde_json::json!({"kind": "end", "terminal": terminal})
-        }
-    }
-}
-
+/// Compute the base recipe structural digest from the assembled manifest and
+/// attach `manifest["crew"]` when a crew or `--model` override is active
+/// (decision 0136 ruling 7; decision 0181).
 pub(in crate::bundle) fn pin_crew_manifest(
     crew: Option<&ResolvedCrew>,
     manifest: &mut Value,
 ) -> Option<CrewManifestRecord> {
     let crew = crew?;
-    let base_recipe_digest = base_recipe_digest_of(manifest, None);
+    let base_recipe_digest = base_recipe_digest(manifest, None);
     let pin = crew.pin(base_recipe_digest);
     manifest["crew"] = serde_json::to_value(&pin).expect("crew manifest record serializes");
     Some(pin)

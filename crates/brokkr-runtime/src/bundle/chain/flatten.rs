@@ -9,7 +9,7 @@ use brokkr_core::canonical::sha256_hex;
 use brokkr_core::chain::{
     ChainManifestRecord, ChainStageRecord, JunctionSelection, JunctionTarget, RecipeOutline,
 };
-use brokkr_core::crew::{CrewBindingRecord, CrewManifestRecord};
+use brokkr_core::crew::{base_recipe_digest, CrewBindingRecord, CrewManifestRecord};
 use brokkr_core::policy::{stage_prefixed, ChainStageMachine, Machine};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -21,7 +21,6 @@ use super::{
 };
 use crate::agents::DeclaredKinds;
 use crate::bundle::compose::Ancestor;
-use crate::bundle::crew::bind::base_recipe_digest_of;
 use crate::bundle::crew::ResolvedCrew;
 use crate::bundle::{
     assemble, manifest_for, phases, pins, refuse_aliasing_sites, refuse_global_aliasing, Bundle,
@@ -237,7 +236,7 @@ pub(super) fn seal_chain_bundle(
     }
 
     let crew_record = top_crew.map(|top_crew| {
-        let base_recipe_digest = base_recipe_digest_of(&manifest, Some(&chain_record));
+        let base_recipe_digest = base_recipe_digest(&manifest, Some(&chain_record));
         let pin = CrewManifestRecord {
             base_recipe_digest,
             name: top_crew.name().map(str::to_string),
@@ -607,7 +606,7 @@ fn stage_crew_identity(bundle: &Bundle) -> (String, Option<String>, Option<Strin
         );
     }
     (
-        base_recipe_digest_of(&bundle.manifest, bundle.chain_state.record.as_ref()),
+        base_recipe_digest(&bundle.manifest, bundle.chain_state.record.as_ref()),
         None,
         None,
     )

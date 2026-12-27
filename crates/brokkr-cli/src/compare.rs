@@ -25,8 +25,9 @@ use brokkr_core::seat::{row, SeatCost};
 use brokkr_core::EventType;
 use brokkr_store::{Opened, RunRead, SeatRows, Store};
 use brokkr_view::{
-    applied_events, composed_view, first_divergence, priced, reported, resolution_divergence,
-    resolutions_at, resolved, run_credits, seat_costs, Ledger, Parts, Resolution,
+    applied_events, composed_view, crew_of_manifest, first_divergence, priced, reported,
+    resolution_divergence, resolutions_at, resolved, run_credits, seat_costs, Ledger, Parts,
+    RecipeIdentity, Resolution,
 };
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -95,6 +96,10 @@ struct Summary {
     bundle_name: Value,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     credits_by_model: BTreeMap<String, f64>,
+    /// Launch crew or `--model` overrides pinned into the manifest, omitted
+    /// when unbound (decision 0181).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crew: Option<Value>,
     decision_trail: Vec<String>,
     /// How the run ended, beside the fold's `status`; `null` while it is
     /// live (decision 0064 ruling 6).
@@ -151,6 +156,7 @@ struct Comparison {
 /// beyond it.
 struct RunFacts {
     summary: Summary,
+    recipe: RecipeIdentity,
     attempts: u64,
     /// Participant label → the provider-reported model, the boundary
     /// beside it, and the distinct agent-selection provenance.
@@ -279,6 +285,7 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
     let summary = Summary {
         bundle_name: manifest.get("bundle_name").cloned().unwrap_or(Value::Null),
         credits_by_model: credits.by_model,
+        crew: crew_of_manifest(&manifest).map(|crew| json!(crew)),
         decision_trail: trail,
         ending: ended(&read.trail, &state).map(|ended| ended.ending),
         events: read.events,
@@ -299,8 +306,10 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
         total_cost_usd: priced(total_cost),
         total_credits: credits.total,
     };
+    let recipe = RecipeIdentity::of_manifest(&manifest);
     Ok(RunFacts {
         summary,
+        recipe,
         attempts,
         resolution,
     })
@@ -388,7 +397,7 @@ fn document(run_a: &str, a: RunFacts, run_b: &str, b: RunFacts) -> Compared {
         ledger: json!(Ledger::of([one.ending, two.ending].into_iter().flatten())),
         resolution_divergence: json!(resolution_divergence(&a.resolution, &b.resolution)),
         same_feature: one.feature == two.feature,
-        same_recipe: one.manifest.sha256 == two.manifest.sha256,
+        same_recipe: a.recipe.same_recipe(&b.recipe),
         status_pair: [one.status, two.status],
     };
     let mut runs = BTreeMap::new();

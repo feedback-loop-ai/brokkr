@@ -7,6 +7,7 @@
 
 use std::collections::BTreeMap;
 
+pub use brokkr_core::crew::RecipeIdentity;
 use brokkr_core::fold::RunState;
 use brokkr_core::EventEnvelope;
 use serde::Serialize;

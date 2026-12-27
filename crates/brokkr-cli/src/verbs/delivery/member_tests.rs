@@ -1,8 +1,29 @@
 use super::*;
 
+fn operator_args(command: &str, findings: Vec<u64>, member: MemberRetryArgs) -> OperatorArgs {
+    OperatorArgs {
+        store: None,
+        run: "unused".into(),
+        command: command.into(),
+        reason: "test".into(),
+        findings,
+        by_run: None,
+        by_seq: None,
+        by_realm: None,
+        cause: None,
+        by_ref: None,
+        approval: Default::default(),
+        journal: JournalArgs {
+            realms: None,
+            db: None,
+        },
+        member,
+    }
+}
+
 #[test]
 fn member_arguments_are_refused_before_the_existing_command_checks() {
-    let retry = "--run, --reason, --realms, --db and --member, and with --member also --repo, --bundle, --recipe, --recipes-dir and --secrets-file";
+    let retry = "--run, --reason, --realms, --db and --member, and with --member also --repo, --bundle, --recipe, --recipes-dir, --crew, --seat, --model and --secrets-file";
     assert_eq!(accepted_arguments("retry"), retry);
     let ending = "--run, --cause, --reason, --by-run, --by-realm, --by-ref, --realms and --db";
     assert_eq!(accepted_arguments("stop"), ending);
@@ -71,32 +92,78 @@ fn member_arguments_are_refused_before_the_existing_command_checks() {
             format!("--findings and --by-seq belong to 'supersede'; 'stop' takes {ending}"),
         ),
     ] {
-        let args = OperatorArgs {
-            store: None,
-            run: "unused".into(),
-            command: command.into(),
-            reason: "test".into(),
-            findings: vec![1],
-            by_run: None,
-            by_seq: None,
-            by_realm: None,
-            cause: None,
-            by_ref: None,
-            approval: Default::default(),
-            journal: JournalArgs {
-                realms: None,
-                db: None,
-            },
-            member: MemberRetryArgs {
+        let args = operator_args(
+            command,
+            vec![1],
+            MemberRetryArgs {
                 member: members,
                 ..Default::default()
             },
-        };
+        );
         assert_eq!(
             operator(Path::new("."), args).unwrap_err().to_string(),
             expected
         );
     }
+}
+
+#[test]
+fn operator_verbs_refuse_model_crew_and_seat_without_member() {
+    for (delivery, named) in [
+        (
+            DeliveryArgs {
+                model: vec!["implement=sonnet".into()],
+                ..Default::default()
+            },
+            "--model",
+        ),
+        (
+            DeliveryArgs {
+                crew: Some("fast".into()),
+                seat: vec!["implement=worker".into()],
+                model: vec!["review=fable".into()],
+                ..Default::default()
+            },
+            "--crew, --seat, --model",
+        ),
+    ] {
+        let args = MemberRetryArgs {
+            delivery,
+            ..Default::default()
+        };
+        for cmd in ["retry", "stop"] {
+            assert_eq!(
+                validate(cmd, &args).unwrap_err().to_string(),
+                format!("{named} belong to 'retry --member' alone")
+            );
+        }
+    }
+    let with_member_and_model = MemberRetryArgs {
+        member: vec!["x".into()],
+        delivery: DeliveryArgs {
+            model: vec!["implement=sonnet".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    validate("retry", &with_member_and_model).unwrap();
+    let stop_with_model = operator_args(
+        "stop",
+        vec![],
+        MemberRetryArgs {
+            delivery: DeliveryArgs {
+                model: vec!["implement=sonnet".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        operator(Path::new("."), stop_with_model)
+            .unwrap_err()
+            .to_string(),
+        "--model belong to 'retry --member' alone"
+    );
 }
 
 #[test]

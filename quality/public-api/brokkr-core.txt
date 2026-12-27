@@ -320,6 +320,7 @@ pub mod brokkr_core::crew
 pub enum brokkr_core::crew::CrewBindingOrigin
 pub brokkr_core::crew::CrewBindingOrigin::CliFlag
 pub brokkr_core::crew::CrewBindingOrigin::CrewFile
+pub brokkr_core::crew::CrewBindingOrigin::ModelFlag
 pub enum brokkr_core::crew::CrewFileKind
 pub brokkr_core::crew::CrewFileKind::Library
 pub brokkr_core::crew::CrewFileKind::Path
@@ -351,7 +352,13 @@ pub brokkr_core::crew::CrewManifestRecord::source: core::option::Option<brokkr_c
 impl brokkr_core::crew::CrewManifestRecord
 pub fn brokkr_core::crew::CrewManifestRecord::label(&self) -> alloc::string::String
 pub fn brokkr_core::crew::CrewManifestRecord::of_events(&[brokkr_core::envelope::EventEnvelope]) -> core::option::Option<Self>
+pub fn brokkr_core::crew::CrewManifestRecord::of_manifest(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, serde_json::error::Error>
+pub struct brokkr_core::crew::RecipeIdentity(_)
+impl brokkr_core::crew::RecipeIdentity
+pub fn brokkr_core::crew::RecipeIdentity::of_manifest(&serde_json::value::Value) -> Self
+pub fn brokkr_core::crew::RecipeIdentity::same_recipe(&self, &Self) -> bool
 pub const brokkr_core::crew::CREW_BYTES: usize
+pub fn brokkr_core::crew::base_recipe_digest(&serde_json::value::Value, core::option::Option<&brokkr_core::chain::ChainManifestRecord>) -> alloc::string::String
 pub mod brokkr_core::decision
 pub enum brokkr_core::decision::Recorded<T>
 pub brokkr_core::decision::Recorded::Absent

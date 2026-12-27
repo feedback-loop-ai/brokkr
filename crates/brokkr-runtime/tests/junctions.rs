@@ -387,7 +387,8 @@ fn diamond_arm_crew_specialization_executes_both_crews_and_top_overrides() {
     assert_eq!(taken[0].to_phase, "build_arm2__implement");
 
     let override_req =
-        CrewRequest::from_cli(None, &["build__implement=override-worker".to_string()]).unwrap();
+        CrewRequest::from_cli(None, &["build__implement=override-worker".to_string()], &[])
+            .unwrap();
     let overridden = fx
         .compile("recipes/diamond", override_req.as_ref())
         .unwrap();
@@ -396,12 +397,28 @@ fn diamond_arm_crew_specialization_executes_both_crews_and_top_overrides() {
     assert!(crew_bindings.contains_key("build_arm2__implement"));
 
     let bad_req =
-        CrewRequest::from_cli(None, &["bogus__implement=override-worker".to_string()]).unwrap();
+        CrewRequest::from_cli(None, &["bogus__implement=override-worker".to_string()], &[])
+            .unwrap();
     let err = fx.compile("recipes/diamond", bad_req.as_ref()).unwrap_err();
     assert!(matches!(
         err,
         CompileError::Crew(CrewError::UnknownSeats { .. })
     ));
+
+    assert_model_crew_conflict(&fx, "recipes/diamond", "build__implement");
+}
+
+fn assert_model_crew_conflict(fx: &JunctionFixture, recipe: &str, seat_addr: &str) {
+    let req = CrewRequest::from_cli(None, &[], &[format!("{seat_addr}=sonnet")]).unwrap();
+    let err = fx.compile(recipe, req.as_ref()).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            CompileError::Crew(CrewError::ConflictingModelAndCrew { ref seat })
+                if seat == seat_addr
+        ),
+        "expected ConflictingModelAndCrew for {seat_addr}, got {err:?}"
+    );
 }
 
 #[test]
@@ -1063,6 +1080,7 @@ fn diamond_skip_edge_and_stage_crew_default_with_arm_override_compile_cleanly() 
         bundle.outline.endings["done"].outputs,
         vec!["plan", "shipped"]
     );
+    assert_model_crew_conflict(&fx, "recipes/diamond-skip", "mid__implement");
 }
 
 #[test]
@@ -1397,6 +1415,7 @@ fn outer_chain_seat_override_fans_out_across_specialized_nested_junction_instanc
     let req = CrewRequest::from_cli(
         None,
         &["inner__build__implement=override-worker".to_string()],
+        &[],
     )
     .unwrap();
     let bundle = fx

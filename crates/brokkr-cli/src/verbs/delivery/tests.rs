@@ -51,6 +51,7 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
         secrets_file: None,
         crew: None,
         seat: Vec::new(),
+        model: Vec::new(),
     };
 
     let dispatched = run(

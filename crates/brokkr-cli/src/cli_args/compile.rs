@@ -14,4 +14,8 @@ pub(crate) struct CompileArgs {
     /// comma-separated `key=value` pairs, or JSON object.
     #[arg(long = "seat", value_name = "SEAT=SPEC")]
     pub(crate) seat: Vec<String>,
+    /// Per-seat declared-model override (`<SEAT>=<MODEL>`, repeatable): pins
+    /// the seat to one model in its agent's declared `models` chain.
+    #[arg(long = "model", value_name = "SEAT=MODEL")]
+    pub(crate) model: Vec<String>,
 }

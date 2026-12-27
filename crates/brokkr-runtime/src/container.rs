@@ -727,7 +727,9 @@ pub(crate) fn refuse_unsealed_container_serve(
 impl crate::Bundle {
     /// Pin the resolved container profile into this bundle and its manifest's
     /// `files["@container/profile"]` digest so resume refuses any mutation to
-    /// `.brokkr/container.json` or host container configuration (#1570).
+    /// `.brokkr/container.json` or host container configuration (#1570), and
+    /// refresh any pinned `crew.base_recipe_digest` so container runs keep a
+    /// consistent structural recipe identity (decision 0181).
     pub fn pin_container_profile(&mut self, profile: ContainerProfile) {
         let value = serde_json::to_value(&profile).expect("ContainerProfile serializes");
         let digest = brokkr_core::canonical::sha256_hex(&value);
@@ -738,6 +740,14 @@ impl crate::Bundle {
                 crate::bundle::CONTAINER_PROFILE_KEY.to_string(),
                 serde_json::Value::String(digest),
             );
+        if let Some(record) = self.crew_record.as_mut() {
+            record.base_recipe_digest = brokkr_core::crew::base_recipe_digest(
+                &self.manifest,
+                self.chain_state.record.as_ref(),
+            );
+            self.manifest["crew"] =
+                serde_json::to_value(&*record).expect("crew manifest record serializes");
+        }
         self.container_profile = Some(profile);
     }
 }

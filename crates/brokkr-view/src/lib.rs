@@ -81,7 +81,7 @@ mod chain;
 mod composed;
 pub use chain::ChainView;
 mod crew;
-pub use crew::CrewView;
+pub use crew::{crew_of_manifest, CrewView};
 mod run_notices;
 use run_notices::run_notices;
 mod live;
@@ -94,8 +94,8 @@ pub use residual_findings::{
 mod seat_view;
 pub use commands::{Admission, Command, CommandRefusal, Disabled, Offered, Unavailable};
 pub use compare::{
-    first_divergence, resolution_divergence, resolutions_at, resolved, FirstDivergence, Resolution,
-    Sides,
+    first_divergence, resolution_divergence, resolutions_at, resolved, FirstDivergence,
+    RecipeIdentity, Resolution, Sides,
 };
 pub use composed::{composed_view, composed_whole, seat_keys, Parts};
 use dashboard::dashboard;
