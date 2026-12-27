@@ -10,7 +10,7 @@ use std::{
 use serde_json::{json, Value};
 
 use super::{
-    assert_malformed_bytes, default_pin, fold_lines_for, fold_record,
+    assert_malformed_bytes, boxed_tests, default_pin, fold_lines_for, fold_record,
     live_wire_tests::{list_dir_rows, ruled_tool_rows, LIVE_TOOL_ROWS},
     record,
     shape::{fields_to_shape, schema_to_shape, Obs, Shape},
@@ -19,6 +19,7 @@ use super::{
 use crate::{
     adapters::stream_turn::Line,
     drivers::grok::{
+        boxed::{self, ToolSurface},
         fold, gate, launch, rows, session,
         wire::{Object, Schema},
     },
@@ -397,28 +398,16 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "level 2 grok usage subcommand, not a seat turn",
     ),
     (
-        "l3-hands-only",
-        "level 3 --agent/--tools turn calling unadmitted search_tool/use_tool",
-    ),
-    (
         "l3-killed-kill9-pgrp",
-        "level 3 kill-semantics probe, out of scope at level 1",
+        "level 3 kill-semantics probe, not a boxed seat turn",
     ),
     (
         "l3-killed-pid",
-        "level 3 kill-semantics probe, out of scope at level 1",
-    ),
-    (
-        "l3-mcp-start-failure",
-        "level 3 --agent/--tools MCP failure probe calling search_tool",
-    ),
-    (
-        "l3-native-via-use-tool",
-        "level 3 --agent/--tools turn calling unadmitted search_tool/use_tool",
+        "level 3 kill-semantics probe, not a boxed seat turn",
     ),
     (
         "l3-native-via-use-tool-always-approve",
-        "level 3 --agent/--tools turn calling unadmitted use_tool",
+        "uses --always-approve instead of --allow MCPTool(...); its use_tool error row is read separately",
     ),
 ];
 
@@ -484,11 +473,11 @@ fn split_shell_words(input: &str) -> Vec<String> {
 
 const PROMPT_FLAG: &str = "<prompt>";
 
-struct SeatArgvSpec {
-    required_value_flags: BTreeSet<String>,
-    optional_value_flags: BTreeSet<String>,
-    required_bool_flags: BTreeSet<String>,
-    fixed_values: BTreeMap<String, String>,
+pub(super) struct SeatArgvSpec {
+    pub(super) required_value_flags: BTreeSet<String>,
+    pub(super) optional_value_flags: BTreeSet<String>,
+    pub(super) required_bool_flags: BTreeSet<String>,
+    pub(super) fixed_values: BTreeMap<String, String>,
 }
 
 fn canonical_flag(flag: &str) -> &str {
@@ -498,7 +487,7 @@ fn canonical_flag(flag: &str) -> &str {
     }
 }
 
-fn extract_builder_flags(
+pub(super) fn extract_builder_flags(
     argv: &[String],
 ) -> (BTreeSet<String>, BTreeSet<String>, BTreeMap<String, String>) {
     let mut value_flags = BTreeSet::new();
@@ -565,7 +554,7 @@ fn seat_argv_spec() -> SeatArgvSpec {
     }
 }
 
-fn parse_cmd_argv(text: &str) -> Vec<String> {
+pub(super) fn parse_cmd_argv(text: &str) -> Vec<String> {
     let line = text
         .lines()
         .find_map(|line| line.strip_prefix("argv: "))
@@ -585,7 +574,7 @@ fn parse_cmd_argv(text: &str) -> Vec<String> {
     }
 }
 
-fn parse_seat_flags(
+pub(super) fn parse_seat_flags(
     args: &[String],
     spec: &SeatArgvSpec,
 ) -> Result<BTreeMap<String, Option<String>>, String> {
@@ -619,7 +608,7 @@ fn parse_seat_flags(
     Ok(flags)
 }
 
-fn matches_seat_argv(argv: &[String], spec: &SeatArgvSpec) -> Result<(), String> {
+pub(super) fn matches_seat_argv(argv: &[String], spec: &SeatArgvSpec) -> Result<(), String> {
     let Some(bin) = argv.first() else {
         return Err("empty argv".into());
     };
@@ -648,8 +637,9 @@ fn matches_seat_argv(argv: &[String], spec: &SeatArgvSpec) -> Result<(), String>
     Ok(())
 }
 
-fn partition_recordings(dir: &Path) -> (Vec<&'static str>, Vec<&'static str>) {
+fn partition_recordings(dir: &Path) -> (Vec<&'static str>, Vec<&'static str>, Vec<&'static str>) {
     let spec = seat_argv_spec();
+    let boxed_spec = boxed_tests::boxed_probe_argv_spec();
     let mut disk: BTreeSet<String> = fs::read_dir(dir)
         .unwrap()
         .filter_map(|e| e.ok())
@@ -661,34 +651,51 @@ fn partition_recordings(dir: &Path) -> (Vec<&'static str>, Vec<&'static str>) {
         })
         .collect();
     let mut stream_files = Vec::new();
+    let mut boxed_files = Vec::new();
     let mut error_files = Vec::new();
 
-    let check_entry = |disk: &mut BTreeSet<String>, name: &str, reason: &str, expect_seat: bool| {
+    let check_entry = |disk: &mut BTreeSet<String>,
+                       name: &str,
+                       reason: &str,
+                       expect_seat: bool,
+                       expect_boxed: bool| {
         assert!(!reason.trim().is_empty(), "missing reason for {name}");
         assert!(disk.remove(name), "recording missing or duplicated: {name}");
         let cmd = fs::read_to_string(dir.join(format!("{name}.cmd"))).unwrap();
-        let res = matches_seat_argv(&parse_cmd_argv(&cmd), &spec);
+        let argv = parse_cmd_argv(&cmd);
+        let native_res = matches_seat_argv(&argv, &spec);
+        let boxed_res = boxed_tests::matches_boxed_probe_argv(&argv, &boxed_spec);
         if expect_seat {
             assert!(dir.join(format!("{name}.ndjson")).exists(), "{name}.ndjson");
-            res.unwrap_or_else(|err| panic!("{name} does not match seat argv: {err}"));
+            native_res.unwrap_or_else(|err| panic!("{name} does not match seat argv: {err}"));
         } else {
-            assert!(res.is_err(), "{name} unexpectedly matched seat argv");
+            assert!(native_res.is_err(), "{name} unexpectedly matched seat argv");
+        }
+        if expect_boxed {
+            assert!(dir.join(format!("{name}.ndjson")).exists(), "{name}.ndjson");
+            boxed_res.unwrap_or_else(|err| panic!("{name} does not match boxed argv: {err}"));
+        } else {
+            assert!(boxed_res.is_err(), "{name} unexpectedly matched boxed argv");
         }
     };
     for &(name, reason) in SEAT_STREAM_RECORDINGS {
-        check_entry(&mut disk, name, reason, true);
+        check_entry(&mut disk, name, reason, true, false);
         stream_files.push(name);
+    }
+    for &(name, reason) in boxed_tests::BOXED_STREAM_RECORDINGS {
+        check_entry(&mut disk, name, reason, false, true);
+        boxed_files.push(name);
     }
     for &(name, reason) in ERROR_ENVELOPE_RECORDINGS {
         assert!(dir.join(format!("{name}.ndjson")).exists(), "{name}.ndjson");
-        check_entry(&mut disk, name, reason, false);
+        check_entry(&mut disk, name, reason, false, false);
         error_files.push(name);
     }
     for &(name, reason) in EXCLUDED_RECORDINGS {
-        check_entry(&mut disk, name, reason, false);
+        check_entry(&mut disk, name, reason, false, false);
     }
     assert!(disk.is_empty(), "unclassified recordings: {disk:?}");
-    (stream_files, error_files)
+    (stream_files, boxed_files, error_files)
 }
 
 fn normalize_content_array(shape: Shape, tag_variants: BTreeMap<String, Shape>) -> Shape {
@@ -714,20 +721,20 @@ fn normalize_content_array(shape: Shape, tag_variants: BTreeMap<String, Shape>) 
 }
 
 #[derive(Default)]
-struct StreamObs {
-    row_types: BTreeSet<String>,
-    rows: BTreeMap<String, Obs>,
-    content_blocks: BTreeMap<(String, String), Obs>,
-    tc_outer: Obs,
-    tc_subtypes: BTreeSet<String>,
-    tc_wrappers: BTreeSet<String>,
+pub(super) struct StreamObs {
+    pub(super) row_types: BTreeSet<String>,
+    pub(super) rows: BTreeMap<String, Obs>,
+    pub(super) content_blocks: BTreeMap<(String, String), Obs>,
+    pub(super) tc_outer: Obs,
+    pub(super) tc_subtypes: BTreeSet<String>,
+    pub(super) tc_wrappers: BTreeSet<String>,
     shell: BTreeMap<&'static str, Obs>,
     shell_results: BTreeMap<Vec<String>, Obs>,
     read: BTreeMap<&'static str, Obs>,
     read_results: BTreeMap<Vec<String>, Obs>,
-    fn_wrap: BTreeMap<(String, String), Obs>,
-    fn_args: BTreeMap<String, Obs>,
-    fn_results: BTreeMap<(String, Vec<String>), Obs>,
+    pub(super) fn_wrap: BTreeMap<(String, String), Obs>,
+    pub(super) fn_args: BTreeMap<String, Obs>,
+    pub(super) fn_results: BTreeMap<(String, Vec<String>), Obs>,
 }
 
 impl StreamObs {
@@ -792,7 +799,7 @@ fn single_error_shape(shape: &Shape) -> Option<&Shape> {
         .flatten()
 }
 
-fn with_result_variants(shape: Shape, variants: &[&Obs]) -> Shape {
+pub(super) fn with_result_variants(shape: Shape, variants: &[&Obs]) -> Shape {
     let Shape::Object(mut map) = shape else {
         panic!("expected object");
     };
@@ -863,7 +870,7 @@ fn normalize_todo_success_variant(variant: Shape) -> Shape {
     Shape::Object(res)
 }
 
-fn with_json_args(shape: Shape, args_shape: Shape) -> Shape {
+pub(super) fn with_json_args(shape: Shape, args_shape: Shape) -> Shape {
     let Shape::Object(mut map) = shape else {
         panic!("expected object");
     };
@@ -904,7 +911,7 @@ fn collect_stream_json(dir: &Path, files: &[&str]) -> StreamObs {
     obs
 }
 
-fn feed_stream_row(obs: &mut StreamObs, kind_str: String, val: Value) {
+pub(super) fn feed_stream_row(obs: &mut StreamObs, kind_str: String, val: Value) {
     obs.row_types.insert(kind_str.clone());
     if kind_str == "tool_call" {
         let mut outer = val.as_object().unwrap().clone();
@@ -962,6 +969,43 @@ fn content_variants_for(obs: &StreamObs, row_kind: &str) -> BTreeMap<String, Sha
         .collect()
 }
 
+pub(super) fn check_outer_stream_envelopes(obs: &StreamObs) {
+    assert_eq!(
+        schema_to_shape(rows::Kind::System.row_schema().unwrap()),
+        obs.rows["system/init"].to_shape()
+    );
+    assert_eq!(
+        schema_to_shape(rows::Kind::User.row_schema().unwrap()),
+        normalize_content_array(
+            obs.rows["user"].to_shape(),
+            content_variants_for(obs, "user")
+        )
+    );
+    check_thinking_schema(obs, rows::Kind::Thinking.row_schema().unwrap()).unwrap();
+    assert_eq!(
+        schema_to_shape(rows::Kind::Assistant.row_schema().unwrap()),
+        normalize_content_array(
+            obs.rows["assistant"].to_shape(),
+            content_variants_for(obs, "assistant")
+        )
+    );
+    let Shape::Object(mut result_shape) = fields_to_shape(rows::RESULT_ROW_FIELDS) else {
+        panic!("expected result object");
+    };
+    result_shape.insert(
+        "usage".into(),
+        (true, fields_to_shape(rows::STREAM_USAGE_FIELDS)),
+    );
+    assert_eq!(
+        Shape::Object(result_shape),
+        obs.rows["result/success"].to_shape()
+    );
+    assert_eq!(
+        fields_to_shape(rows::TOOL_CALL_ROW_FIELDS),
+        obs.tc_outer.to_shape()
+    );
+}
+
 fn check_stream_and_error_rows(
     dir: &Path,
     stream_files: &[&str],
@@ -1014,47 +1058,13 @@ fn check_stream_and_error_rows(
     }
     assert_eq!(decoder_wrappers, obs.tc_wrappers);
 
-    assert_eq!(
-        schema_to_shape(rows::Kind::System.row_schema().unwrap()),
-        obs.rows["system/init"].to_shape()
-    );
-    assert_eq!(
-        schema_to_shape(rows::Kind::User.row_schema().unwrap()),
-        normalize_content_array(
-            obs.rows["user"].to_shape(),
-            content_variants_for(&obs, "user")
-        )
-    );
-    check_thinking_schema(&obs, rows::Kind::Thinking.row_schema().unwrap()).unwrap();
-    assert_eq!(
-        schema_to_shape(rows::Kind::Assistant.row_schema().unwrap()),
-        normalize_content_array(
-            obs.rows["assistant"].to_shape(),
-            content_variants_for(&obs, "assistant")
-        )
-    );
-    let Shape::Object(mut result_shape) = fields_to_shape(rows::RESULT_ROW_FIELDS) else {
-        panic!("expected result object");
-    };
-    result_shape.insert(
-        "usage".into(),
-        (true, fields_to_shape(rows::STREAM_USAGE_FIELDS)),
-    );
-    assert_eq!(
-        Shape::Object(result_shape),
-        obs.rows["result/success"].to_shape()
-    );
+    check_outer_stream_envelopes(&obs);
     assert_eq!(
         schema_to_shape(rows::Kind::Error.row_schema().unwrap()),
         error_obs.to_shape()
     );
     assert!(rows::Kind::ToolCall.row_schema().is_none());
     assert!(rows::Kind::Result.row_schema().is_none());
-
-    assert_eq!(
-        fields_to_shape(rows::TOOL_CALL_ROW_FIELDS),
-        obs.tc_outer.to_shape()
-    );
     assert_admitted_tool_specs(&obs);
     let mut obs_admitted: BTreeSet<String> = obs.fn_args.keys().cloned().collect();
     if obs.tc_wrappers.contains("shellToolCall") {
@@ -1071,7 +1081,7 @@ fn check_stream_and_error_rows(
     obs_admitted
 }
 
-fn tool_body_shape(tool: &rows::AdmittedTool, subtype: rows::ToolSubtype) -> Shape {
+pub(super) fn tool_body_shape(tool: &rows::AdmittedTool, subtype: rows::ToolSubtype) -> Shape {
     tool_body_shape_for_keys(tool, rows::tool_body_keys(tool.wire, subtype))
 }
 
@@ -1122,29 +1132,17 @@ fn assert_admitted_tool_specs(obs: &StreamObs) {
             }
             rows::WireForm::Dedicated(other) => panic!("unexpected dedicated wrapper {other}"),
             rows::WireForm::Function => {
-                let args_shape = obs.fn_args[tool.name].to_shape();
-                let obs_started = with_json_args(
-                    obs.fn_wrap[&(tool.name.to_owned(), "started".into())].to_shape(),
-                    args_shape.clone(),
+                let map_completed = if tool.name == "todo_write" {
+                    normalize_todo_state_map
+                } else {
+                    std::convert::identity
+                };
+                boxed_tests::assert_function_tool_spec(
+                    obs,
+                    tool,
+                    std::convert::identity,
+                    map_completed,
                 );
-                assert_eq!(started, obs_started, "{}", tool.name);
-                let res_refs: Vec<&Obs> = obs
-                    .fn_results
-                    .iter()
-                    .filter(|((n, _), _)| n == tool.name)
-                    .map(|(_, o)| o)
-                    .collect();
-                let mut obs_completed = with_json_args(
-                    with_result_variants(
-                        obs.fn_wrap[&(tool.name.to_owned(), "completed".into())].to_shape(),
-                        &res_refs,
-                    ),
-                    args_shape,
-                );
-                if tool.name == "todo_write" {
-                    obs_completed = normalize_todo_state_map(obs_completed);
-                }
-                assert_eq!(completed, obs_completed, "{}", tool.name);
             }
         }
     }
@@ -1229,6 +1227,16 @@ fn check_chat_history_recordings(dir: &Path) {
                 matches!(res, Err(session::Error::History(_))),
                 "{store}: {res:?}"
             );
+            let boxed_res = session::check_history_for(
+                &mut text.as_bytes(),
+                SERVED,
+                &BTreeMap::new(),
+                ToolSurface::boxed_default(),
+            );
+            assert!(
+                matches!(boxed_res, Err(session::Error::ToolCallMismatch { ref tool, .. }) if tool == boxed::SEARCH_TOOL),
+                "{store} boxed: {boxed_res:?}"
+            );
         } else {
             res.unwrap_or_else(|e| panic!("{store}: {e}"));
         }
@@ -1254,8 +1262,9 @@ fn check_chat_history_recordings(dir: &Path) {
 #[test]
 fn grok_schema_equals_the_record() {
     let dir = evidence_dir();
-    let (stream_files, error_files) = partition_recordings(&dir);
+    let (stream_files, boxed_files, error_files) = partition_recordings(&dir);
     let obs_admitted = check_stream_and_error_rows(&dir, &stream_files, &error_files);
+    boxed_tests::check_boxed_recordings(&dir, &boxed_files);
     check_gate_recordings(&dir, &stream_files, &obs_admitted);
     check_chat_history_recordings(&dir);
 }
@@ -1419,7 +1428,7 @@ fn probe_decoder_admitted(defs: &[Value]) -> BTreeSet<String> {
 #[test]
 fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
     let dir = evidence_dir();
-    let (stream_files, _) = partition_recordings(&dir);
+    let (stream_files, _, _) = partition_recordings(&dir);
     let obs = collect_stream_json(&dir, &stream_files);
     let (t1_prefix, t1_last) = split_record("t1.ndjson");
 

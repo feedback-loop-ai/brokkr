@@ -159,7 +159,7 @@ pub(super) fn unexpected_key(key: &str, value: &RawValue) -> Error {
     }
 }
 
-fn canonical_json_value(raw: &RawValue) -> String {
+pub(super) fn canonical_json_value(raw: &RawValue) -> String {
     let mut out = String::new();
     write_canonical_json(raw, &mut out);
     out

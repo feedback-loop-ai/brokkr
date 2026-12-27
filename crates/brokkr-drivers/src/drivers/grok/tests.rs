@@ -892,7 +892,12 @@ fn grok_dispatch_is_cold_only_and_does_not_use_the_generic_argv_rebuilder() {
     let seat = LaunchFixture::pin_seat();
     let input = json!({"hands":"boxed"});
     let mut ctx = launch_ctx("fake-grok", &seat, "", &input);
-    assert!(matches!(launch::admit(&ctx), Err(LaunchError::Hands)));
+    assert!(matches!(
+        GrokDriver.plan_launch(&ctx, false),
+        Err(DriverError::Mcp(
+            crate::adapters::mcp::McpRefusal::NotSealed { provider: "grok" }
+        ))
+    ));
     ctx.session = Some(ID);
     assert!(matches!(launch::admit(&ctx), Err(LaunchError::Resume)));
     assert!(matches!(
@@ -1414,40 +1419,36 @@ fn grok_composition_keeps_the_verified_argv() {
         Err(DriverError::MaskedGrok(_))
     ));
 
-    for (servers, stands, spec) in [
-        (
-            SealedServers::Hands,
-            Some(SealedBoundary::Namespace),
-            Some(crate::hands::HandsSpec::default()),
-        ),
-        (SealedServers::Empty, Some(SealedBoundary::Namespace), None),
-    ] {
-        let sealed = SealedServing {
-            dialect: SealedDialect {
-                stands,
-                ..Default::default()
-            },
-            pins: Vec::new(),
-            spec,
-            isolation: SealedIsolation {
-                servers,
-                cold: SealedAssessment::Measured,
-                replacement: SealedAssessment::Measured,
-                resume: std::collections::BTreeMap::new(),
-                fence: SealedFence::Standing,
-                measured_versions: Vec::new(),
-            },
-        };
-        let mut sealed_input = json!({"scratch_dir": fixture.root.path().join("scratch")});
-        sealed_input[SERVING_INPUTS] = sealed.value();
-        let ctx = launch_ctx(
-            "fake-grok",
-            &seat,
-            fixture.workdir.to_str().unwrap(),
-            &sealed_input,
-        );
-        assert!(matches!(launch::admit(&ctx), Err(LaunchError::Hands)));
-    }
+    let empty_boxed = SealedServing {
+        dialect: SealedDialect {
+            stands: Some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        pins: Vec::new(),
+        spec: None,
+        isolation: SealedIsolation {
+            servers: SealedServers::Empty,
+            cold: SealedAssessment::Measured,
+            replacement: SealedAssessment::Measured,
+            resume: std::collections::BTreeMap::new(),
+            fence: SealedFence::Standing,
+            measured_versions: Vec::new(),
+        },
+    };
+    let mut sealed_input = json!({"scratch_dir": fixture.root.path().join("scratch")});
+    sealed_input[SERVING_INPUTS] = empty_boxed.value();
+    let ctx = launch_ctx(
+        "fake-grok",
+        &seat,
+        fixture.workdir.to_str().unwrap(),
+        &sealed_input,
+    );
+    assert!(matches!(
+        GrokDriver.plan_launch(&ctx, false),
+        Err(DriverError::Mcp(
+            crate::adapters::mcp::McpRefusal::NotSealed { provider: "grok" }
+        ))
+    ));
 }
 
 #[test]
@@ -1870,6 +1871,7 @@ fn grok_bare_nonzero_exit_without_error_parks_as_lost_while_l1_err_stay_pre_sess
 }
 
 mod bound_words;
+mod boxed_tests;
 mod fold_tests;
 mod live_wire_tests;
 mod schema_tests;
