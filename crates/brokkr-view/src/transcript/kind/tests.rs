@@ -25,6 +25,7 @@ fn every_transcript_kind_round_trips_its_wire_word() {
         PiSession => "pi-session",
         OpencodeSession => "opencode-session",
         QoderSession => "qoder-session",
+        GrokSession => "grok-session",
         None => "none",
     }
     assert_eq!(TranscriptKind::parse("other-session"), None);
@@ -35,5 +36,13 @@ fn every_transcript_kind_round_trips_its_wire_word() {
     assert!(!super::locator_matches_kind(
         TranscriptKind::QoderSession,
         ""
+    ));
+    assert!(super::locator_matches_kind(
+        TranscriptKind::GrokSession,
+        "0193f5a0-0000-7000-8000-00000000b002"
+    ));
+    assert!(!super::locator_matches_kind(
+        TranscriptKind::GrokSession,
+        "../0193f5a0-0000-7000-8000-00000000b002"
     ));
 }

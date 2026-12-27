@@ -342,7 +342,8 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
         | TranscriptKind::AgyConversation
         | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession
-        | TranscriptKind::QoderSession => {
+        | TranscriptKind::QoderSession
+        | TranscriptKind::GrokSession => {
             path.map(|path| format!("full session: path {}", portable_display_literal(path)))
         }
         TranscriptKind::None => None,
@@ -854,6 +855,7 @@ fn project_snapshot(
         TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
         TranscriptKind::OpencodeSession => opencode::project(&admitted, locator, &mut projection),
         TranscriptKind::QoderSession => qoder::project(&admitted, locator, &mut projection),
+        TranscriptKind::GrokSession => grok::project(&admitted, &mut projection),
         TranscriptKind::None => {}
     }
     projection
@@ -1576,6 +1578,7 @@ fn codex_completed_item(item: &Value) -> RowOutcome<CodexBlock> {
 
 mod agy;
 mod dsh_versions;
+mod grok;
 mod kind;
 mod opencode;
 mod pi;

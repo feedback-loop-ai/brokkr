@@ -82,6 +82,18 @@ const ERROR_ENVELOPE_RECORDINGS: &[(&str, &str)] = &[
         "l1-err-unknown-model-json",
         "level 1 unknown-model refusal error row matching stream-json stderr (grok-build-1-0.md:86)",
     ),
+    (
+        "l2-chosen-id-again",
+        "level 2 duplicate -s session-id error envelope (grok-build-1-0.md:331)",
+    ),
+    (
+        "l2-chosen-id-not-uuid",
+        "level 2 non-UUID -s session-id error envelope (grok-build-1-0.md:332)",
+    ),
+    (
+        "l2-resume-unknown-id",
+        "level 2 unknown -r session-id error envelope (grok-build-1-0.md:337)",
+    ),
 ];
 
 /// D1: Every recording outside the level 1 seat launch shape, each with its reason.
@@ -329,14 +341,7 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "l1-tools-meta-only",
         "--output-format streaming-messages-json, never launched by G4",
     ),
-    (
-        "l2-chosen-id-again",
-        "level 2 -s session-id --output-format json error without cwd",
-    ),
-    (
-        "l2-chosen-id-not-uuid",
-        "level 2 -s session-id --output-format json error without cwd",
-    ),
+
     (
         "l2-cold-chosen-id",
         "level 2 -s session-id --output-format json document",
@@ -373,10 +378,7 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "l2-resume-recall",
         "level 2 -r resume --output-format json document",
     ),
-    (
-        "l2-resume-unknown-id",
-        "level 2 -r resume --output-format json error without cwd",
-    ),
+
     (
         "l2-resume-warm",
         "level 2 -r resume turn (out of scope at level 1)",
@@ -528,6 +530,7 @@ fn seat_argv_spec() -> SeatArgvSpec {
         default_pin(),
         "high",
         None,
+        None,
     );
     let with_rules = launch::command(
         "grok",
@@ -536,6 +539,7 @@ fn seat_argv_spec() -> SeatArgvSpec {
         default_pin(),
         "high",
         Some("rules"),
+        None,
     );
     let (required_value_flags, required_bool_flags, fixed_values) =
         extract_builder_flags(&without_rules);
@@ -1271,12 +1275,12 @@ fn grok_schema_equals_the_record() {
 
 #[test]
 fn grok_d1_d2_format_and_unadmitted_start_refusals() {
-    // D1: recorded 403 error row without cwd is malformed and parks as lost (not pre-session).
+    // D1: recorded 403 error row with an unrecorded extra field is malformed and parks as lost.
     let mut rec_403: Value =
         serde_json::from_slice(&record("ctx-extraction-prompt-refused-403.ndjson")).unwrap();
-    rec_403.as_object_mut().unwrap().remove("cwd");
-    let rec_403_no_cwd = serde_json::to_vec(&rec_403).unwrap();
-    let err = fold_lines_for(&[&rec_403_no_cwd], default_pin())
+    rec_403["unexpected"] = json!(true);
+    let rec_403_extra = serde_json::to_vec(&rec_403).unwrap();
+    let err = fold_lines_for(&[&rec_403_extra], default_pin())
         .0
         .finish(1, b"", &[])
         .err()
@@ -1451,10 +1455,10 @@ fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
 
     // D4: use_tool tool_input.command and unadmitted tool names (web_fetch) in chat_history.jsonl refuse.
     let bad_use_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"use_tool","arguments":"{{\"tool_name\":\"engine__ping\",\"tool_input\":{{\"command\":\"ls\"}}}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"use_tool\",\"arguments\":\"{{\\\"tool_name\\\":\\\"engine__ping\\\",\\\"tool_input\\\":{{\\\"command\\\":\\\"ls\\\"}}}}\"}}]}}\n"
     );
     let unadmitted_fetch_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"web_fetch","arguments":"{{\"url\":\"x\"}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"web_fetch\",\"arguments\":\"{{\\\"url\\\":\\\"x\\\"}}\"}}]}}\n"
     );
     for bad_hist in [&bad_use_hist, &unadmitted_fetch_hist] {
         assert!(matches!(
@@ -1464,7 +1468,7 @@ fn grok_d3_d4_d5_d6_table_history_tokens_and_variant_sets() {
     }
     // E3: admitted tool (write) in history with no matching stream call refuses as ToolCallMismatch.
     let unrecorded_write_hist = format!(
-        r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"write","arguments":"{{\"file_path\":\"a.txt\",\"content\":\"hi\"}}"}}]}}"#
+        "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"write\",\"arguments\":\"{{\\\"file_path\\\":\\\"a.txt\\\",\\\"content\\\":\\\"hi\\\"}}\"}}]}}\n"
     );
     assert!(matches!(
         session::check_history(unrecorded_write_hist.as_bytes(), SERVED, &BTreeMap::new()),
@@ -1595,13 +1599,13 @@ fn grok_c1_c3_c4_schema_refusals_and_unadmitted_starts() {
 
     for bad_hist in [
         format!(
-            r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"search_tool","arguments":"{{\"query\":\"ping\",\"limit\":5}}"}}]}}"#
+            "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"search_tool\",\"arguments\":\"{{\\\"query\\\":\\\"ping\\\",\\\"limit\\\":5}}\"}}]}}\n"
         ),
         format!(
-            r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"search_tool","arguments":"[]"}}]}}"#
+            "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"search_tool\",\"arguments\":\"[]\"}}]}}\n"
         ),
         format!(
-            r#"{{"type":"assistant","content":"","model_id":"{SERVED}","model_fingerprint":"fp","reasoning_effort":"high","tool_calls":[{{"id":"c1","name":"write","arguments":"[]"}}]}}"#
+            "{{\"type\":\"assistant\",\"content\":\"\",\"model_id\":\"{SERVED}\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\",\"tool_calls\":[{{\"id\":\"c1\",\"name\":\"write\",\"arguments\":\"[]\"}}]}}\n"
         ),
     ] {
         assert!(matches!(
@@ -1910,15 +1914,17 @@ fn grok_f2_two_column_hook_and_stream_args() {
 }
 
 fn history_call_row(call_id: &str, tool_name: &str, args_json: &str) -> String {
-    json!({
-        "type": "assistant",
-        "content": "ok",
-        "model_id": SERVED,
-        "model_fingerprint": "fp",
-        "reasoning_effort": "high",
-        "tool_calls": [{ "id": call_id, "name": tool_name, "arguments": args_json }]
-    })
-    .to_string()
+    format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "content": "ok",
+            "model_id": SERVED,
+            "model_fingerprint": "fp",
+            "reasoning_effort": "high",
+            "tool_calls": [{ "id": call_id, "name": tool_name, "arguments": args_json }]
+        })
+    )
 }
 
 #[test]
@@ -1955,14 +1961,16 @@ fn grok_e3_history_admitted_tool_calls_must_match_stream() {
             r#"{"target_file":"/var/tmp/probe-grok/work/seat-read-edit/other.txt"}"#,
         ),
     ] {
-        let finished = fold_record(rec).finish(0, b"", &[]).unwrap();
+        let mut finished = fold_record(rec).finish(0, b"", &[]).unwrap();
+        let single_call =
+            BTreeMap::from([(call_id.to_owned(), finished.calls.remove(call_id).unwrap())]);
         let good = history_call_row(call_id, tool_name, good_args);
-        session::check_history(good.as_bytes(), SERVED, &finished.calls)
+        session::check_history(good.as_bytes(), SERVED, &single_call)
             .unwrap_or_else(|e| panic!("{rec} ({tool_name}): {e}"));
         let bad = history_call_row(call_id, tool_name, bad_args);
         assert!(
             matches!(
-                session::check_history(bad.as_bytes(), SERVED, &finished.calls),
+                session::check_history(bad.as_bytes(), SERVED, &single_call),
                 Err(session::Error::ToolCallMismatch { id, tool })
                     if id == call_id && tool == tool_name
             ),
@@ -1989,19 +1997,21 @@ fn grok_e3_history_admitted_tool_calls_must_match_stream() {
         .unwrap();
 
     // F5: a history use_tool call with no stream call refuses (no search_tool/use_tool exception).
-    let use_tool_hist = json!({
-        "type": "assistant",
-        "content": "",
-        "model_id": SERVED,
-        "model_fingerprint": "fp",
-        "reasoning_effort": "high",
-        "tool_calls": [{
-            "id": "call-a8686d6a-0daa-4803-9d9a-654fe9c0f20a-1",
-            "name": "use_tool",
-            "arguments": r#"{"tool_name":"engine_sentinel__sentinel_ping","tool_input":{}}"#
-        }]
-    })
-    .to_string();
+    let use_tool_hist = format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "content": "",
+            "model_id": SERVED,
+            "model_fingerprint": "fp",
+            "reasoning_effort": "high",
+            "tool_calls": [{
+                "id": "call-a8686d6a-0daa-4803-9d9a-654fe9c0f20a-1",
+                "name": "use_tool",
+                "arguments": r#"{"tool_name":"engine_sentinel__sentinel_ping","tool_input":{}}"#
+            }]
+        })
+    );
     assert!(matches!(
         session::check_history(use_tool_hist.as_bytes(), SERVED, &seat_done.calls),
         Err(session::Error::History(_))
@@ -2012,19 +2022,21 @@ fn grok_e3_history_admitted_tool_calls_must_match_stream() {
 
 fn assert_e3_history_mismatches_and_stream_mutation(seat_done: &fold::Finished) {
     // Differing tool name for a stream call id refuses.
-    let diff_tool = json!({
-        "type": "assistant",
-        "content": "ok",
-        "model_id": SERVED,
-        "model_fingerprint": "fp",
-        "reasoning_effort": "high",
-        "tool_calls": [{
-            "id": "call-155998a1-519a-45d7-b0b7-db16fe87ec99-0",
-            "name": "write",
-            "arguments": r#"{"file_path":"a.txt","content":"hi"}"#
-        }]
-    })
-    .to_string();
+    let diff_tool = format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "content": "ok",
+            "model_id": SERVED,
+            "model_fingerprint": "fp",
+            "reasoning_effort": "high",
+            "tool_calls": [{
+                "id": "call-155998a1-519a-45d7-b0b7-db16fe87ec99-0",
+                "name": "write",
+                "arguments": r#"{"file_path":"a.txt","content":"hi"}"#
+            }]
+        })
+    );
     assert!(matches!(
         session::check_history(diff_tool.as_bytes(), SERVED, &seat_done.calls),
         Err(session::Error::ToolCallMismatch { id, tool })
@@ -2032,19 +2044,21 @@ fn assert_e3_history_mismatches_and_stream_mutation(seat_done: &fold::Finished) 
     ));
 
     // History call with no matching stream call id refuses.
-    let missing_call = json!({
-        "type": "assistant",
-        "content": "ok",
-        "model_id": SERVED,
-        "model_fingerprint": "fp",
-        "reasoning_effort": "high",
-        "tool_calls": [{
-            "id": "call-never-in-stream",
-            "name": "write",
-            "arguments": r#"{"file_path":"a.txt","content":"hi"}"#
-        }]
-    })
-    .to_string();
+    let missing_call = format!(
+        "{}\n",
+        json!({
+            "type": "assistant",
+            "content": "ok",
+            "model_id": SERVED,
+            "model_fingerprint": "fp",
+            "reasoning_effort": "high",
+            "tool_calls": [{
+                "id": "call-never-in-stream",
+                "name": "write",
+                "arguments": r#"{"file_path":"a.txt","content":"hi"}"#
+            }]
+        })
+    );
     assert!(matches!(
         session::check_history(missing_call.as_bytes(), SERVED, &seat_done.calls),
         Err(session::Error::ToolCallMismatch { id, tool })
@@ -2054,7 +2068,7 @@ fn assert_e3_history_mismatches_and_stream_mutation(seat_done: &fold::Finished) 
     // Invalid non-assistant history item refuses as History.
     assert!(matches!(
         session::check_history(
-            br#"{"type":"user","unexpected":1}"#.as_slice(),
+            b"{\"type\":\"user\",\"unexpected\":1}\n".as_slice(),
             SERVED,
             &seat_done.calls
         ),
@@ -2068,15 +2082,17 @@ fn assert_e3_history_mismatches_and_stream_mutation(seat_done: &fold::Finished) 
         json!([{"id": "c1", "name": "write"}]),
         json!([{"id": "c1", "name": "write", "arguments": "{}"}]),
     ] {
-        let row = json!({
-            "type": "assistant",
-            "content": "ok",
-            "model_id": SERVED,
-            "model_fingerprint": "fp",
-            "reasoning_effort": "high",
-            "tool_calls": bad_calls
-        })
-        .to_string();
+        let row = format!(
+            "{}\n",
+            json!({
+                "type": "assistant",
+                "content": "ok",
+                "model_id": SERVED,
+                "model_fingerprint": "fp",
+                "reasoning_effort": "high",
+                "tool_calls": bad_calls
+            })
+        );
         assert!(matches!(
             session::check_history(row.as_bytes(), SERVED, &seat_done.calls),
             Err(session::Error::History(_))

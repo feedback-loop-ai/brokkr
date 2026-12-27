@@ -2,9 +2,13 @@
 
 use std::io;
 
+use brokkr_core::seat::GROK_TRANSCRIPT_KIND;
 use serde_json::Map;
 
-use super::{DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget};
+use super::{
+    kept_rejoin::{checked_decline, checked_retraction, publish_decline, track_launch},
+    DriverError, DriverRun, HarnessDriver, LaunchContext, VersionProbeTarget,
+};
 use crate::{
     adapter_data::AdapterKind,
     adapters::{
@@ -24,6 +28,7 @@ use crate::{
 mod boxed;
 mod fold;
 mod gate;
+mod kept;
 mod launch;
 mod rows;
 mod session;
@@ -43,26 +48,28 @@ pub(crate) struct GrokDriver;
 impl HarnessDriver for GrokDriver {
     type Plan = launch::Plan;
 
-    fn binary_override(&self) -> Override {
-        Override::GrokBin
+    fn supports_resume(&self) -> bool {
+        true
     }
 
-    fn driver_name(&self) -> String {
-        crate::adapter_data::AdapterKind::Grok
-            .capability_name()
-            .to_owned()
+    fn qualifies_rejoin(&self, plan: &Self::Plan) -> bool {
+        plan.turn.qualifies_rejoin()
+    }
+
+    fn binary_override(&self) -> Override {
+        Override::GrokBin
     }
 
     fn provider_name(&self) -> &'static str {
         PROVIDER
     }
 
-    fn plan_launch(
-        &self,
-        ctx: &LaunchContext<'_>,
-        _probe: bool,
-    ) -> Result<Self::Plan, DriverError> {
-        launch::Plan::build(ctx)
+    fn driver_name(&self) -> String {
+        AdapterKind::Grok.capability_name().into()
+    }
+
+    fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError> {
+        launch::Plan::build(ctx, probe)
     }
 
     fn pre_spawn_check(
@@ -91,32 +98,81 @@ impl HarnessDriver for GrokDriver {
 
     fn execute(
         &self,
-        plan: Self::Plan,
+        mut plan: Self::Plan,
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let child = {
-            let bindings = ctx.secrets.current();
-            spawn_null_clean(CleanCommand {
-                command: &plan.argv,
-                workdir: &plan.directory,
-                env: &plan.env,
-                bindings: &bindings,
-            })?
-        };
-        let mut fold = fold::Fold::new_for(plan.pin, plan.surface);
-        let emit = &mut *run.emit;
-        let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
-        let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
-        settle(
-            fold,
-            &plan,
-            &turn,
-            ctx.input,
+        let version = run.observed_version.take();
+        let (result, launched) = track_launch(run.emit, |emit| {
+            plan.observe_version(version)
+                .map_err(|err| launch::masked(err, ctx))?;
+            run_turn(&plan, ctx, emit)
+        });
+        if launched {
+            return result;
+        }
+        publish_decline(
+            AdapterKind::Grok,
+            GROK_TRANSCRIPT_KIND,
+            plan.turn.decline(),
             &ctx.secrets.current(),
-            run.emit,
+            &mut *run.emit,
+            launch::Error::MaskedAddress,
         )
+        .map_err(|err| launch::masked(err, ctx))?;
+        result
     }
+}
+
+fn run_turn(
+    plan: &launch::Plan,
+    ctx: &LaunchContext<'_>,
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<Invocation, DriverError> {
+    let bindings = ctx.secrets.current();
+    let retraction = plan
+        .turn
+        .rejoining()
+        .map(|id| {
+            checked_retraction(
+                AdapterKind::Grok,
+                GROK_TRANSCRIPT_KIND,
+                id,
+                kept::VERSION,
+                &bindings,
+                launch::Error::MaskedAddress,
+            )
+        })
+        .transpose()
+        .map_err(|error| launch::masked(error, ctx))?;
+    if let Some(reason) = plan.turn.decline() {
+        checked_decline(
+            AdapterKind::Grok,
+            GROK_TRANSCRIPT_KIND,
+            reason,
+            &bindings,
+            launch::Error::MaskedAddress,
+        )
+        .map_err(|error| launch::masked(error, ctx))?;
+    }
+    let child = spawn_null_clean(CleanCommand {
+        command: &plan.argv,
+        workdir: &plan.directory,
+        env: &plan.env,
+        bindings: &bindings,
+    })?;
+    let mut fold = fold::Fold::new_for(plan.pin, plan.surface);
+    let read = |state: &mut fold::Fold, line: &[u8]| state.read(line, emit);
+    let turn = streamed_lines(child, &mut fold, read, fold::Fold::observed_result)?;
+    settle(
+        fold,
+        plan,
+        &turn,
+        ctx.input,
+        retraction.as_ref(),
+        &ctx.secrets.current(),
+        emit,
+    )
 }
 
 fn settle(
@@ -124,19 +180,37 @@ fn settle(
     plan: &launch::Plan,
     turn: &crate::adapters::stream_turn::Turn,
     input: &serde_json::Value,
+    retraction: Option<&Emitted>,
     bindings: &[secret::BoundSecret],
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<Invocation, DriverError> {
     let worked = fold.worked();
+    let unsettled_launch = if plan.turn.rejoining().is_some() {
+        LaunchTerminal::Unconfirmed
+    } else {
+        LaunchTerminal::Cold
+    };
     match finish(fold, plan, turn, bindings) {
-        Ok(finished) => {
-            let session_meta = finished.telemetry(plan.pin.served);
+        Ok((finished, proof)) => {
+            let mut session_meta = finished.telemetry(plan.pin.served);
+            let launch = match (&plan.turn, proof) {
+                (kept::TurnPlan::Kept(kept), Some(proof)) => kept::publish(
+                    kept,
+                    &finished.session,
+                    &plan.cwd,
+                    &proof,
+                    &mut session_meta,
+                    bindings,
+                    emit,
+                )
+                .map_err(|error| launch::masked_in(error, input, bindings))?,
+                _ => LaunchTerminal::Cold,
+            };
             let answer = finished.emit(bindings, emit);
-            Ok(super::success_invocation(
-                session_meta,
-                String::new(),
-                Some(answer),
-            ))
+            let mut invocation =
+                super::success_invocation(session_meta, String::new(), Some(answer));
+            invocation.launch = launch;
+            Ok(invocation)
         }
         Err(_) if turn.exit_code < 0 => Ok(Invocation {
             exit_code: turn.exit_code,
@@ -148,12 +222,12 @@ fn settle(
             refusal: None,
             refusal_after_start: None,
             answer: None,
-            launch: LaunchTerminal::Cold,
+            launch: unsettled_launch,
             result_exists: None,
         }),
         Err(error) if error.is_pre_session() => {
             let words = masked_words(&error, bindings);
-            let mut invocation = refused(error, turn.exit_code, bindings);
+            let mut invocation = refused(error, turn.exit_code, unsettled_launch, bindings);
             let mut observed = None;
             invocation.refusal = lost::refusal_to_start(
                 invocation.refusal,
@@ -168,7 +242,14 @@ fn settle(
                 None => Err(DriverError::MaskedGrok(words)),
             }
         }
-        Err(error) => Err(DriverError::MaskedGrok(masked_words(&error, bindings))),
+        Err(error) => {
+            if error.should_retract() {
+                if let Some(row) = retraction {
+                    emit(row);
+                }
+            }
+            Err(DriverError::MaskedGrok(masked_words(&error, bindings)))
+        }
     }
 }
 
@@ -177,7 +258,7 @@ fn finish(
     plan: &launch::Plan,
     turn: &crate::adapters::stream_turn::Turn,
     bindings: &[secret::BoundSecret],
-) -> Result<fold::Finished, fold::Error> {
+) -> Result<(fold::Finished, Option<session::HistoryProof>), fold::Error> {
     if turn.unread {
         return Err(fold::Error::Unreadable);
     }
@@ -188,8 +269,13 @@ fn finish(
         return Err(fold::Error::Unreadable);
     }
     let finished = fold.finish(turn.exit_code, turn.captured.bytes(), bindings)?;
-    finished.verify(&plan.home, plan.pin)?;
-    Ok(finished)
+    let proof = finished.verify_turn(
+        &plan.home,
+        plan.pin,
+        plan.turn.expected_session(),
+        plan.turn.pre_turn(),
+    )?;
+    Ok((finished, proof))
 }
 
 const OBSERVED_VALUE_LIMIT: usize = 80;
@@ -285,7 +371,12 @@ fn masked_words(error: &fold::Error, bindings: &[secret::BoundSecret]) -> String
     bounded_quoted_line(&text, REFUSAL_WORDS_LIMIT)
 }
 
-fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret]) -> Invocation {
+fn refused(
+    error: fold::Error,
+    exit_code: i32,
+    launch: LaunchTerminal,
+    bindings: &[secret::BoundSecret],
+) -> Invocation {
     Invocation {
         exit_code,
         session_meta: Map::new(),
@@ -301,7 +392,7 @@ fn refused(error: fold::Error, exit_code: i32, bindings: &[secret::BoundSecret])
         )),
         refusal_after_start: None,
         answer: None,
-        launch: LaunchTerminal::Cold,
+        launch,
         result_exists: None,
     }
 }

@@ -1847,7 +1847,7 @@ const DISPATCH_CASES: &[DispatchCase] = &[
         Override::GrokBin,
         "grok-cli",
         "grok",
-        false,
+        true,
         false,
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
     ),

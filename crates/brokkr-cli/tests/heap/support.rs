@@ -15,6 +15,18 @@ mod budgets;
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
+/// A Grok Build session: alternating user prompts and assistant turns.
+fn grok_row(index: usize) -> String {
+    match index % 2 {
+        0 => format!(
+            "{{\"type\":\"user\",\"content\":[{{\"type\":\"text\",             \"text\":\"question {index}: why does the fold refuse this journal?\"}}],\"prompt_index\":{index}}}\n"
+        ),
+        _ => format!(
+            "{{\"type\":\"assistant\",\"content\":\"answer {index}: the replay rejected the hash chain.\",             \"model_id\":\"grok-4.7-build\",\"model_fingerprint\":\"fp\",\"reasoning_effort\":\"high\"}}\n"
+        ),
+    }
+}
+
 /// A Claude session: a user question, then an assistant answer that calls
 /// a tool, alternating.
 fn claude_row(index: usize) -> String {
@@ -118,6 +130,7 @@ fn source(kind: TranscriptKind) -> Vec<u8> {
             "]}",
         ),
         TranscriptKind::QoderSession => ("", claude_row, "", ""),
+        TranscriptKind::GrokSession => ("", grok_row, "", ""),
         TranscriptKind::None => panic!("the `None` kind names no transcript to measure"),
     };
     let cap = usize::try_from(SOURCE_CAP).expect("the cap fits in memory");

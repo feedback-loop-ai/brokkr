@@ -317,3 +317,38 @@ fn qoder_transcript_kind_is_declared_and_parsed() {
     assert!(AdapterKind::Exec.kept_rejoin_standing().is_none());
     assert!(AdapterKind::Exec.kept_rejoin_standings().is_empty());
 }
+
+#[test]
+fn grok_transcript_kind_is_declared_and_parsed() {
+    use crate::adapter_data::{AdapterKind, TranscriptKind};
+    use crate::DeclaredTranscriptKind;
+
+    assert_eq!(TranscriptKind::GrokSession.label(), "grok-session");
+    let kind = DeclaredTranscriptKind::parse("grok-session").unwrap();
+    assert_eq!(kind, DeclaredTranscriptKind::GrokSession);
+    let mut map = serde_json::Map::new();
+    kind.write_into(&mut map);
+    assert_eq!(map["declared_transcript_kind"], "grok-session");
+    assert_eq!(
+        DeclaredTranscriptKind::read_from(&serde_json::json!({
+            "resume_context": map
+        }))
+        .unwrap(),
+        Some(DeclaredTranscriptKind::GrokSession)
+    );
+    let mut root_map = serde_json::Map::new();
+    kind.write_root_session_into(&mut root_map);
+    assert_eq!(root_map["declared_root_session_kind"], "grok-session");
+    assert_eq!(
+        DeclaredTranscriptKind::read_root_session_from(&serde_json::json!({
+            "resume_context": root_map
+        }))
+        .unwrap(),
+        Some(DeclaredTranscriptKind::GrokSession)
+    );
+    assert_eq!(
+        AdapterKind::Grok.kept_rejoin_standing(),
+        Some((("not applicable", "none"), "print-work-site"))
+    );
+    assert!(AdapterKind::Grok.keeps_sessions_in_engine_tree());
+}
