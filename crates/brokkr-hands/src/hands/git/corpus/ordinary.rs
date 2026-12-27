@@ -213,7 +213,20 @@ fn lfs(f: &Fixture, seeded: bool) {
         .output()
         .is_ok_and(|out| out.status.success())
     {
-        f.git(&["lfs", "update"]);
+        let status = std::process::Command::new("git-lfs")
+            .arg("update")
+            .current_dir(&f.repo)
+            .env("HOME", f.root.join("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git-lfs update failed");
+        if let Ok(entries) = fs::read_dir(f.repo.join(".git/hooks")) {
+            use std::os::unix::fs::PermissionsExt;
+            for entry in entries.flatten() {
+                let _ = fs::set_permissions(entry.path(), fs::Permissions::from_mode(0o644));
+            }
+        }
         if !seeded {
             let _ = fs::remove_dir_all(f.repo.join(".git/lfs"));
         }
