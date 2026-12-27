@@ -433,21 +433,15 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/direction/record.rs",
-        "hash_regular",
+        "open_regular_meta",
         "OpenOptions",
         "a direction regular file opened to digest it, never a run state's folder",
     ),
     (
         "brokkr-hands/src/hands/git/route.rs",
-        "read_regular_bounded",
+        "open_file_meta",
         "OpenOptions",
-        "a direction route file opened non-blocking and bounded, never a run state's folder",
-    ),
-    (
-        "brokkr-hands/src/hands/git/route.rs",
-        "read_small_file",
-        "OpenOptions",
-        "a small route file opened with O_NOFOLLOW, never a run state's folder",
+        "a direction route file opened with O_NOFOLLOW, never a run state's folder",
     ),
 ];
 

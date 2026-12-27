@@ -546,5 +546,5 @@ pub(super) fn walk_close(
 }
 
 #[cfg(test)]
-#[path = "tests_walk.rs"]
-mod tests_walk;
+#[path = "walk_tests.rs"]
+mod walk_tests;
