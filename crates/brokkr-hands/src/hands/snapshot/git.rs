@@ -13,10 +13,10 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
 use super::{
-    hash_entry, io_err, optional_symlink_metadata, read_optional_loose_ref_bytes,
-    read_optional_regular_file_bytes, read_optional_regular_file_with_mode,
-    read_regular_file_with_mode, sha256_slice, sorted_dir_names, EntryDigest, SnapshotError,
-    SnapshotKey, PERM_MODE_MASK,
+    optional_hash_entry, optional_sorted_dir_names, optional_symlink_metadata,
+    read_optional_loose_ref_bytes, read_optional_regular_file_bytes,
+    read_optional_regular_file_with_mode, sha256_slice, EntryDigest, SnapshotError, SnapshotKey,
+    PERM_MODE_MASK,
 };
 
 /// Maximum number of symbolic-ref hops followed before failing closed on a
@@ -63,28 +63,53 @@ pub(super) fn snapshot_git_integrity(
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
         return Ok(());
     };
+    snapshot_dot_git_meta(workdir, &dot_git, &meta, entries)
+}
+
+pub(super) fn snapshot_dot_git_meta(
+    workdir: &Path,
+    dot_git: &Path,
+    meta: &fs::Metadata,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
     if meta.file_type().is_dir() {
-        return snapshot_primary_git_dir(&dot_git, entries);
+        return snapshot_primary_git_dir(dot_git, entries);
     }
     if meta.file_type().is_file() {
-        let (bytes, mode) = read_regular_file_with_mode(&dot_git)?;
-        entries.insert(
+        return record_gitfile(
+            workdir,
+            dot_git,
             SnapshotKey::Workspace(PathBuf::from(".git")),
-            EntryDigest::Regular {
-                sha256: sha256_slice(&bytes),
-                mode,
-            },
+            entries,
         );
-        return snapshot_gitfile_bytes(workdir, &bytes, entries);
     }
-    entries.insert(
-        SnapshotKey::Workspace(PathBuf::from(".git")),
-        hash_entry(&dot_git, &meta)?,
-    );
+    let Some(digest) = optional_hash_entry(dot_git, meta)? else {
+        return Ok(());
+    };
+    entries.insert(SnapshotKey::Workspace(PathBuf::from(".git")), digest);
     if meta.file_type().is_symlink() {
-        snapshot_symlinked_dot_git(workdir, &dot_git, entries)?;
+        snapshot_symlinked_dot_git(workdir, dot_git, entries)?;
     }
     Ok(())
+}
+
+fn record_gitfile(
+    workdir: &Path,
+    path: &Path,
+    key: SnapshotKey,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    let Some((bytes, mode)) = read_optional_regular_file_with_mode(path)? else {
+        return Ok(());
+    };
+    entries.insert(
+        key,
+        EntryDigest::Regular {
+            sha256: sha256_slice(&bytes),
+            mode,
+        },
+    );
+    snapshot_gitfile_bytes(workdir, &bytes, entries)
 }
 
 fn snapshot_gitfile_bytes(
@@ -106,20 +131,31 @@ fn snapshot_symlinked_dot_git(
     let Ok(resolved) = fs::canonicalize(dot_git) else {
         return Ok(());
     };
-    let target_meta = io_err(&resolved, fs::symlink_metadata(&resolved))?;
+    snapshot_symlinked_dot_git_target(workdir, &resolved, entries)
+}
+
+pub(super) fn snapshot_symlinked_dot_git_target(
+    workdir: &Path,
+    resolved: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    let Some(target_meta) = optional_symlink_metadata(resolved)? else {
+        return Ok(());
+    };
+    snapshot_symlinked_dot_git_target_meta(workdir, resolved, &target_meta, entries)
+}
+
+pub(super) fn snapshot_symlinked_dot_git_target_meta(
+    workdir: &Path,
+    resolved: &Path,
+    target_meta: &fs::Metadata,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
     if target_meta.file_type().is_dir() {
-        return snapshot_resolved_git_dir(&resolved, entries);
+        return snapshot_resolved_git_dir(resolved, entries);
     }
     if target_meta.file_type().is_file() {
-        let (bytes, mode) = read_regular_file_with_mode(&resolved)?;
-        entries.insert(
-            SnapshotKey::GitLinkTarget,
-            EntryDigest::Regular {
-                sha256: sha256_slice(&bytes),
-                mode,
-            },
-        );
-        return snapshot_gitfile_bytes(workdir, &bytes, entries);
+        return record_gitfile(workdir, resolved, SnapshotKey::GitLinkTarget, entries);
     }
     Ok(())
 }
@@ -321,8 +357,18 @@ fn record_worktree_head(
     let Some(meta) = optional_symlink_metadata(&head_path)? else {
         return Ok(None);
     };
+    record_worktree_head_meta(&head_path, &meta, entries)
+}
+
+pub(super) fn record_worktree_head_meta(
+    head_path: &Path,
+    meta: &fs::Metadata,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<Option<Vec<u8>>, SnapshotError> {
     if meta.file_type().is_file() {
-        let (bytes, mode) = read_regular_file_with_mode(&head_path)?;
+        let Some((bytes, mode)) = read_optional_regular_file_with_mode(head_path)? else {
+            return Ok(None);
+        };
         entries.insert(
             SnapshotKey::GitWorktree(PathBuf::from("HEAD")),
             EntryDigest::Regular {
@@ -333,7 +379,7 @@ fn record_worktree_head(
         return Ok(parse_symref_target(&bytes));
     }
     let key = SnapshotKey::GitWorktree;
-    record_git_entry(&head_path, key, Path::new("HEAD"), false, entries)?;
+    record_git_entry(head_path, key, Path::new("HEAD"), false, entries)?;
     Ok(None)
 }
 
@@ -371,20 +417,37 @@ fn record_git_entry(
     let Some(meta) = optional_symlink_metadata(abs)? else {
         return Ok(());
     };
+    record_git_entry_meta(abs, &meta, make_key, rel, recurse, entries)
+}
+
+pub(super) fn record_git_entry_meta(
+    abs: &Path,
+    meta: &fs::Metadata,
+    make_key: fn(PathBuf) -> SnapshotKey,
+    rel: &Path,
+    recurse: bool,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
     if meta.file_type().is_dir() {
+        let children = if recurse {
+            let Some(children) = optional_sorted_dir_names(abs)? else {
+                return Ok(());
+            };
+            children
+        } else {
+            Vec::new()
+        };
         entries.insert(
             make_key(rel.to_path_buf()),
             EntryDigest::Directory {
                 mode: meta.permissions().mode() & PERM_MODE_MASK,
             },
         );
-        if recurse {
-            for name in sorted_dir_names(abs)? {
-                record_git_entry(&abs.join(&name), make_key, &rel.join(&name), true, entries)?;
-            }
+        for name in children {
+            record_git_entry(&abs.join(&name), make_key, &rel.join(&name), true, entries)?;
         }
-    } else {
-        entries.insert(make_key(rel.to_path_buf()), hash_entry(abs, &meta)?);
+    } else if let Some(digest) = optional_hash_entry(abs, meta)? {
+        entries.insert(make_key(rel.to_path_buf()), digest);
     }
     Ok(())
 }
