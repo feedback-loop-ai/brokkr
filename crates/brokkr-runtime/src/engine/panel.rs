@@ -28,10 +28,11 @@ use super::carry::{
 };
 use super::cooldown::refused_members;
 use super::dispatch::deadline::AttemptBound;
+use super::refusal_after_start::SiteFailures;
 use super::{
     argv_for, checkpoints, copy_secret_binding_facts, failed_to_start, resume, stamp_boundary,
-    start_failure_fields, tag_member, Calls, Checkpoints, Door, DriverRun, Engine, EngineError,
-    Indeterminate, Selection, Site, SiteSpawn, Unproven,
+    tag_member, Calls, Checkpoints, Door, DriverRun, Engine, EngineError, Indeterminate, Selection,
+    SiteSpawn, Unproven,
 };
 use crate::agents::kinds::{SeatKinds, UNDECLARED};
 use crate::bundle::{
@@ -139,7 +140,7 @@ impl Engine {
             span,
             settled_members: settled_members((&reports, &stamped), None),
         };
-        let start_failures = start_failure_sites(&reports, "");
+        let site_failures = SiteFailures::members(&reports, "");
         // Every member that refused with a rate limit records its own wait
         // (decision 0103 ruling 2(a), slice 4c2a): one entry per refused
         // site, assembled here from the reports in declared order.
@@ -166,7 +167,7 @@ impl Engine {
             unproven,
             beyond_reach,
             all_start_failed,
-            start_failures,
+            site_failures,
             record: &record,
             events: &events,
             refused: &refused,
@@ -511,16 +512,12 @@ impl Engine {
     }
 }
 
-/// Which panel members failed to start, tagged as the journal tags them.
+#[cfg(test)]
 pub(super) fn start_failure_sites(
     reports: &[(String, AttemptReport)],
     tag_prefix: &str,
-) -> Vec<Site> {
-    reports
-        .iter()
-        .filter(|(_, report)| failed_to_start(report))
-        .map(|(name, _)| Some(Tag::prefixed(tag_prefix, name).0))
-        .collect()
+) -> Vec<super::Site> {
+    SiteFailures::members(reports, tag_prefix).start
 }
 
 /// One panel member's derived driver invocation: the `seat` string the
@@ -739,7 +736,7 @@ struct PanelFailure<'a> {
     unproven: Unproven,
     beyond_reach: Option<(String, brokkr_core::replay::ReachGap)>,
     all_start_failed: bool,
-    start_failures: Vec<Option<String>>,
+    site_failures: SiteFailures,
     record: &'a PanelRecord,
     events: &'a [brokkr_core::EventEnvelope],
     refused: &'a [super::cooldown::RefusedMember],
@@ -784,9 +781,9 @@ impl Engine {
             ReplayBasis::WorktreeOnlyFailure
         };
         super::effect_replay::attach_replay_basis(&mut payload, &basis);
-        // Per member, not per attempt: a member that failed to start advances
-        // its OWN chain index, and a member that ran does not.
-        start_failure_fields(&mut payload, failure.selection, failure.start_failures);
+        failure
+            .site_failures
+            .record(&mut payload, failure.selection);
         failure.record.stamp(&mut payload);
         let terminal = self.panel_rate_limit_terminal(
             failure.events,

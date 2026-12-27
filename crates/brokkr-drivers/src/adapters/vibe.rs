@@ -402,6 +402,7 @@ fn terminal_invocation(
         stderr,
         state: None,
         refusal,
+        refusal_after_start: None,
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: None,

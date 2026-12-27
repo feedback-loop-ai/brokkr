@@ -195,6 +195,7 @@ fn invoke_on_inner(
         stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
         state: None,
         refusal,
+        refusal_after_start: None,
         answer: None,
         launch: terminal,
         result_exists: None,

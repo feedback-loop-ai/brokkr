@@ -175,6 +175,7 @@ this contract was minted, was accepted by the operator on 2026-10-30.
 | `provider-wait.v2.schema.json` | 0106 |
 | `park-cause.v1.schema.json` | 0106 |
 | `effect-usage.v1.schema.json` | 0112 |
+| `effect-refused-after-start.v1.schema.json` | 0170 |
 
 ## Provider wait extension (decision 0103)
 
@@ -269,6 +270,13 @@ for start and resume; the view reads both; the contribution gate reports
 the attributed chain without borrowing its verdicts. Their extension schema
 waits for the operator's acceptance (decision 0082 ruling 1); frozen
 schemas remain unchanged.
+
+Decision 0170 publishes `effect/failed.refused_after_start` in
+`effect-refused-after-start.v1.schema.json`. The optional array records
+each started site the provider refused, in declared order. Each closed
+entry carries the site tag, provider, route, class, bounded words, and
+status when available. Candidate selection reads the extension. The
+fold ignores it, and it records no cool-down.
 
 The extension fields defined so far are in
 `effect-provenance.v1.schema.json`: `effect/started.provenance`, and

@@ -1152,6 +1152,17 @@ fn codex_rollout(
     status: i32,
     marker: Option<&std::path::Path>,
 ) -> std::path::PathBuf {
+    codex_rollout_on(dir, rows, announce, status, marker, "")
+}
+
+fn codex_rollout_on(
+    dir: &std::path::Path,
+    rows: &[Value],
+    announce: bool,
+    status: i32,
+    marker: Option<&std::path::Path>,
+    stream: &str,
+) -> std::path::PathBuf {
     let announced = if announce {
         format!("printf '{{\"type\":\"thread.started\",\"thread_id\":\"{THREAD}\"}}\\n'\n")
     } else {
@@ -1166,7 +1177,7 @@ cat >/dev/null
 {marker}mkdir -p "$CODEX_HOME/sessions/2026/11/08"
 cat > "$CODEX_HOME/sessions/2026/11/08/rollout-{THREAD}.jsonl" <<'JSON'
 {rows}JSON
-{announced}exit {status}
+{announced}{stream}exit {status}
 "#,
         rows = record(rows),
     );
@@ -1988,3 +1999,5 @@ fn a_second_whose_year_does_not_fit_has_no_local_time() {
 }
 
 mod thread_tests;
+
+mod after_start_tests;

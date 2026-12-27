@@ -263,6 +263,7 @@ cell; the row keeps the decision's own status and `Built` state.
 | [0162](0162-a-scaffold-finishes-under-the-container-boundary.md) | A scaffold finishes under the container boundary | For [#1570](https://github.com/feedback-loop-ai/brokkr/issues/1570), amends decision 0142 with container-only Codex launch policy, the active ledger exemption, omission of empty store creation and exact checkout Git trust for seats and engine commands. | proposed | built |
 | [0165](0165-opencode-2-5-1.md) | opencode 2.5.1 | Standalone launches, checked configuration, and history-confirmed sessions use the measured 2.5.1 interface. | proposed | built |
 | [0166](0166-pi-google-ai-ultra.md) | Boxed pi seats on Google AI Ultra | Provisional Gemini 4 pins, private OAuth entry staging and plan allowance refusal. | proposed | built |
+| [0170](0170-a-provider-refusal-after-start-advances-the-chain.md) | A provider refusal after start advances the chain | A typed terminal provider refusal ends that candidate, is recorded on the failed attempt, and never starts a cool-down. Codex is the first adapter to classify it. | accepted | partial ([#481](https://github.com/feedback-loop-ai/brokkr/issues/481)) |
 | [0171](0171-agy-driver-carries-unified-login-and-refuses-empty.md) | Agy driver carries unified login and refuses empty login files | For [#1720](https://github.com/feedback-loop-ai/brokkr/issues/1720): select the operator's non-empty `antigravity-oauth-token` or fallback `antigravity-oauth-token-unified` by metadata length alone (linked at `antigravity-oauth-token`), refuse empty or missing logins as `LaunchError::SignedOut` before creating an engine HOME, and keep the signed-out refusal within `REFUSAL_TEXT_LIMIT` behind any `NAMED` status. | proposed | built |
 | [0172](0172-grok-build-provisional-driver.md) | Grok Build is a provisional level-one harness | Isolated launch, terminal grant hook and served-model confirmation. | proposed | built |
 | [0173](0173-muse-provisional-driver.md) | Muse Code is a provisional level-one harness | Adds an unboxed driver, login interlock and post-turn shell and served-model checks. | proposed | built |
@@ -286,7 +287,6 @@ cell; the row keeps the decision's own status and `Built` state.
 | 0167 | Unused on this branch; this row goes when a decision holds 0167. |
 | 0168 | Unused on this branch; this row goes when a decision holds 0168. |
 | 0169 | Unused on this branch; this row goes when a decision holds 0169. |
-| 0170 | Claimed by an open branch that has not landed on this branch. #1720's decision was renumbered to 0171; this row goes when that decision lands. |
 
 ## How a decision is made
 

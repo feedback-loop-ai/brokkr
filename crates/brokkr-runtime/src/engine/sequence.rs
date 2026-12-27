@@ -19,9 +19,10 @@ use super::carry::{
 };
 use super::cooldown::{refused_members, RefusedMember};
 use super::dispatch::deadline::AttemptBound;
+use super::refusal_after_start::SiteFailures;
 use super::{
-    copy_secret_binding_facts, failed_to_start, stamp_boundary, start_failure_fields,
-    start_failure_sites, DriverRun, Engine, EngineError, Indeterminate, Selection, Site, Unproven,
+    copy_secret_binding_facts, stamp_boundary, DriverRun, Engine, EngineError, Indeterminate,
+    Selection, Unproven,
 };
 use crate::bundle::{
     dialect_results, Aggregate, Invocation, PanelJoin, PanelMember, SeatClass, SequenceStep,
@@ -137,12 +138,9 @@ pub(super) struct StepAt<'a> {
 pub(super) struct StepRun {
     record: Option<PanelRecord>,
     outcome: AttemptOutcome,
-    /// The chain-advance fact, unchanged from today: a site failed to
-    /// start, in declared order.
-    start_failures: Vec<Site>,
-    /// The wait fact: every site whose report carried a typed rate-limit
-    /// refusal, in declared order, whether or not its cleanup made the
-    /// step indeterminate (decision 0103 ruling 2(a)).
+    /// Candidate-ending failures, in declared order.
+    site_failures: SiteFailures,
+    /// Sites that failed to start with a typed rate limit, in declared order.
     refused: Vec<RefusedMember>,
     /// What the step's terminal event carries when its tree is not
     /// proven over (#403).
@@ -164,7 +162,7 @@ pub(super) struct StepRun {
 #[derive(Clone, Copy)]
 struct StepEvidence<'a> {
     record: Option<&'a PanelRecord>,
-    start_failures: &'a [Site],
+    site_failures: &'a SiteFailures,
 }
 
 /// The results a step may report: the seat's own for the final step, which
@@ -276,11 +274,11 @@ impl SequenceRun<'_> {
     }
 
     /// The `effect/failed` payload for a step: its problem, and the sites
-    /// that failed to start.
-    fn failed_payload(&self, at: &StepAt, problem: &str, start_failures: &[Site]) -> Value {
+    /// whose candidacy ended.
+    fn failed_payload(&self, at: &StepAt, problem: &str, sites: &SiteFailures) -> Value {
         let error = format!("sequence step '{}': {problem}", at.step.name);
         let mut payload = super::payloads::effect_failed(self.effect_id, self.attempt_id, &error);
-        start_failure_fields(&mut payload, self.selection, start_failures.to_vec());
+        sites.record(&mut payload, self.selection);
         payload
     }
 
@@ -454,7 +452,7 @@ impl Engine {
             DriverRun::SpawnFailed(error) => StepRun {
                 record: None,
                 outcome: AttemptOutcome::Failed { error },
-                start_failures: vec![Some(at.step.name.clone())],
+                site_failures: SiteFailures::spawn_failed(site),
                 refused: Vec::new(),
                 unproven: Unproven::Proven,
                 stderr,
@@ -462,12 +460,9 @@ impl Engine {
                 transport_limit_exceeded: false,
             },
             DriverRun::Ran(report) => {
-                let began = !failed_to_start(&report);
-                let start_failures = if began {
-                    Vec::new()
-                } else {
-                    vec![Some(at.step.name.clone())]
-                };
+                let mut site_failures = SiteFailures::default();
+                site_failures.observe(site, &report);
+                let began = site_failures.start.is_empty();
                 let executed_sites = if began {
                     vec![at.label.clone()]
                 } else {
@@ -480,7 +475,7 @@ impl Engine {
                 let transport_limit_exceeded = report.transport_limit_exceeded;
                 StepRun {
                     record: None,
-                    start_failures,
+                    site_failures,
                     refused,
                     unproven: Unproven::seat(&report),
                     outcome: report.settled_outcome(),
@@ -532,7 +527,7 @@ impl Engine {
         let plan = (at.index == 0)
             .then_some(run.selection.carry.as_ref())
             .flatten();
-        let start_failures = start_failure_sites(&reports, &tag_prefix);
+        let site_failures = SiteFailures::members(&reports, &tag_prefix);
         let executed_sites = super::effect_replay::panel_executed_sites(&at.label, &reports);
         let refused = refused_members(&reports, &tag_prefix);
         let unproven = Unproven::panel(&reports);
@@ -543,7 +538,7 @@ impl Engine {
         name(&mut outcome);
         Ok(StepRun {
             record: Some(record),
-            start_failures,
+            site_failures,
             refused,
             unproven,
             outcome: outcome.outcome(),
@@ -567,14 +562,14 @@ impl Engine {
         // boundary beside it (design DD19); a panel step's aggregate
         // names none and carries none.
         let boundary = self.site_boundary(&at.label);
-        let start_failures = ran.start_failures.clone();
+        let site_failures = ran.site_failures.clone();
         let record = ran.record.clone();
         let StepVerdict::Goes(result) = self.step_result(run, at, ran, boundary, carried)? else {
             return Ok(StepVerdict::Ended);
         };
         let evidence = StepEvidence {
             record: record.as_ref(),
-            start_failures: &start_failures,
+            site_failures: &site_failures,
         };
         self.settle_result(run, at, result, boundary, carried, evidence)
     }
@@ -651,7 +646,7 @@ impl Engine {
                 } else {
                     ReplayBasis::WorktreeOnlyFailure
                 };
-                let mut payload = run.failed_payload(at, &error, &ran.start_failures);
+                let mut payload = run.failed_payload(at, &error, &ran.site_failures);
                 stamp_step_payload(&mut payload, &basis, ran.record.as_ref());
                 let terminal = self.step_terminal(run.effect_id, payload, &ran.refused, true)?;
                 let _ = self.end_failed::<()>(run, terminal.payload)?;
@@ -692,7 +687,7 @@ impl Engine {
         if let Some(problem) = vocabulary_problem(at.step, result) {
             let vocab = StepEvidence {
                 record: evidence.record,
-                start_failures: &[],
+                site_failures: &SiteFailures::default(),
             };
             return self.end_refused_step(run, at, carried, vocab, problem);
         }
@@ -895,7 +890,7 @@ impl Engine {
             self.append(EventType::EffectIndeterminate, payload, attempt)?;
             return Ok(StepVerdict::Ended);
         }
-        let mut payload = run.failed_payload(at, &refusal, evidence.start_failures);
+        let mut payload = run.failed_payload(at, &refusal, evidence.site_failures);
         stamp_step_payload(
             &mut payload,
             &ReplayBasis::WorktreeOnlyFailure,

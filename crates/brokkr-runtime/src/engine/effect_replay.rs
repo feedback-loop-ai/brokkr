@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 use super::dispatch::site_name;
 use super::payloads;
+use super::refusal_after_start::{self, Entry};
 use super::{
     failed_to_start, stamp_boundary, start_failure_fields, DriverRun, Engine, EngineError,
     Indeterminate, Selection, Unproven,
@@ -361,6 +362,7 @@ impl Engine {
         let cleanup_settled = matches!(report.cleanup, Cleanup::Settled);
         let accepted_key = report.accepted_idempotency_key.clone();
         let transport_limit_exceeded = report.transport_limit_exceeded;
+        let refusal_after_start = Entry::from_report(None, &report);
         self.stderr.active = Some(report.stderr);
 
         let ctx = AttemptReplayContext {
@@ -395,6 +397,7 @@ impl Engine {
                     refusal: report.refusal.as_deref(),
                     unproven,
                     start_failure,
+                    refusal_after_start,
                 };
                 self.conclude_single_non_succeeded(meta, classify_terminal(&ctx, input))
             }
@@ -406,6 +409,7 @@ impl Engine {
                     refusal: report.refusal.as_deref(),
                     unproven,
                     start_failure: false,
+                    refusal_after_start: None,
                 };
                 self.conclude_single_non_succeeded(
                     meta,
@@ -513,6 +517,7 @@ impl Engine {
                 refusal: None,
                 unproven: Unproven::Proven,
                 start_failure: false,
+                refusal_after_start: None,
             };
             engine.conclude_single_non_succeeded(
                 meta,
@@ -533,6 +538,9 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let (event_type, mut payload) =
             decision_terminal(meta.effect_id, meta.attempt_id, meta.unproven, decision);
+        if event_type == EventType::EffectFailed {
+            refusal_after_start::record(&mut payload, meta.refusal_after_start.as_slice());
+        }
         if event_type == EventType::EffectFailed && meta.start_failure {
             start_failure_fields(&mut payload, meta.selection, vec![None]);
             self.rate_limit_terminal(meta.effect_id, payload, meta.refusal)?
@@ -551,6 +559,7 @@ struct SingleTerminalMeta<'a> {
     refusal: Option<&'a brokkr_protocol::PreSessionRefusal>,
     unproven: Unproven,
     start_failure: bool,
+    refusal_after_start: Option<Entry>,
 }
 
 #[cfg(test)]

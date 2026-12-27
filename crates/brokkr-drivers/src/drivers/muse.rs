@@ -308,6 +308,7 @@ fn pre_session_refusal(
         stderr: String::new(),
         state: None,
         refusal: Some(refusal),
+        refusal_after_start: None,
         answer: None,
         launch: LaunchTerminal::Cold,
         result_exists: Some(false),
