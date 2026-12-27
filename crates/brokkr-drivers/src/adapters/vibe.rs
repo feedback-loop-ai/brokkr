@@ -28,6 +28,8 @@ mod fold;
 mod wire;
 
 #[cfg(test)]
+mod oidc_tests;
+#[cfg(test)]
 mod tests;
 
 const EXPORT_LIMIT: u64 = 4 * 1024 * 1024;
@@ -98,7 +100,8 @@ pub(crate) fn invoke(
     let (outcome, started) = track_launch(emit, |emit| {
         run_turn(&mut plan, ctx, observed_version, emit)
     });
-    if !started {
+    plan.absorb_oidc_masks(ctx);
+    let decline = if !started {
         let bindings = ctx.secrets.current();
         publish_decline(
             AdapterKind::Vibe,
@@ -107,10 +110,15 @@ pub(crate) fn invoke(
             &bindings,
             &mut *emit,
             TurnError::MaskedAddress,
-        )?;
-    }
-    ctx.secrets.verify_staged().map_err(TurnError::Staged)?;
+        )
+    } else {
+        Ok(())
+    };
+    let verified = ctx.secrets.verify_staged().map_err(TurnError::Staged);
+    plan.sync_oidc_reverted(ctx);
     plan.sync_refreshed_oidc();
+    decline?;
+    verified?;
     outcome
 }
 
@@ -127,6 +135,8 @@ fn run_turn(
         eprintln!("{}", decline_diagnostic(decline, &ctx.secrets.current()));
     }
     require_absent(ctx.input)?;
+    plan.prepare_oidc_for_turn(ctx);
+    let _oidc_watch = plan.start_oidc_watch();
     let bindings = ctx.secrets.current();
     let child = spawn_null_clean(CleanCommand {
         command: &plan.argv,
@@ -138,9 +148,12 @@ fn run_turn(
     let mut fold = Fold::new(&plan.session_id, plan.offered.as_deref(), &plan.seen_turns);
     let mut fault = None;
     let mut read = |fold: &mut Fold, bytes: &[u8]| {
+        plan.absorb_oidc_masks(ctx);
         let result = fold.read_settled(bytes, emit, &mut |turn_id| {
             plan.record_turn_id(turn_id).map_err(TurnError::from)
         });
+        plan.sync_oidc_reverted(ctx);
+        plan.sync_refreshed_oidc();
         match result {
             Ok(()) => Line::Read,
             Err(error) => {
@@ -150,6 +163,10 @@ fn run_turn(
         }
     };
     let turn = streamed_lines(child, &mut fold, &mut read, |_| false)?;
+    ctx.secrets.refresh();
+    plan.sync_oidc_reverted(ctx);
+    drop(_oidc_watch);
+    plan.absorb_oidc_masks(ctx);
     if let Some(error) = fault {
         return Err(error);
     }
@@ -168,7 +185,10 @@ fn settle_turn(
     // Authoritatively verify the staged credential before any child-derived
     // text is masked or printed, so a truncated refresh cannot leak a token
     // through a warning or stderr under the previous mask.
-    ctx.secrets.verify_staged().map_err(TurnError::Staged)?;
+    if let Err(err) = ctx.secrets.verify_staged() {
+        plan.sync_oidc_reverted(ctx);
+        return Err(TurnError::Staged(err));
+    }
     let stderr = {
         let bindings = ctx.secrets.current();
         masked_stderr(turn, &bindings)
