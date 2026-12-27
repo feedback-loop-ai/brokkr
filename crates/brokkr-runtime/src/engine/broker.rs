@@ -784,3 +784,17 @@ fn sealed(dir: &OwnedFd, name: &str, record: &impl Serialize) -> Result<String, 
     synced.or(Err(Unprovisioned::Write))?;
     Ok(canonical::sha256_bytes(&bytes))
 }
+
+#[cfg(test)]
+mod pin_conversion_tests {
+    use super::*;
+
+    #[test]
+    fn unprovisioned_converts_from_git_pin_error() {
+        let pin = hands::GitPinError::EntryChanged {
+            path: PathBuf::from(".git"),
+        };
+        let err: Unprovisioned = pin.into();
+        assert!(matches!(err, Unprovisioned::Git(_)));
+    }
+}

@@ -1815,3 +1815,156 @@ fn nested_new_gitlink_under_ignored_target_refuses_after_close_data_pair() {
         drop(dir);
     }
 }
+
+#[test]
+fn heads_pin_evidence_scripted_tree_missing_private_objects_and_step_span_refusal() {
+    use brokkr_hands::hands::corpus::stall_loose_objects;
+    use brokkr_hands::hands::{git_facts, BranchPolicy, CanonicalPath, GitPinError};
+
+    let fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let canon = CanonicalPath::of(&fixture.repo).unwrap();
+
+    let non_reg = super::pin_error_evidence(
+        GitPinError::NonRegularIndex {
+            path: canon.clone(),
+        },
+        super::ObservationStage::Close,
+    );
+    assert!(non_reg.contains("non_regular_index"), "{non_reg}");
+
+    let wt_cfg = super::pin_error_evidence(
+        GitPinError::WorktreeConfigEnabled {
+            path: canon.clone(),
+        },
+        super::ObservationStage::Arm,
+    );
+    assert!(wt_cfg.contains("worktree-config-enabled"), "{wt_cfg}");
+
+    let io_arm = super::pin_error_evidence(
+        GitPinError::Io {
+            path: canon.clone(),
+            kind: std::io::ErrorKind::PermissionDenied,
+            errno: Some(13),
+            detail: "denied".into(),
+        },
+        super::ObservationStage::Arm,
+    );
+    assert!(io_arm.contains("\"errno\":13"), "{io_arm}");
+
+    let io_close = super::pin_error_evidence(
+        GitPinError::Io {
+            path: canon,
+            kind: std::io::ErrorKind::Other,
+            errno: None,
+            detail: "io".into(),
+        },
+        super::ObservationStage::Close,
+    );
+    assert!(io_close.contains("\"end_unreadable\":true"), "{io_close}");
+
+    // Scripted tree read beside a pinned Git head returns Ok(None).
+    let (_dir, mut engine) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::AllGate,
+        single_body(vec!["true".into()]),
+    );
+    engine.spans.effect_pin = Some(engine.arm_span_checkout().unwrap());
+    engine.trees = super::TreeReads::Scripted(Box::new(|_| None));
+    assert_eq!(engine.observe_host_head().unwrap(), None);
+
+    // Private store with removed objects dir causes `current_tree` to return Ok(None).
+    let wt = fixture.root.join("linked-wt");
+    fixture.run(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "wt-missing",
+            wt.to_str().unwrap(),
+        ],
+    );
+    let (_dir2, mut engine2) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::AllGate,
+        single_body(vec!["true".into()]),
+    );
+    let staged = crate::engine::private_git::prepare_for_attempt(
+        &wt,
+        &git_facts(&wt).unwrap(),
+        "run-missing-objects",
+        BranchPolicy::AllowDetached,
+    )
+    .unwrap()
+    .unwrap();
+    let _ = std::fs::remove_dir_all(staged.1.store_path().join("objects"));
+    engine2.private_git = Some(staged);
+    assert!(engine2
+        .current_tree("0000000000000000000000000000000000000000")
+        .unwrap()
+        .is_none());
+
+    // `begin_step_span` abandons step and returns RefusedArm when `read_gate_start` fails.
+    let (_dir3, mut engine3) = engine_for_fixture(
+        &fixture,
+        Boundary::Namespace,
+        GateAssessment::AllGate,
+        single_body(vec!["true".into()]),
+    );
+    stall_loose_objects(&fixture.repo);
+    let refused = with_question_deadline(FIFO_QUESTION_DEADLINE, || {
+        engine3.begin_step_span(true, false)
+    });
+    assert!(refused.is_err());
+}
+
+#[test]
+fn sequence_panel_step_refuses_close_when_dot_git_changes_during_member() {
+    use crate::bundle::{Aggregate, Invocation, PanelMember, SeatClass, SequenceStep, StepBody};
+    use brokkr_core::findings::ResidualPair;
+
+    let fixture = Layout::Ordinary(Ordinary::Plain).build();
+    let probe = tempfile::tempdir().unwrap();
+    let marker = probe.path().join("ran");
+    let mut command = driver(&json!({"result": "clean"}));
+    command[2] = format!(
+        "set -e\nmv .git .git-moved\ncp -a .git-moved .git\ntouch '{}'\n{}",
+        marker.display(),
+        command[2]
+    );
+    let member = PanelMember {
+        name: "reviewer".into(),
+        role_path: std::path::PathBuf::from("roles/review.md"),
+        command,
+        candidates: Vec::new(),
+        written: Vec::new(),
+        class: SeatClass::Gate,
+        law: crate::bundle::MemberLaw::open(),
+    };
+    let body = SeatBody::Sequence {
+        steps: vec![SequenceStep {
+            name: "review".into(),
+            class: SeatClass::Gate,
+            body: StepBody::Invocation(Invocation::Panel {
+                members: vec![member],
+                aggregate: Aggregate::ReviewPanel,
+            }),
+            results: vec!["clean".into()],
+            ends_on: Vec::new(),
+            hard_results: Vec::new(),
+            residual: ResidualPair::declared_in::<&str>(&[]),
+            declares_change: false,
+        }],
+    };
+    let (_dir, mut engine) =
+        engine_for_fixture(&fixture, Boundary::Namespace, GateAssessment::AllGate, body);
+    let (events, parked) = drive_parked(&mut engine);
+    assert!(marker.exists());
+    assert_eq!(parked["reason"], "GATE-CHANGED-TREE");
+    assert!(events
+        .iter()
+        .any(|e| e.event_type == EventType::EffectIndeterminate));
+}

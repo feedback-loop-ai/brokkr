@@ -252,3 +252,77 @@ pub(in crate::engine) fn stamp_follow_ups(
         );
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::process::Command;
+
+    fn stamped(id: &str, file: &str, line: u64) -> Finding {
+        serde_json::from_value(json!({
+            "id": id,
+            "file": file,
+            "line": line,
+            "summary": "s",
+            "severity": "low",
+            "security": false,
+            "site": "a".repeat(64)
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn stamp_follow_ups_filters_out_already_reported_findings() {
+        let f1 = stamped("f1", "src/a.rs", 1);
+        let f2 = stamped("f2", "src/b.rs", 2);
+        let mut result = Map::new();
+        result.insert("findings".into(), serde_json::to_value([&f1]).unwrap());
+        stamp_follow_ups(&mut result, vec![f1, f2.clone()]);
+        assert_eq!(
+            result.get("follow_ups"),
+            Some(&serde_json::to_value([f2]).unwrap())
+        );
+    }
+
+    #[test]
+    fn locate_rejects_dot_path_segments_and_lines_past_new_file_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let run = |args: &[&str]| {
+            let status = Command::new("git")
+                .args(args)
+                .current_dir(repo)
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        };
+        run(&["init", "-q"]);
+        run(&["config", "user.name", "t"]);
+        run(&["config", "user.email", "t@example.invalid"]);
+        let rev_head = || {
+            let out = Command::new("git")
+                .args(["rev-parse", "HEAD"])
+                .current_dir(repo)
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_string()
+        };
+        std::fs::write(repo.join("a.rs"), "1\n2\n3\n4\n5\n").unwrap();
+        run(&["add", "a.rs"]);
+        run(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "one"]);
+        let since = rev_head();
+
+        std::fs::write(repo.join("a.rs"), "1\n2\n").unwrap();
+        run(&["add", "a.rs"]);
+        run(&["-c", "commit.gpgsign=false", "commit", "-q", "-m", "two"]);
+        let head = rev_head();
+
+        let mut objects = ObjectReader::new(repo, GitTrust::Ownership);
+        let bad_path = stamped("dot", "./a.rs", 1);
+        assert!(locate(&mut objects, &since, &head, &[], &bad_path).is_none());
+
+        let past_end = stamped("past", "a.rs", 4);
+        assert!(locate(&mut objects, &since, &head, &[], &past_end).is_none());
+    }
+}

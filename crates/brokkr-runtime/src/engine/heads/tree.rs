@@ -150,6 +150,14 @@ pub(super) fn read_private(
 ) -> Result<Option<Snapshot>, GitPinError> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
+    read_private_with_index_path(ctx, trust, index_path)
+}
+
+fn read_private_with_index_path(
+    ctx: &PrivateTreeContext<'_>,
+    trust: GitTrust,
+    index_path: PathBuf,
+) -> Result<Option<Snapshot>, GitPinError> {
     let _guard = TempIndexFile(index_path.clone());
     if copy_index(&index_path, ctx.index_bytes).is_err() {
         return Ok(None);

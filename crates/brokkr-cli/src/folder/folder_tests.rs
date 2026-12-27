@@ -906,3 +906,12 @@ fn workspace_secrets_returns_existing_candidate_and_bare_default() {
         bare.path().join(".forge/secrets.env")
     );
 }
+
+#[test]
+fn folder_error_preserves_pin_from_content_filter_error() {
+    let pin = brokkr_hands::hands::GitPinError::EntryChanged {
+        path: PathBuf::from(".git"),
+    };
+    let err: FolderError = brokkr_runtime::worktree::ContentFilterError::Pin(pin).into();
+    assert!(matches!(err, FolderError::Pin(_)), "{err:?}");
+}

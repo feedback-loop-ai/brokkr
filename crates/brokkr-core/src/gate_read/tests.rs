@@ -1200,3 +1200,53 @@ fn the_return_threshold_uses_the_lowest_backward_severity_rule() {
         Some(Severity::Critical)
     );
 }
+
+#[test]
+fn full_plan_place_findings_is_noop_and_record_validates_all_triggers_and_empty_paths() {
+    let full = GateReadPlan::Full {
+        trigger: WholeReadTrigger::FirstVisit,
+        since_head: None,
+        current_head: Some(HEAD_A.into()),
+        worktree_dirty: false,
+    };
+    assert_eq!(
+        full.clone()
+            .place_findings(None, |_| FindingPlacement::Unplaceable),
+        full
+    );
+
+    for (name, trigger) in [
+        ("clean_prior", WholeReadTrigger::CleanPrior),
+        ("standing_security", WholeReadTrigger::StandingSecurity),
+        ("unplaceable_finding", WholeReadTrigger::UnplaceableFinding),
+        ("outside_threshold", WholeReadTrigger::OutsideThreshold),
+        ("missing_prior_head", WholeReadTrigger::MissingPriorHead),
+        ("first_visit", WholeReadTrigger::FirstVisit),
+        ("unkeyed_result", WholeReadTrigger::UnkeyedResult),
+        ("unreadable_git", WholeReadTrigger::UnreadableGit),
+        ("ancestor_lost", WholeReadTrigger::AncestorLost),
+        ("worktree_dirty", WholeReadTrigger::WorktreeDirty),
+        ("delta_files_gt", WholeReadTrigger::DeltaFilesGt),
+        ("delta_touches", WholeReadTrigger::DeltaTouches),
+        ("delta_bytes_gt", WholeReadTrigger::DeltaBytesGt),
+        ("delta_incomplete", WholeReadTrigger::DeltaIncomplete),
+    ] {
+        assert_eq!(trigger.as_str(), name);
+        assert_eq!(trigger.to_string(), name);
+    }
+
+    let empty_path_delta = json!({
+        "gate_read": {
+            "mode": "delta",
+            "since_head": HEAD_A,
+            "current_head": HEAD_B,
+            "changed_files": [""],
+            "changed_files_total": 1,
+            "standing_findings": []
+        }
+    });
+    assert!(matches!(
+        GateReadRecord::read(&empty_path_delta),
+        Err(GateReadRecordError::Shape(_))
+    ));
+}

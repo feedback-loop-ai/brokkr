@@ -231,18 +231,16 @@ mod tests {
     #[test]
     fn ancestry_checks_merge_parents_once_and_refuses_a_missing_or_malformed_commit() {
         let ids = (0..5).map(|id| format!("{id:040x}")).collect::<Vec<_>>();
-        let [head, _, _, base, absent] = ids.as_slice() else {
-            unreachable!();
-        };
+        let (head, base, absent) = (&ids[0], &ids[3], &ids[4]);
+        let commits = [
+            commit(&ids[1..3]),
+            commit(&ids[3..4]),
+            commit(&ids[3..4]),
+            commit(&[]),
+        ];
         let read = |id: &str| {
             let at = ids.iter().position(|name| name == id)?;
-            match at {
-                0 => Some(commit(&ids[1..3])),
-                1 => Some(commit(&[])),
-                2 => Some(commit(&ids[3..4])),
-                3 => Some(commit(&[])),
-                _ => None,
-            }
+            commits.get(at).cloned()
         };
         assert!(proves_ancestry(base, head, read));
         assert!(!proves_ancestry(absent, head, read));

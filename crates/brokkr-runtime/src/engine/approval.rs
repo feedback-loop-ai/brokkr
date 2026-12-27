@@ -274,21 +274,7 @@ impl Engine {
             return Ok(true);
         }
         self.spans.abandon();
-        let (observed_commit, observed_tree, observed_desc) = match observed {
-            CandidateReading::Verified(live) => {
-                let desc = format!("commit {} (tree {})", live.head, live.tree);
-                (Some(live.head), Some(live.tree), desc)
-            }
-            CandidateReading::Unclean
-            | CandidateReading::OwnershipRefused
-            | CandidateReading::Unreadable => (None, None, "dirty worktree".to_string()),
-            CandidateReading::Unanswered(cause) => (
-                None,
-                None,
-                format!("a worktree git gave no answer of: {cause}"),
-            ),
-            CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
-        };
+        let (observed_commit, observed_tree, observed_desc) = describe_handoff_drift(observed);
         let reason = format!(
             "approval gate handoff refused on phase '{}': worktree drifted from consumed target commit {} (tree {}) to {observed_desc}",
             target.phase, target.scope.candidate_commit, target.scope.candidate_tree
@@ -380,5 +366,37 @@ impl Engine {
             &Park::new(reason, cause),
             json!({ "approval_gate": evidence }),
         )
+    }
+}
+
+fn describe_handoff_drift(observed: CandidateReading) -> (Option<String>, Option<String>, String) {
+    match observed {
+        CandidateReading::Verified(live) => {
+            let desc = format!("commit {} (tree {})", live.head, live.tree);
+            (Some(live.head), Some(live.tree), desc)
+        }
+        CandidateReading::Unclean
+        | CandidateReading::OwnershipRefused
+        | CandidateReading::Unreadable => (None, None, "dirty worktree".to_string()),
+        CandidateReading::Unanswered(cause) => (
+            None,
+            None,
+            format!("a worktree git gave no answer of: {cause}"),
+        ),
+        CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod drift_description_tests {
+    use super::*;
+
+    #[test]
+    fn describe_handoff_drift_formats_unanswered_reading() {
+        let (commit, tree, desc) = describe_handoff_drift(CandidateReading::Unanswered(
+            brokkr_hands::hands::Unanswered::Deadline,
+        ));
+        assert_eq!((commit, tree), (None, None));
+        assert!(desc.starts_with("a worktree git gave no answer of:"));
     }
 }

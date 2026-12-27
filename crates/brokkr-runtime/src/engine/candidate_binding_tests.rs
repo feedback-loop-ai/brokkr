@@ -645,3 +645,26 @@ fn shipping_when(dirty: bool) -> Value {
     }));
     table
 }
+
+#[test]
+fn candidate_reading_with_returns_unanswered_on_second_read() {
+    let mut calls = 0;
+    let reading = candidate_reading_with(
+        || {
+            calls += 1;
+            if calls == 1 {
+                GitCandidate::Present {
+                    head: "a".repeat(40),
+                    tree: "b".repeat(40),
+                }
+            } else {
+                GitCandidate::Unanswered(brokkr_hands::hands::Unanswered::Deadline)
+            }
+        },
+        || Ok(TreeReading::Clean),
+    );
+    assert_eq!(
+        reading,
+        CandidateReading::Unanswered(brokkr_hands::hands::Unanswered::Deadline)
+    );
+}

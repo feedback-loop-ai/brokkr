@@ -1579,4 +1579,107 @@ fn unpinnable_entry_refuses_and_unborn_repository_still_pins() {
     );
 }
 
+#[test]
+fn worktree_helpers_cover_unanswered_pin_preflight_and_ro_guard_mismatches() {
+    use brokkr_hands::hands::{corpus::stall_included_config, with_question_deadline, GitPins};
+    use std::os::unix::process::ExitStatusExt;
+    use std::process::{ExitStatus, Output};
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    std::fs::write(repo.join("tracked.txt"), "hello\n").unwrap();
+    let _head = git_commit(&repo, "base");
+
+    // 1. `resolve_checkout_pin` propagates Unanswered on a stalled included config.
+    let stalled_repo = dir.path().join("stalled");
+    std::fs::create_dir(&stalled_repo).unwrap();
+    std::fs::write(stalled_repo.join("a.txt"), "a\n").unwrap();
+    let _ = git_commit(&stalled_repo, "base");
+    let _fifo = stall_included_config(&stalled_repo);
+    let unanswered = with_question_deadline(crate::engine::tests::FIFO_QUESTION_DEADLINE, || {
+        resolve_checkout_pin(&stalled_repo, GitTrust::Ownership)
+    });
+    assert!(matches!(unanswered, Err(CheckoutError::Unanswered(_))));
+
+    // 2. `resolve_checkout_pin` refuses a `.git` dir with no worktree toplevel.
+    assert_eq!(
+        resolve_checkout_pin(&repo.join(".git"), GitTrust::Ownership),
+        Err(CheckoutError::Refused)
+    );
+
+    // 3. `preflight_pinned_tree` refuses missing toplevel and primary commondir.
+    let dot_git = repo.join(".git").canonicalize().unwrap();
+    let no_top = PinnedCheckout {
+        pins: GitPins::from_dirs(&repo, None, &dot_git, &dot_git),
+    };
+    assert_eq!(
+        preflight_pinned_tree(&repo, GitTrust::Ownership, &no_top),
+        Err(CheckoutError::Refused)
+    );
+
+    let pinned = resolve_checkout_pin(&repo, GitTrust::Ownership)
+        .unwrap()
+        .unwrap();
+    let other = dir.path().join("other");
+    std::fs::create_dir(&other).unwrap();
+    let other_canon = other.canonicalize().unwrap();
+    let repo_canon = repo.canonicalize().unwrap();
+
+    // 4. `same_canonical_dir` and `rev_parse_scoped` and `probe_missing_candidate_with`.
+    assert!(!same_canonical_dir(
+        Path::new("/nonexistent-slice-d"),
+        b"/nonexistent-slice-d"
+    ));
+    assert!(rev_parse_scoped(&repo, &["--git-dir"], GitTrust::Ownership)
+        .unwrap()
+        .is_some());
+    assert_eq!(
+        probe_missing_candidate_with(|_| Err(std::io::Error::other("boom"))),
+        MissingCandidateProbe::Unreadable
+    );
+
+    // 5. `classify_ro_guard_git_dirs` refuses failed output when enclosing_git is true.
+    let failed = Output {
+        status: ExitStatus::from_raw(128 << 8),
+        stdout: Vec::new(),
+        stderr: b"fatal: not a git repository\n".to_vec(),
+    };
+    assert!(classify_ro_guard_git_dirs(&repo_canon, true, Ok(failed)).is_err());
+
+    // 6. `git_dirs_for_ro_guard_with` refuses escaped toplevel and mismatched common_dir.
+    let ok_out = |path: &Path| {
+        Ok(Output {
+            status: ExitStatus::from_raw(0),
+            stdout: format!("{}\n", path.display()).into_bytes(),
+            stderr: Vec::new(),
+        })
+    };
+    let escaped = git_dirs_for_ro_guard_with(&repo_canon, |_, _| ok_out(&other_canon));
+    assert!(escaped.is_err());
+
+    let bad_common = git_dirs_for_ro_guard_with(&repo_canon, |_, specs| match specs {
+        ["--show-toplevel"] => ok_out(&repo_canon),
+        ["--path-format=absolute", "--git-dir"] => ok_out(&dot_git),
+        ["--path-format=absolute", "--git-common-dir"] => ok_out(&other_canon),
+        other => panic!("unexpected specs: {other:?}"),
+    });
+    assert!(bad_common.is_err());
+
+    // 7. `preflight_pinned_tree` refuses primary `.git/commondir` planted after pin.
+    std::fs::write(repo.join(".git/commondir"), "../other\n").unwrap();
+    assert_eq!(
+        preflight_pinned_tree(&repo, GitTrust::Ownership, &pinned),
+        Err(CheckoutError::Refused)
+    );
+    std::fs::remove_file(repo.join(".git/commondir")).unwrap();
+
+    // 8. `git_candidate_pinned` returns UnreadableTree when `.git` is removed.
+    std::fs::remove_dir_all(repo.join(".git")).unwrap();
+    assert_eq!(
+        git_candidate_pinned(&repo, GitTrust::Ownership, &pinned),
+        GitCandidate::UnreadableTree
+    );
+}
+
 mod stalled;

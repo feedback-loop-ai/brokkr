@@ -62,7 +62,7 @@ fn a_head_the_arm_cannot_read_refuses_the_arm() {
     let marker = probe.path().join("ran");
     let (_dir, mut engine) = gate_running(&fixture, &marker, "");
     let pin = engine.arm_span_checkout();
-    engine.spans.effect_pin = Some(pin.unwrap_or_else(|refused| panic!("{}", refused.error)));
+    engine.spans.effect_pin = Some(pin.expect("arm_span_checkout"));
     stall_branch(&fixture.repo);
     let (start, waited) = stalled(|| engine.read_gate_start());
     let refused = arm_refused_evidence(&start.unwrap_err());
@@ -103,10 +103,8 @@ fn a_head_the_close_cannot_read_settles_with_the_unanswered_cause() {
         .map(|event| event.payload["reason"].as_str().unwrap())
         .collect();
     let told = format!("GATE-CHANGED-TREE {unanswered};");
-    assert!(
-        matches!(settled[..], [reason] if reason.starts_with(&told)),
-        "{settled:?}"
-    );
+    assert_eq!(settled.len(), 1, "{settled:?}");
+    assert!(settled[0].starts_with(&told), "{settled:?}");
     assert!(marker.exists());
 }
 
@@ -175,7 +173,8 @@ fn a_tree_the_arm_cannot_read_refuses_the_arm() {
     let (events, parked) = driven(&mut engine);
     assert_eq!(parked["evidence"], unanswered);
     let started = |event: &brokkr_core::EventEnvelope| event.event_type == EventType::EffectStarted;
-    assert!(!events.iter().any(started) && !marker.exists());
+    assert!(!events.iter().any(started));
+    assert!(!marker.exists());
 }
 
 /// The close's tree is the first thing Git stalls on. Mutation: `gate_end`

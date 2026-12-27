@@ -89,6 +89,13 @@ server.wait()
 os.execv("/bin/sh", ["sh", "-c", driver_script])
 "#;
 
+fn check_boxed_ready(probe: Option<PathBuf>, required: bool, reason: &str) -> Option<PathBuf> {
+    if probe.is_none() {
+        brokkr_hands::hands::skip_boundary_proof(required, reason);
+    }
+    probe
+}
+
 fn namespace_bwrap() -> Option<PathBuf> {
     let probe = brokkr_hands::hands::require_bwrap().ok().filter(|bwrap| {
         Command::new(bwrap)
@@ -98,13 +105,11 @@ fn namespace_bwrap() -> Option<PathBuf> {
             .is_ok_and(|status| status.success())
     });
     let found = probe.filter(|_| std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_none());
-    if found.is_none() {
-        brokkr_hands::hands::skip_boundary_proof(
-            brokkr_hands::hands::boundary_evidence_required(),
-            "this environment cannot create a bubblewrap namespace",
-        );
-    }
-    found
+    check_boxed_ready(
+        found,
+        brokkr_hands::hands::boundary_evidence_required(),
+        "this environment cannot create a bubblewrap namespace",
+    )
 }
 
 fn brokkr_binary() -> Option<PathBuf> {
@@ -117,14 +122,31 @@ fn brokkr_binary() -> Option<PathBuf> {
 
 fn boxed_ready() -> Option<PathBuf> {
     namespace_bwrap()?;
-    let found = brokkr_binary();
-    if found.is_none() {
-        brokkr_hands::hands::skip_boundary_proof(
-            brokkr_hands::hands::boundary_evidence_required(),
-            "the brokkr binary is not built beside the runtime test executable",
-        );
+    check_boxed_ready(
+        brokkr_binary(),
+        brokkr_hands::hands::boundary_evidence_required(),
+        "the brokkr binary is not built beside the runtime test executable",
+    )
+}
+
+fn with_boxed_ready(run: impl FnOnce(PathBuf)) {
+    with_boxed_ready_using(boxed_ready(), run);
+}
+
+fn with_boxed_ready_using(brokkr: Option<PathBuf>, run: impl FnOnce(PathBuf)) {
+    if let Some(brokkr) = brokkr {
+        run(brokkr);
     }
-    found
+}
+
+#[test]
+fn boxed_ready_helpers_handle_absent_probe_and_missing_path() {
+    assert_eq!(check_boxed_ready(None, false, "absent"), None);
+    let mut ran = false;
+    with_boxed_ready_using(None, |_| ran = true);
+    assert!(!ran);
+    let missing = Path::new("/nonexistent-slice-d-boxed");
+    assert_eq!(maybe_canonical(missing), missing.to_path_buf());
 }
 
 /// A marker the boxed body writes inside the bound worktree, so its host
@@ -253,11 +275,11 @@ fn assert_settled(
     parked: &serde_json::Value,
     expected: &Path,
 ) {
+    let evidence = &parked["evidence"];
     assert_eq!(
-        parked["evidence"],
+        *evidence,
         json!({"direction_changed": canonical(expected)}),
-        "{}",
-        parked["evidence"]
+        "{evidence}"
     );
     assert_eq!(parked["reason"], "GATE-CHANGED-TREE");
     assert_eq!(parked["cause"]["kind"], "ruled");

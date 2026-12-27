@@ -218,3 +218,31 @@ fn each_refusal_says_what_refused_it_once() {
         assert_eq!(refusal.to_string(), text);
     }
 }
+
+#[test]
+fn bind_finding_input_accepts_clear_and_sufficient_residual_inputs() {
+    let low = [finding("low-one", "low", false)];
+    let medium = [finding("med-one", "medium", false)];
+    let sec = [finding("sec-one", "high", true)];
+
+    assert_eq!(
+        bind_finding_input(ResidualInput::MaxResidualSeverity, Declared::Clear, &low),
+        Ok(())
+    );
+    assert_eq!(
+        bind_finding_input(
+            ResidualInput::MaxResidualSeverity,
+            Declared::Severity(Severity::High),
+            &medium
+        ),
+        Ok(())
+    );
+    assert_eq!(
+        bind_finding_input(ResidualInput::HasSecurityResidual, Declared::Security, &sec),
+        Ok(())
+    );
+    assert_eq!(
+        bind_finding_input(ResidualInput::HasSecurityResidual, Declared::Clear, &medium),
+        Ok(())
+    );
+}

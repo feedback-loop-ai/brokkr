@@ -88,3 +88,38 @@ fn read_private_preflights_content_filters_before_private_diff() {
         "read_private's preflight must prevent the clean filter from running"
     );
 }
+
+#[test]
+fn read_flagged_file_treats_symlinked_parent_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let real = root.join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(real.join("f.txt"), b"hi").unwrap();
+    std::os::unix::fs::symlink(&real, root.join("link")).unwrap();
+    assert_eq!(
+        read_flagged_file(&root, b"link/f.txt"),
+        Some(FileReading::Missing)
+    );
+}
+
+#[test]
+fn read_private_returns_none_when_temp_index_cannot_be_created() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let ctx = PrivateTreeContext {
+        program: std::ffi::OsString::from("git"),
+        git_dir: root,
+        common_dir: root,
+        work_tree: root,
+        index_bytes: b"index",
+        objects_dir: root,
+        head_oid: "0000000000000000000000000000000000000000",
+    };
+    let bad_path = root.join("missing-dir/index.idx");
+    assert!(
+        read_private_with_index_path(&ctx, GitTrust::Ownership, bad_path)
+            .unwrap()
+            .is_none()
+    );
+}
