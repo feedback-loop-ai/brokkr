@@ -724,5 +724,5 @@ impl<'a> Observer<'a> {
 }
 
 #[cfg(test)]
-#[path = "tests_observe.rs"]
-mod tests_observe;
+#[path = "observe_tests.rs"]
+mod observe_tests;

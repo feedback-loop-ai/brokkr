@@ -684,5 +684,5 @@ fn decide_route_candidates(
 }
 
 #[cfg(test)]
-#[path = "direction/tests_direction.rs"]
-mod tests_direction;
+#[path = "direction/direction_tests.rs"]
+mod direction_tests;

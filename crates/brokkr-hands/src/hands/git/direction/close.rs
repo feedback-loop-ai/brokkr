@@ -459,5 +459,5 @@ pub(super) fn verify(manifest: &DirectionManifest) -> Result<(), GitPinError> {
 }
 
 #[cfg(test)]
-#[path = "tests_close.rs"]
-mod tests_close;
+#[path = "close_tests.rs"]
+mod close_tests;

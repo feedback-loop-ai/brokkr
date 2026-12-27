@@ -440,5 +440,5 @@ pub(super) fn add_global_destinations(
 }
 
 #[cfg(test)]
-#[path = "tests_report.rs"]
-mod tests_report;
+#[path = "report_tests.rs"]
+mod report_tests;
