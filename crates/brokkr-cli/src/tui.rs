@@ -164,6 +164,8 @@ mod movement;
 mod painter;
 mod panes;
 mod participant;
+#[cfg(test)]
+pub(crate) use participant::refused_lines;
 mod reader;
 mod recipe;
 mod seats;

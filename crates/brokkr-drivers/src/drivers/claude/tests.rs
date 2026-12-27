@@ -12,6 +12,7 @@ use super::{
     CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE, LANETALLY_SHAPE,
 };
 
+mod compatible_tests;
 mod resume_tests;
 use crate::adapter_data::AdapterKind;
 use crate::adapters::probe::ProbeAnswer;

@@ -141,6 +141,7 @@ pub(crate) fn fold_codex_row_with(
     RowOutcome {
         refusal,
         produced_result,
+        drift: None,
     }
 }
 

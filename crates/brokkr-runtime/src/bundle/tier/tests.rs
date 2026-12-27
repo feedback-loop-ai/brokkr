@@ -780,7 +780,7 @@ fn the_model_tier_is_a_closed_declaration_inside_the_models_map() {
     );
     assert_eq!(
         refused(json!({"id": "fresh-1", "tier": "provisional", "since": "0075"})),
-        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured")
+        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured, min_cli_version")
     );
     assert_eq!(
         refused(json!(7)),
@@ -1283,7 +1283,8 @@ fn the_qoder_example_declares_record_kinds_and_both_resume_shapes() {
                 crate::agents::ResumeIdentity::Measured {
                     version,
                     applies_to,
-                    wrapper_digest: None
+                    wrapper_digest: None,
+                    semver_compatible: false,
                 } if version == "1.2.1" && applies_to == "1.2.1"
             ),
             "{name}"
@@ -2170,7 +2171,7 @@ fn the_grok_example_is_provisional_and_never_admits_a_gate() {
         grok.models.keys().collect::<Vec<_>>()
     );
     assert_eq!(grok.judges, Vec::<String>::new());
-    assert_eq!(grok.hands, None);
+    assert_eq!(grok.hands, Some(Vec::new()));
     assert_eq!(grok.trust_tier, TrustTier::Untrusted);
     assert_eq!(
         example_argv(&workspace)[1..],
@@ -2187,6 +2188,17 @@ fn the_grok_example_is_provisional_and_never_admits_a_gate() {
         ]
     );
     provisional_office_refusals(&workspace, "grok-47", "grok");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn si2_admits_grok_in_the_boxed_shape_without_native_grants() {
+    let workspace = example_workspace("grok", "grok-47", true);
+    assert_boxed_hands_argv(
+        &workspace,
+        "grok",
+        &["-m", "grok-4.7", "--reasoning-effort", "high"],
+    );
 }
 
 #[test]

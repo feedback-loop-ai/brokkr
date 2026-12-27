@@ -310,11 +310,8 @@ fn sync_prefix_len(runs: &[String], cap: usize, wrapper: usize) -> usize {
 }
 
 fn is_transport_error(err: &StoreError) -> bool {
-    match err {
-        StoreError::Io(io) => io
-            .get_ref()
-            .and_then(|source| source.downcast_ref::<HttpStoreError>())
-            .is_some_and(|http| matches!(http, HttpStoreError::Transport { .. })),
-        _ => false,
-    }
+    matches!(
+        super::http_store_error(err),
+        Some(HttpStoreError::Transport { .. })
+    )
 }

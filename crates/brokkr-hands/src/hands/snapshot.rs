@@ -13,6 +13,13 @@
 //! re-verified via `file.metadata()?.file_type().is_file()` to close any
 //! FIFO-swap TOCTOU window.
 //!
+//! Entries that vanish (`ErrorKind::NotFound`) between directory listing and
+//! inspection/read (for example a background `git maintenance` removing
+//! `maintenance.lock` mid-walk, #1692; decision 0181) are treated as absent
+//! rather than failing the snapshot. Listing the checkout root itself, type
+//! swaps (`NotRegularFile`, `ELOOP`, `ENOTDIR`, `EINVAL`), all other I/O
+//! errors, and cross-snapshot disappearance still fail closed.
+//!
 //! Workspace entries and Git-integrity entries live in separate typed
 //! [`SnapshotKey`] namespaces so tracked files literally named
 //! `.git-worktree/...` or `.git-common/...` can never collide with Git
@@ -29,6 +36,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::{Dir, Mode, OFlags};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
@@ -37,7 +45,11 @@ pub use crate::hands::git::route::parse_gitfile_target;
 use git::snapshot_git_integrity;
 pub use git::SnapshotGitScope;
 #[cfg(test)]
-use git::{find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target};
+use git::{
+    find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target,
+    record_git_entry_meta, record_worktree_head_meta, snapshot_dot_git_meta,
+    snapshot_symlinked_dot_git_target, snapshot_symlinked_dot_git_target_meta,
+};
 
 /// Permission bits masked onto regular files, directories, and special files
 /// (user/group/other rwx + setuid/setgid/sticky).
@@ -73,6 +85,14 @@ fn io_err<T>(path: &Path, result: std::io::Result<T>) -> Result<T, SnapshotError
             path: path.to_path_buf(),
             source,
         }),
+    }
+}
+
+fn ignore_not_found<T>(result: Result<T, SnapshotError>) -> Result<Option<T>, SnapshotError> {
+    match result {
+        Ok(value) => Ok(Some(value)),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err),
     }
 }
 
@@ -433,7 +453,13 @@ pub fn snapshot_workspace_with_git_dirs(
             mode: root_meta.permissions().mode() & PERM_MODE_MASK,
         },
     );
-    walk_dir(workdir, Path::new(""), &rel_excludes, ledger, &mut entries)?;
+    let ctx = WalkContext {
+        root: workdir,
+        extra_excludes: &rel_excludes,
+        ledger,
+    };
+    let root_children = sorted_dir_names(workdir)?;
+    walk_dir_entries(&ctx, Path::new(""), root_children, &mut entries)?;
     snapshot_git_integrity(&resolved_root, git_scope, &mut entries)?;
     let root_sha256 = compute_root_sha256(&entries);
     Ok(WorkspaceSnapshot {
@@ -442,106 +468,130 @@ pub fn snapshot_workspace_with_git_dirs(
     })
 }
 
-fn sorted_dir_names(dir_path: &Path) -> Result<Vec<std::ffi::OsString>, SnapshotError> {
-    let read = io_err(dir_path, fs::read_dir(dir_path))?;
+struct WalkContext<'a> {
+    root: &'a Path,
+    extra_excludes: &'a [PathBuf],
+    ledger: Option<&'a Path>,
+}
+
+const ROOT_DIR_OPEN_FLAGS: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+const CHILD_DIR_OPEN_FLAGS: OFlags = ROOT_DIR_OPEN_FLAGS.union(OFlags::NOFOLLOW);
+
+fn sorted_dir_names_with_flags(
+    dir_path: &Path,
+    flags: OFlags,
+) -> Result<Vec<std::ffi::OsString>, SnapshotError> {
+    let fd = io_err(
+        dir_path,
+        rustix::fs::open(dir_path, flags, Mode::empty()).map_err(std::io::Error::from),
+    )?;
+    let dir = io_err(dir_path, Dir::new(fd).map_err(std::io::Error::from))?;
     let mut children = Vec::new();
-    for entry in read {
-        let entry = io_err(dir_path, entry)?;
-        children.push(entry.file_name());
+    for entry in dir {
+        let entry = io_err(dir_path, entry.map_err(std::io::Error::from))?;
+        let bytes = entry.file_name().to_bytes();
+        if matches!(bytes, b"." | b"..") {
+            continue;
+        }
+        children.push(OsStr::from_bytes(bytes).to_os_string());
     }
     children.sort();
     Ok(children)
 }
 
-/// The one workspace tree traversal: every entry not excluded by the top-level
-/// `.git` rule or `extra_excludes`, calling `visit` and descending only when
-/// `visit` says to and `skip_dir` does not skip the directory. Both the
-/// snapshot walk and the nested `.git` walk use this, so there is one walker.
-fn walk_workspace(
-    root: &Path,
+fn sorted_dir_names(dir_path: &Path) -> Result<Vec<std::ffi::OsString>, SnapshotError> {
+    sorted_dir_names_with_flags(dir_path, ROOT_DIR_OPEN_FLAGS)
+}
+
+/// List a walked subdirectory without following symlinks (`O_RDONLY | O_DIRECTORY |
+/// O_NOFOLLOW | O_CLOEXEC`) so swapping a directory mid-walk for either a dangling
+/// or live symlink fails closed with `ELOOP`/`ENOTDIR`, while a truly vanished
+/// directory (`ENOENT`) counts as absent (#1692; decision 0181).
+fn optional_sorted_dir_names(
+    dir_path: &Path,
+) -> Result<Option<Vec<std::ffi::OsString>>, SnapshotError> {
+    ignore_not_found(sorted_dir_names_with_flags(dir_path, CHILD_DIR_OPEN_FLAGS))
+}
+
+fn walk_dir_entries(
+    ctx: &WalkContext<'_>,
     rel: &Path,
-    extra_excludes: &[PathBuf],
-    skip_dir: &mut dyn FnMut(&Path, &Path) -> bool,
-    visit: &mut dyn FnMut(&Path, &Path, &fs::Metadata) -> Result<bool, SnapshotError>,
+    children: Vec<std::ffi::OsString>,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    let dir_path = if rel.as_os_str().is_empty() {
-        root.to_path_buf()
-    } else {
-        root.join(rel)
-    };
-    for name in sorted_dir_names(&dir_path)? {
+    for name in children {
         let child_rel = rel.join(&name);
-        if is_excluded_rel(&child_rel, extra_excludes) {
+        if is_excluded_rel(&child_rel, ctx.extra_excludes) {
             continue;
         }
-        let child_abs = root.join(&child_rel);
-        let meta = io_err(&child_abs, fs::symlink_metadata(&child_abs))?;
-        if meta.file_type().is_dir() && skip_dir(&child_abs, &child_rel) {
+        let child_abs = ctx.root.join(&child_rel);
+        let Some(meta) = optional_symlink_metadata(&child_abs)? else {
             continue;
+        };
+        record_workspace_entry(ctx, &child_rel, &child_abs, &meta, entries)?;
+    }
+    Ok(())
+}
+
+fn record_workspace_entry(
+    ctx: &WalkContext<'_>,
+    child_rel: &Path,
+    child_abs: &Path,
+    meta: &fs::Metadata,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    if meta.file_type().is_dir() {
+        let Some(children) = optional_sorted_dir_names(child_abs)? else {
+            return Ok(());
+        };
+        if ctx.ledger.and_then(Path::parent) != Some(child_rel) {
+            entries.insert(
+                SnapshotKey::Workspace(child_rel.to_path_buf()),
+                EntryDigest::Directory {
+                    mode: meta.permissions().mode() & PERM_MODE_MASK,
+                },
+            );
         }
-        let descend = visit(&child_abs, &child_rel, &meta)?;
-        if meta.file_type().is_dir() && descend {
-            walk_workspace(root, &child_rel, extra_excludes, skip_dir, visit)?;
+        walk_dir_entries(ctx, child_rel, children, entries)?;
+    } else if ctx.ledger != Some(child_rel) || !meta.is_file() {
+        if let Some(digest) = optional_hash_entry(child_abs, meta)? {
+            entries.insert(SnapshotKey::Workspace(child_rel.to_path_buf()), digest);
         }
     }
     Ok(())
 }
 
-fn walk_dir(
-    root: &Path,
-    rel: &Path,
-    extra_excludes: &[PathBuf],
-    ledger: Option<&Path>,
-    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
-) -> Result<(), SnapshotError> {
-    let mut visit = |child_abs: &Path, child_rel: &Path, meta: &fs::Metadata| {
-        if meta.file_type().is_dir() {
-            if ledger.and_then(Path::parent) != Some(child_rel) {
-                entries.insert(
-                    SnapshotKey::Workspace(child_rel.to_path_buf()),
-                    EntryDigest::Directory {
-                        mode: meta.permissions().mode() & PERM_MODE_MASK,
-                    },
-                );
-            }
-        } else if ledger != Some(child_rel) || !meta.is_file() {
-            let digest = hash_entry(child_abs, meta)?;
-            entries.insert(SnapshotKey::Workspace(child_rel.to_path_buf()), digest);
-        }
-        Ok(true)
-    };
-    walk_workspace(root, rel, extra_excludes, &mut |_, _| false, &mut visit)
-}
-
 fn optional_symlink_metadata(path: &Path) -> Result<Option<fs::Metadata>, SnapshotError> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => Ok(Some(meta)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(SnapshotError::Io {
-            path: path.to_path_buf(),
-            source,
-        }),
-    }
+    ignore_not_found(io_err(path, fs::symlink_metadata(path)))
 }
 
-fn hash_entry(abs: &Path, meta: &fs::Metadata) -> Result<EntryDigest, SnapshotError> {
+fn optional_hash_entry(
+    abs: &Path,
+    meta: &fs::Metadata,
+) -> Result<Option<EntryDigest>, SnapshotError> {
     let file_type = meta.file_type();
     if file_type.is_symlink() {
-        let target = io_err(abs, fs::read_link(abs))?;
-        return Ok(EntryDigest::Symlink {
+        let Some(target) = ignore_not_found(io_err(abs, fs::read_link(abs)))? else {
+            return Ok(None);
+        };
+        return Ok(Some(EntryDigest::Symlink {
             target_sha256: sha256_slice(target.as_os_str().as_bytes()),
-        });
+        }));
     }
     let mode = meta.permissions().mode() & PERM_MODE_MASK;
     if file_type.is_file() {
-        let sha256 = sha256_file(abs)?;
-        return Ok(EntryDigest::Regular { sha256, mode });
+        let Some(sha256) = ignore_not_found(sha256_file(abs))? else {
+            return Ok(None);
+        };
+        return Ok(Some(EntryDigest::Regular { sha256, mode }));
     }
-    Ok(EntryDigest::Special {
+    Ok(Some(EntryDigest::Special {
         kind: special_kind(file_type),
         mode,
         rdev: meta.rdev(),
-    })
+    }))
 }
 
 fn sha256_slice(bytes: &[u8]) -> String {
@@ -578,23 +628,12 @@ fn open_regular_file(path: &Path) -> Result<(fs::File, fs::Metadata), SnapshotEr
     Ok((file, meta))
 }
 
-fn read_regular_file_with_mode(path: &Path) -> Result<(Vec<u8>, u32), SnapshotError> {
-    let (mut file, meta) = open_regular_file(path)?;
-    let mut bytes = Vec::new();
-    io_err(path, file.read_to_end(&mut bytes))?;
-    Ok((bytes, meta.permissions().mode() & PERM_MODE_MASK))
-}
-
 fn read_optional_file(
     path: &Path,
     skip_dir: bool,
 ) -> Result<Option<(Vec<u8>, u32)>, SnapshotError> {
-    let (mut file, meta) = match open_no_follow(path) {
-        Ok(opened) => opened,
-        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::NotFound => {
-            return Ok(None);
-        }
-        Err(err) => return Err(err),
+    let Some((mut file, meta)) = ignore_not_found(open_no_follow(path))? else {
+        return Ok(None);
     };
     if skip_dir && meta.file_type().is_dir() {
         return Ok(None);
@@ -655,7 +694,3 @@ fn compute_root_sha256(entries: &BTreeMap<SnapshotKey, EntryDigest>) -> String {
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "snapshot_coverage_tests.rs"]
-mod coverage_c_tests;

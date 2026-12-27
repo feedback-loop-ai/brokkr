@@ -8,7 +8,8 @@ use serde_json::Value;
 
 use super::super::Ident;
 use super::{
-    codex_class, codex_error, exhausted_reset, reset_windows, system_time_nanos, Now, Row,
+    codex_class, codex_error, codex_terminal_error, exhausted_reset, reset_windows,
+    system_time_nanos, Now, Row,
 };
 use crate::secret::BoundSecret;
 use crate::{PreSessionRefusal, RefusalClass};
@@ -190,6 +191,29 @@ pub(in crate::adapters) fn codex_thread_refusal(
         .and_then(|now| exhausted_reset(now, &resets))
         .or(refusal.retry_after_seconds());
     Some(refusal.with_retry_after_seconds(wait))
+}
+
+/// Only the rollout's last row can end a candidate after work.
+pub(in crate::adapters) fn codex_terminal_refusal(
+    body: &str,
+    since_nanos: i128,
+    bindings: &[BoundSecret],
+) -> Option<PreSessionRefusal> {
+    let raw = serde_json::from_str::<Value>(body.lines().next_back()?).ok()?;
+    let row = Row::new(&raw, bindings);
+    if !matches!(row.kind("/type", ENVELOPES), Some(Envelope::EventMsg))
+        || row.since("/timestamp", since_nanos) != Some(true)
+    {
+        return None;
+    }
+    let payload = row.at("/payload")?;
+    if !matches!(payload.kind("/type", EVENT_MSGS), Some(EventMsg::Complete))
+        || !payload.has("/last_agent_message")
+        || payload.present("/last_agent_message")
+    {
+        return None;
+    }
+    codex_terminal_error(&payload.at("/error")?)
 }
 
 /// Whether a row is at or after the start; an untimed row is read, never assumed history.
@@ -429,6 +453,17 @@ pub(in crate::adapters) fn thread_header(
     bindings: &[BoundSecret],
 ) -> Option<()> {
     let body = std::fs::read_to_string(path).ok()?;
+    thread_header_in(&body, path, announced, workdir, since_nanos, bindings)
+}
+
+pub(in crate::adapters) fn thread_header_in(
+    body: &str,
+    path: &Path,
+    announced: Option<&Ident>,
+    workdir: &str,
+    since_nanos: i128,
+    bindings: &[BoundSecret],
+) -> Option<()> {
     let raw = serde_json::from_str::<Value>(body.lines().next()?).ok()?;
     let row = Row::new(&raw, bindings);
     if !matches!(row.kind("/type", ENVELOPES), Some(Envelope::Header)) {

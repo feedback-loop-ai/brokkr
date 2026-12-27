@@ -149,3 +149,58 @@ fn the_next_opencode_visit_does_not_wait_for_an_inherited_directory_descriptor()
     contended();
     drop(next);
 }
+
+#[test]
+fn opencode_cold_kept_store_failure_reports_kept_store_and_follows_no_link() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let attempt = durable_attempt(&root);
+    let durable = DurableHome::open(&attempt).unwrap();
+    durable
+        .check_site_for_launch(LaunchError::KeptSite)
+        .unwrap();
+
+    fs::set_permissions(&attempt, fs::Permissions::from_mode(0o500)).unwrap();
+    let unwritable = Store::cold(Some(&durable), &root);
+    fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700)).unwrap();
+    let Err(ref error @ LaunchError::KeptStore(ref cause)) = unwritable else {
+        panic!("expected LaunchError::KeptStore for an unwritable site");
+    };
+    assert_eq!(cause.kind(), io::ErrorKind::PermissionDenied);
+    assert_eq!(
+        error.to_string(),
+        format!("opencode could not open the kept session store: {cause}")
+    );
+
+    let elsewhere = root.join("elsewhere");
+    fs::create_dir(&elsewhere).unwrap();
+    let moved = root.join("moved-site");
+    for component in [
+        attempt.parent().unwrap().parent().unwrap(),
+        attempt.parent().unwrap(),
+        attempt.as_path(),
+    ] {
+        fs::rename(component, &moved).unwrap();
+        symlink(&elsewhere, component).unwrap();
+        let linked = Store::cold(Some(&durable), &root);
+        fs::remove_file(component).unwrap();
+        fs::rename(&moved, component).unwrap();
+        let Err(ref error @ LaunchError::KeptStore(ref cause)) = linked else {
+            panic!(
+                "expected LaunchError::KeptStore for planted link at {}",
+                component.display()
+            );
+        };
+        assert!(matches!(
+            cause.raw_os_error(),
+            Some(libc::ENOTDIR | libc::ELOOP)
+        ));
+        assert_eq!(
+            error.to_string(),
+            format!("opencode could not open the kept session store: {cause}")
+        );
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+    }
+}

@@ -788,13 +788,13 @@ fn the_host_is_the_home_and_binary_it_is_given_canonical() {
     let fixture = Fixture::inline();
     let spelled = fixture.root.join("work/../home");
     let bootstrap = fixture.root.join("opt/docs/bin/../bin/server");
-    let host = Host::of(homed(spelled), Ok(bootstrap));
+    let host = Host::of(Host::home(homed(spelled)), Ok(bootstrap));
     let server = PathBuf::from(fixture.server());
     let expected = Host {
         bootstrap: server.clone(),
         ..fixture.host()
     };
-    assert_eq!(host, Ok(expected));
+    assert_eq!(host, Ok(expected.clone()));
     let unread = || Err(std::io::Error::other("no binary"));
     let mut foreign = fixture.root.join("home").into_os_string().into_vec();
     foreign.extend_from_slice(b"/\xff");
@@ -808,9 +808,13 @@ fn the_host_is_the_home_and_binary_it_is_given_canonical() {
         homed(OsString::from_vec(foreign)),
     ];
     for home in homes {
-        assert_eq!(Host::of(home, Ok(server.clone())), Err(Unprovisioned::Root));
+        assert_eq!(
+            Host::of(Host::home(home), Ok(server.clone())),
+            Err(Unprovisioned::Root)
+        );
     }
-    let home = homed(fixture.root.join("home"));
+    let home = Host::home(homed(fixture.root.join("home")));
+    assert_eq!(home, Some(expected.home));
     assert_eq!(Host::of(home, unread()), Err(Unprovisioned::Bootstrap));
 }
 

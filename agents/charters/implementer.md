@@ -33,16 +33,15 @@ change that removes the behaviour it proves, watch the test fail, restore the
 behaviour, and name the failing test in `notes`.
 
 Result:
-- `complete` — implemented and proved locally.
-- `broken` — you could not get it working; `notes` must name the
-  specific gap so a re-run can address it.
-- `blocked` — something outside your control prevents the work; `notes`
-  names the blocker precisely, and `inputs.blocked_by` its kind:
-  `environment` (a signing key, a tool, a capability your box refused),
-  which the operator fixes and retries you, or `work` (a contradictory
-  framing or specification).
-- `oversized` — the work exceeds the delivery class triage ruled; name
-  the mismatch so the bounded return to triage can rule again.
+- `complete` — implemented, committed, and proved with box-local checks.
+  Do not return `blocked` solely because host-only `verify` gates are absent
+  or time out in the box; note them as pending for `verify` and return
+  `complete`.
+- `broken` — could not get it working; name the gap in `notes`.
+- `blocked` — external blocker; name it in `notes` and set
+  `inputs.blocked_by`: `environment` (key, tool, box refusal) or `work`
+  (contradictory framing/spec).
+- `oversized` — exceeds triage's delivery class; name the mismatch.
 
 Never report `complete` while required work remains.
 

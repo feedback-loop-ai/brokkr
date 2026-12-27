@@ -403,7 +403,8 @@ fn the_shipped_codex_resume_version_keeps_the_row_unchanged_with_a_leading_banne
     assert_eq!(
         row,
         "ok       codex: codex-cli 0.166.0 · serves astra (gpt-6.3-astra), \
-         luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)"
+         luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra)\n\
+         warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (installed 0.166.0)"
     );
 }
 
@@ -422,7 +423,8 @@ fn an_unmeasured_codex_version_warns_and_names_both_measured_versions() {
         format!(
             "warn     codex: codex-cli 0.159.0 · serves astra (gpt-6.3-astra), \
          luna (gpt-6-luna), sol (gpt-6.2-sol), terra (gpt-6.1-terra) · \
- observed 0.159.0 differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)"
+ observed 0.159.0 differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)\n\
+warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (installed 0.159.0)"
         )
     );
 }
@@ -546,7 +548,8 @@ fn cannot_be_compared_covers_single_non_version_and_mixed_version_and_non_versio
         row,
         format!(
             "warn     codex: 0.164.0 · {codex_serves} · \
- observed '0.164.0' cannot be compared: the record's measured version is not a version number"
+ observed '0.164.0' cannot be compared: the record's measured version is not a version number\n\
+warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (installed 0.164.0)"
         )
     );
 
@@ -573,7 +576,7 @@ fn cannot_be_compared_covers_single_non_version_and_mixed_version_and_non_versio
         assert_eq!(
             row,
             format!(
-                "warn     codex: 0.2.1.4 · {codex_serves} · observed '0.2.1.4' cannot be compared with measured '0.164.0' and {suffix}"
+                "warn     codex: 0.2.1.4 · {codex_serves} · observed '0.2.1.4' cannot be compared with measured '0.164.0' and {suffix}\nwarn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (observed '0.2.1.4' cannot be compared)"
             )
         );
     }
@@ -651,7 +654,9 @@ fn providers_with_no_shapes_or_missing_binary_stay_unchanged_and_tokenless_answe
         row,
         format!(
             "warn     codex: codex-dev-build · {codex_serves} · \
-             no version could be read from the binary's answer"
+             no version could be read from the binary's answer\n\
+             warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later \
+             (no version could be read from the binary's answer)"
         )
     );
 
@@ -932,7 +937,8 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)",
+            "warn     codex: {} 0.164.0 · {codex_serves} · observed 0.164.0-beta differs from measured {CODEX_MEASURED_VERSIONS} (same major, compatible)\n\
+warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (installed 0.164.0-beta)",
             "a".repeat(4088)
         )
     );
@@ -946,7 +952,7 @@ fn real_fake_binary_answers_longer_than_read_cap_match_drivers() {
     assert_eq!(
         row,
         format!(
-            "warn     codex: 0.164.0 · {codex_serves} · no version could be read from the binary's answer"
+            "warn     codex: 0.164.0 · {codex_serves} · no version could be read from the binary's answer\nwarn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later (no version could be read from the binary's answer)"
         )
     );
 
@@ -1080,4 +1086,206 @@ fn qoder_1_1_101_is_a_drift_warning_not_a_refusal() {
         "a different major is the unhealthy row, not 1.1.101"
     );
     assert!(major.starts_with("MISSING  qoder: 2.0.0"), "{major}");
+}
+
+/// Issue #1715: `brokkr doctor` warns when the installed Codex CLI is older
+/// than a model's declared `min_cli_version` floor (Astra 6.3 needs 0.177.1),
+/// naming the alias, model id, floor and installed version without failing
+/// health, and stays silent on the floor once the installed version meets it.
+#[test]
+fn shipped_codex_warns_below_astra_cli_floor_and_is_silent_at_or_above_it() {
+    let codex = shipped_adapter("codex");
+    let codex_serves = serves(&codex);
+    assert_eq!(
+        codex
+            .model_min_cli_versions
+            .get("astra")
+            .map(String::as_str),
+        Some("0.177.1")
+    );
+
+    type ProbeCase<'a> = (&'a str, &'a str, fn(&str) -> Probe);
+    let older: [ProbeCase<'_>; 3] = [
+        ("codex-cli 0.174.0", "0.174.0", |_| {
+            Probed::Answered("codex-cli 0.174.0".into()).into()
+        }),
+        ("codex-cli 0.177.0", "0.177.0", |_| {
+            Probed::Answered("codex-cli 0.177.0".into()).into()
+        }),
+        ("codex-cli 0.177.1-rc.1", "0.177.1-rc.1", |_| {
+            Probed::Answered("codex-cli 0.177.1-rc.1".into()).into()
+        }),
+    ];
+    for (banner, installed, probe) in older {
+        let (row, healthy, presence) = run_provider(&codex, probe, no_composite);
+        assert!(healthy, "{banner} must warn, not fail health");
+        assert_eq!(presence, Presence::Available);
+        assert_eq!(
+            row,
+            format!(
+                "warn     codex: {banner} · {codex_serves} · observed {installed} differs from \
+                 measured {CODEX_MEASURED_VERSIONS} (same major, compatible)\n\
+                 warn     codex: astra (gpt-6.3-astra) needs CLI 0.177.1 or later \
+                 (installed {installed})"
+            )
+        );
+    }
+
+    let meets: [ProbeCase<'_>; 3] = [
+        ("codex-cli 0.177.1", "0.177.1", |_| {
+            Probed::Answered("codex-cli 0.177.1".into()).into()
+        }),
+        ("codex-cli 0.177.1+build.2", "0.177.1+build.2", |_| {
+            Probed::Answered("codex-cli 0.177.1+build.2".into()).into()
+        }),
+        ("codex-cli 0.177.3", "0.177.3", |_| {
+            Probed::Answered("codex-cli 0.177.3".into()).into()
+        }),
+    ];
+    for (banner, installed, probe) in meets {
+        let (row, healthy, presence) = run_provider(&codex, probe, no_composite);
+        assert!(healthy, "{banner}");
+        assert_eq!(presence, Presence::Available);
+        assert_eq!(
+            row,
+            format!(
+                "warn     codex: {banner} · {codex_serves} · observed {installed} differs from \
+                 measured {CODEX_MEASURED_VERSIONS} (same major, compatible)"
+            )
+        );
+    }
+}
+
+/// Issue #1715: per-model CLI version floors also fire on an adapter with no
+/// measured MCP shapes (including a blank-first-line `--version` banner), in
+/// alias order, only for models whose floor exceeds the installed version, and
+/// with control characters in the concrete model id escaped through `Safe`.
+fn floor_only_adapter() -> Adapter {
+    let mut adapter = shipped_adapter("codex");
+    adapter.mcp = McpSupport::Legacy { flag: None };
+    adapter.models = BTreeMap::from([
+        ("alpha".into(), "model-alpha\u{1b}[2J".into()),
+        ("beta".into(), "model-beta".into()),
+        ("gamma".into(), "model-gamma".into()),
+    ]);
+    adapter.model_min_cli_versions = BTreeMap::from([
+        ("alpha".into(), "0.177.1".into()),
+        ("beta".into(), "0.174.0".into()),
+    ]);
+    adapter
+}
+
+fn run_real_fake_adapter(
+    mut adapter: Adapter,
+    dir: &Path,
+    name: &str,
+    raw_stdout: &[u8],
+) -> (String, bool, Presence, PathBuf) {
+    let payload = dir.join(format!("{name}.bin"));
+    std::fs::write(&payload, raw_stdout).unwrap();
+    let bin = stage_fake_binary(
+        dir,
+        name,
+        &format!("#!/bin/sh\ncat '{}'\n", payload.display()),
+    );
+    adapter.binary = bin.display().to_string();
+    let (row, healthy, presence) = run_provider(&adapter, tool_probed, no_composite);
+    (row, healthy, presence, bin)
+}
+
+#[test]
+fn model_cli_floors_work_without_measured_shapes_and_escape_model_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let (row, healthy, presence, _) = run_real_fake_adapter(
+        floor_only_adapter(),
+        dir.path(),
+        "blank-floor",
+        b"\n0.174.0\n",
+    );
+    assert!(healthy);
+    assert_eq!(presence, Presence::Available);
+    assert!(!row.contains('\u{1b}'), "{row:?}");
+    assert_eq!(
+        row,
+        "ok       codex: 0.174.0 · serves alpha (model-alpha[2J), beta (model-beta), \
+         gamma (model-gamma)\n\
+         warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later (installed 0.174.0)"
+    );
+}
+
+/// Proposed decision 0185: floor-only adapters downgrade blank, tokenless
+/// `--version` answers to `Probed::Silent` (never emitting a version-less `ok`
+/// row), and emit floor warnings on both incomparable (`CannotCompare`) and
+/// unreadable (`token == None`) versions, including when a non-semver measured
+/// shape matches the observed banner.
+#[test]
+fn floor_only_blank_tokenless_downgrades_to_silent_and_unverifiable_versions_warn() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapter = floor_only_adapter();
+    let floor_serves = "serves alpha (model-alpha[2J), beta (model-beta), gamma (model-gamma)";
+
+    for (name, raw) in [
+        ("blank-nl", &b"\n"[..]),
+        ("blank-spaces", &b"   \n"[..]),
+        ("blank-tokenless-line", &b"\nno-version-here\n"[..]),
+    ] {
+        let (row, healthy, presence, bin) =
+            run_real_fake_adapter(adapter.clone(), dir.path(), name, raw);
+        assert!(healthy, "{name}");
+        assert_eq!(presence, Presence::Available, "{name}");
+        assert_eq!(
+            row,
+            format!(
+                "warn     codex: binary '{}' found at '{}', and its version probe printed no version · {floor_serves}",
+                bin.display(),
+                bin.display()
+            ),
+            "{name}"
+        );
+    }
+
+    let assert_unverifiable =
+        |adapter: Adapter, name: &str, raw: &[u8], banner: &str, reason: &str| {
+            let (row, healthy, presence, _) = run_real_fake_adapter(adapter, dir.path(), name, raw);
+            assert!(healthy, "{name}");
+            assert_eq!(presence, Presence::Available, "{name}");
+            assert_eq!(
+                row,
+                format!(
+                    "ok       codex: {banner} · {floor_serves}\n\
+                     warn     codex: alpha (model-alpha[2J) needs CLI 0.177.1 or later ({reason})\n\
+                     warn     codex: beta (model-beta) needs CLI 0.174.0 or later ({reason})"
+                ),
+                "{name}"
+            );
+        };
+
+    // Floor-only adapter with non-semver token (`0.174` -> CannotCompare) warns per floor.
+    assert_unverifiable(
+        adapter.clone(),
+        "short-ver",
+        b"mytool 0.174\n",
+        "mytool 0.174",
+        "observed '0.174' cannot be compared",
+    );
+
+    // Floor-only adapter with non-blank tokenless banner (`mytool dev`) warns per floor.
+    assert_unverifiable(
+        adapter.clone(),
+        "dev-ver",
+        b"mytool dev\n",
+        "mytool dev",
+        "no version could be read from the binary's answer",
+    );
+
+    // Matching non-semver measured shape (`0.174`) leaves the provider row `ok`,
+    // yet declared floors still warn on `CannotCompare`.
+    let non_semver_measured = with_measured_versions(adapter, &["0.174"]);
+    assert_unverifiable(
+        non_semver_measured,
+        "matching-non-semver",
+        b"mytool 0.174\n",
+        "mytool 0.174",
+        "observed '0.174' cannot be compared",
+    );
 }

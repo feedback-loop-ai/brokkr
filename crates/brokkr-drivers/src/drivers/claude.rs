@@ -26,6 +26,10 @@ use crate::overrides::Override;
 use crate::transcript::Transcript;
 use crate::PreSessionRefusal;
 
+mod restrictions;
+use restrictions::BoxedRestrictions;
+pub(crate) use restrictions::RestrictionDrift;
+
 #[cfg(test)]
 pub(crate) const CLAUDE_SHAPE: &str = ClaudeRejoinStanding::BoxedNamespace.resume_shape();
 #[cfg(test)]
@@ -263,6 +267,8 @@ fn claude_rejoin_standing(input: &Value) -> Option<ClaudeRejoinStanding> {
 struct ClaudeStream {
     transcript: Transcript,
     fold: ClaudeFold,
+    /// The check a boxed rejoin on an unmeasured version is held to.
+    restrictions: Option<BoxedRestrictions>,
 }
 
 impl HarnessDriver for ClaudeDriver {
@@ -345,7 +351,9 @@ impl HarnessDriver for ClaudeDriver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        let state = open_claude_stream(self.transcript_kind(), plan.rejoining.as_deref())?;
+        let mut state = open_claude_stream(self.transcript_kind(), plan.rejoining.as_deref())?;
+        state.restrictions =
+            BoxedRestrictions::of(self.provider_name(), &plan, &mcp::Edge::new(ctx.input));
         let held = HeldLaunch {
             harness: self.kind().checkpoint_harness(),
             plan,
@@ -368,7 +376,11 @@ fn open_claude_stream(
     let transcript = Transcript::resolve(kind)?;
     // Read before the process can write to the transcript it resumes.
     let fold = ClaudeFold::rejoining(transcript.home(), rejoining);
-    Ok(ClaudeStream { transcript, fold })
+    Ok(ClaudeStream {
+        transcript,
+        fold,
+        restrictions: None,
+    })
 }
 
 fn fold_claude_row(
@@ -378,6 +390,12 @@ fn fold_claude_row(
     session_meta: &mut Map<String, Value>,
     emit: &mut dyn FnMut(&Emitted),
 ) -> RowOutcome {
+    if let Some(Err(drift)) = (state.restrictions.as_mut()).map(|held| held.check(row)) {
+        return RowOutcome {
+            drift: Some(drift),
+            ..RowOutcome::default()
+        };
+    }
     let refusal = fold_stream_event_with(
         row,
         Source::Claude,
@@ -390,6 +408,7 @@ fn fold_claude_row(
     RowOutcome {
         refusal,
         produced_result: state.fold.observed_work_or_result(),
+        drift: None,
     }
 }
 
@@ -673,6 +692,7 @@ fn build_claude_plan(
         persistent: inputs.persistent,
         confirms_from_locator: true,
         effort: None,
+        unmeasured: None,
     }
 }
 
@@ -705,12 +725,15 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
     );
     match qualification.refusal {
         Some(refusal) => build_claude_plan(inputs, None, Some(refusal), qualification.observed),
-        None => build_claude_plan(
-            inputs,
-            Some(session.to_string()),
-            None,
-            qualification.observed,
-        ),
+        None => LaunchPlan {
+            unmeasured: qualification.unmeasured,
+            ..build_claude_plan(
+                inputs,
+                Some(session.to_string()),
+                None,
+                qualification.observed,
+            )
+        },
     }
 }
 

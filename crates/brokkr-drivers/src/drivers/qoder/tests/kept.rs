@@ -159,6 +159,32 @@ fn qoder_driver_keeps_a_cold_root_and_masks_staged_auth_secrets() {
     assert!(argv.contains(&"--session-id".to_string()));
 }
 
+/// A login that stands only in `~/.qoder/.auth` reaches the launched CLI's
+/// config root, and its token is masked in what the CLI prints.
+#[test]
+fn qoder_driver_stages_and_masks_the_nested_login() {
+    let fixture = Fixture::new("1.2.1", &tool_rows());
+    let operator = fixture.root.join("operator-home/.qoder");
+    fs::remove_file(operator.join("auth.json")).unwrap();
+    fs::create_dir(operator.join(".auth")).unwrap();
+    let user = "{\"token\":\"auth-secret-1234\"}";
+    fs::write(operator.join(".auth/user"), user).unwrap();
+    fs::write(operator.join(".auth/machine_id"), "machine-5678").unwrap();
+    let (invocation, _rows, argv) = cold_ok(&fixture, &fixture.input(None));
+    let at = argv.iter().position(|arg| arg == "--config-dir").unwrap();
+    let staged = PathBuf::from(&argv[at + 1]).join(".auth");
+    assert_eq!(staged, fixture.home.join(".auth"));
+    assert_eq!(fs::read_to_string(staged.join("user")).unwrap(), user);
+    assert_eq!(
+        fs::read_to_string(staged.join("machine_id")).unwrap(),
+        "machine-5678"
+    );
+    assert!(invocation
+        .stderr
+        .contains("staged token [secret:QODER_AUTH_CREDENTIAL]"));
+    assert!(!invocation.stderr.contains("auth-secret-1234"));
+}
+
 #[test]
 fn qoder_driver_rejoins_a_confirmed_warm_turn_and_replaces_a_drifted_one() {
     let mut fixture = Fixture::new("1.2.1", &tool_rows());

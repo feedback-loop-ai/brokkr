@@ -12,7 +12,7 @@ use serde_json::{json, Map, Value};
 
 use crate::adapter_data::{DshRejoinStanding, DshStreamMode, ACCESS};
 use crate::adapters::dsh_hands::Selection;
-use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+use crate::adapters::dsh_launch::{invoke_dsh_launch_observed, DshCommand};
 use crate::adapters::dsh_watch::{DshDisposition, DshRootWatch, DshStreamLine};
 use crate::adapters::mcp::tests::reach;
 use crate::adapters::mcp::DshIsolation;
@@ -339,7 +339,7 @@ fn invoke_native_with_probe(
     cmd.push("follow up".into());
     invoke_dsh_launch_observed(
         launch,
-        cmd,
+        DshCommand::argv_only(cmd),
         &[],
         &mut ProbeAnswer::new(probe),
         emit,
@@ -396,7 +396,7 @@ fn non_linux_declines_native_resume_but_retains_the_legacy_gate() {
     };
     let (standing, gate) = mac_gate(&input, engine, false);
     assert_eq!(standing, Some(WORK));
-    assert!(matches!(gate, ResumeGate::Enabled { applies_to } if applies_to == RELEASE));
+    assert!(matches!(gate, ResumeGate::Enabled { pin } if pin.applies_to == RELEASE));
 }
 
 #[test]
@@ -497,8 +497,8 @@ fn standing_gate_admits_boxed_namespace_only_with_measured_isolation() {
         pre_version_gate(&boxed_input, engine_both, hands),
         (
             Some(DshRejoinStanding::HeadlessBoxedNamespace),
-            ResumeGate::Enabled { ref applies_to }
-        ) if applies_to == "0.2.2-rc.5"
+            ResumeGate::Enabled { ref pin }
+        ) if pin.applies_to == "0.2.2-rc.5"
     ));
     let boxed_unmeasured = DshIsolation::Engine {
         rejoins_boxed: false,
@@ -533,9 +533,7 @@ fn native_qualification_requires_engine_home_exact_version_and_absent_wrapper_di
         rejoins_boxed: false,
         rejoins_work: true,
     };
-    let gate = ResumeGate::Enabled {
-        applies_to: "0.2.2-rc.5".into(),
-    };
+    let gate = ResumeGate::exact("0.2.2-rc.5");
     let input = warm_input(dir.path(), WORK, dir.path());
 
     let op_ctx = QualifyContext {
@@ -866,7 +864,7 @@ fn native_check_final_parity_holds_for_unboxed_and_boxed_launches() {
         .unwrap();
         assert!(checked.contains(&"--json".into()));
         assert!(!checked.contains(&"--permission-mode".into()));
-        assert_eq!(checked.last().map(String::as_str), Some("do work"));
+        assert_eq!(checked.last().map(String::as_str), Some("-"));
     }
 }
 
@@ -1475,7 +1473,7 @@ fn native_cold_probe_can_read_an_answer_after_the_child_exits() {
     let mut reaped = false;
     let inv = invoke_dsh_launch_observed(
         launch,
-        command,
+        DshCommand::argv_only(command),
         &[],
         &mut ProbeAnswer::new(true),
         &mut |_| {},
@@ -1777,6 +1775,7 @@ exit 7
 
 #[test]
 fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
+    use crate::adapters::row::Ident;
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("seat");
     let sib_dir = root.join("--a-old--/session-0");
@@ -1814,13 +1813,14 @@ fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
         &[],
         &mut probe,
     )
-    .targeting(Some("session-1"), None)
+    .targeting(Some(&Ident::from_offered("session-1")), None)
     .drain(&mut |_| {});
     assert_eq!(turns, 1, "only offered session seq>26 row folds");
     assert_eq!(meta["output_tokens"], 42);
     assert_eq!(meta["input_tokens"], 100);
 
-    assert!(crate::adapters::find_dsh_transcript(&root, Some("session-missing")).is_none());
+    let missing = Ident::from_offered("session-missing");
+    assert!(crate::adapters::find_dsh_transcript(&root, Some(&missing)).is_none());
     let mut tail2 = crate::adapters::DshTail::default();
     let mut turns2 = 0u64;
     let mut meta2 = serde_json::Map::new();
@@ -1834,7 +1834,7 @@ fn dsh_fold_targets_offered_session_and_skips_missing_seq_on_warm_visit() {
         &[],
         &mut probe2,
     )
-    .targeting(Some("session-missing"), None)
+    .targeting(Some(&missing), None)
     .drain(&mut |_| {});
     assert_eq!(turns2, 0);
     assert!(meta2.get("output_tokens").is_none());
@@ -1937,9 +1937,7 @@ fn qualify_native_case(
         rejoins_boxed: true,
         rejoins_work: true,
     };
-    let gate = ResumeGate::Enabled {
-        applies_to: "0.2.2-rc.5".into(),
-    };
+    let gate = ResumeGate::exact("0.2.2-rc.5");
     let ctx = QualifyContext {
         version: &VersionProbeTarget::in_workdir(shim.to_str().unwrap(), ""),
         bindings: &[],

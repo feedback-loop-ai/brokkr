@@ -610,22 +610,18 @@ fn refusal(signalled: rustix::io::Result<()>) -> std::io::Result<()> {
         .map_or(Ok(()), Err)
 }
 
+mod platform;
+
 /// Reap `pid`, a zombie the engine adopted as a subreaper (`attempts`),
 /// so the pid is released, and by each driver's reaper (`reaper`) for its
 /// own. Never called on a child the engine or a driver spawned: those are
 /// reaped by their own handle.
 #[cfg(target_os = "linux")]
-pub(super) fn reap(pid: i32) {
-    use rustix::process::{waitpid, WaitOptions};
-    let _ = Pid::from_raw(pid).map(|pid| waitpid(Some(pid), WaitOptions::NOHANG));
-}
-
-#[cfg(target_os = "macos")]
-mod macos;
+pub(super) use platform::reap;
 
 #[cfg(target_os = "macos")]
 pub(super) fn snapshot() -> Result<Vec<Entry>, TableError> {
-    macos::snapshot()
+    platform::snapshot()
 }
 
 #[cfg(all(not(target_os = "linux"), not(target_os = "macos")))]
@@ -754,7 +750,7 @@ fn lstart(words: &[&str]) -> bool {
 /// signalled: a limit of the kill's precision there, not of settlement.
 #[cfg(target_os = "macos")]
 pub(super) fn kill(id: &Identity) -> std::io::Result<()> {
-    let rows = macos::read_pid(id.pid, (1, 1)).into_iter().collect();
+    let rows = platform::read_pid(id.pid, (1, 1)).into_iter().collect();
     kill_listed(id, Ok(rows))
 }
 

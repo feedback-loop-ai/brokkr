@@ -9,6 +9,7 @@ use crate::Scope;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Op {
     Log(LogOp),
+    Origin(OriginOp),
     Projection(ProjectionOp),
     Claim(ClaimOp),
     AdoptPort,
@@ -38,11 +39,27 @@ pub(crate) enum LogOp {
     Identity,
 }
 
+/// Where a run is driven from (decision 0183 ruling 4): the two forms of
+/// [`brokkr_store::ports::EventLog::create_run_from`] and
+/// [`brokkr_store::ports::EventLog::run_origin_host`], on the event log's
+/// own path segment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum OriginOp {
+    /// A run created with its origin, under no lease.
+    CreateRunFrom,
+    /// A run created with its origin, under a standing claim lease.
+    CreateRunFencedFrom,
+    /// The origin a run's creation recorded.
+    RunOriginHost,
+}
+
 /// [`brokkr_store::ports::ProjectionStore`]'s methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProjectionOp {
     ApplyEnvelopes,
     ListRuns,
+    KeptRuns,
+    CatchUpRun,
     RebuildFrom,
 }
 
@@ -117,6 +134,7 @@ impl Op {
     /// Every operation, in the table's order.
     pub(crate) fn all() -> impl Iterator<Item = Op> {
         let log = LogOp::ALL.into_iter().map(Op::Log);
+        let log = log.chain(OriginOp::ALL.into_iter().map(Op::Origin));
         let projection = ProjectionOp::ALL.into_iter().map(Op::Projection);
         let claim = ClaimOp::ALL.into_iter().map(Op::Claim);
         let entry = EntryOp::ALL.into_iter().map(Op::Entry);
@@ -141,7 +159,7 @@ impl Op {
     /// The port segment of the operation's path.
     fn port(self) -> &'static str {
         match self {
-            Op::Log(_) => "event-log",
+            Op::Log(_) | Op::Origin(_) => "event-log",
             Op::Projection(_) => "projection",
             Op::Claim(_) | Op::AdoptPort | Op::SpawnPort | Op::Entry(_) => "queue",
             Op::Cooldown(_) | Op::SyncPending => "cooldown",
@@ -153,6 +171,7 @@ impl Op {
     fn spec(self) -> (&'static str, Scope) {
         match self {
             Op::Log(op) => op.spec(),
+            Op::Origin(op) => op.spec(),
             Op::Projection(op) => op.spec(),
             Op::Claim(op) => op.spec(),
             Op::AdoptPort => ("adopt-port", Scope::Worker),
@@ -217,10 +236,28 @@ impl LogOp {
     }
 }
 
+impl OriginOp {
+    const ALL: [OriginOp; 3] = [
+        OriginOp::CreateRunFrom,
+        OriginOp::CreateRunFencedFrom,
+        OriginOp::RunOriginHost,
+    ];
+
+    fn spec(self) -> (&'static str, Scope) {
+        match self {
+            OriginOp::CreateRunFrom => ("create-run-from", Scope::Worker),
+            OriginOp::CreateRunFencedFrom => ("create-run-fenced-from", Scope::Worker),
+            OriginOp::RunOriginHost => ("run-origin-host", Scope::Read),
+        }
+    }
+}
+
 impl ProjectionOp {
-    const ALL: [ProjectionOp; 3] = [
+    const ALL: [ProjectionOp; 5] = [
         ProjectionOp::ApplyEnvelopes,
         ProjectionOp::ListRuns,
+        ProjectionOp::KeptRuns,
+        ProjectionOp::CatchUpRun,
         ProjectionOp::RebuildFrom,
     ];
 
@@ -228,6 +265,8 @@ impl ProjectionOp {
         match self {
             ProjectionOp::ApplyEnvelopes => ("apply-envelopes", Scope::Worker),
             ProjectionOp::ListRuns => ("list-runs", Scope::Read),
+            ProjectionOp::KeptRuns => ("kept-runs", Scope::Read),
+            ProjectionOp::CatchUpRun => ("catch-up-run", Scope::Read),
             ProjectionOp::RebuildFrom => ("rebuild-from", Scope::Admin),
         }
     }

@@ -114,7 +114,186 @@ fn assert_claude_projection(plain: &Driven) {
     }
 }
 
-pub(in crate::adapters) fn words<'a>(words: &[&'a str]) -> BTreeSet<&'a str> {
+fn assert_wire_row_guarded(
+    kind: AdapterKind,
+    actual: &Value,
+    guard: &secret::Guard<'_>,
+    word: &str,
+) {
+    // seat_row inserts these required keys after its mask.
+    if !["model", "mode", "effort", "effo"].contains(&word) {
+        assert!(guard.json(actual.to_string().as_bytes()), "{kind:?} {word}");
+    }
+}
+
+fn assert_live_checkpoints_guarded(
+    kind: AdapterKind,
+    emitted: &[(Step, Value)],
+    wire: &[&Value],
+    bindings: &[secret::BoundSecret],
+    guard: &secret::Guard<'_>,
+    word: &str,
+) {
+    for ((step, row), actual) in emitted.iter().zip(wire) {
+        let item = Emitted::new(*step, row.clone());
+        assert_eq!(
+            *actual,
+            &crate::adapters::probe::seat_checkpoint(kind, bindings, &item),
+            "{kind:?} {word}"
+        );
+        assert_wire_row_guarded(kind, actual, guard, word);
+    }
+}
+
+pub(crate) fn assert_seat_wire_guarded(
+    kind: AdapterKind,
+    plain: &Driven,
+    driven: &Driven,
+    bindings: &[secret::BoundSecret],
+    word: &str,
+) {
+    assert_work(driven);
+    assert_eq!(driven.meta, plain.meta, "{kind:?} {word}");
+    assert_eq!(driven.steps(), plain.steps(), "{kind:?} {word}");
+    let wire: Vec<&Value> = wire_rows(&driven.bodies).collect();
+    assert_eq!(wire.len(), driven.emitted.len() + 1, "{kind:?} {word}");
+    let guard = secret::Guard::new(bindings);
+    assert_live_checkpoints_guarded(kind, &driven.emitted, &wire, bindings, &guard, word);
+    let finished = wire.last().unwrap().as_object().unwrap();
+    assert_eq!(
+        finished.get("step").and_then(Value::as_str),
+        Some(Step::SessionFinished(kind).as_str()),
+        "{kind:?} {word}"
+    );
+    let meta = driven.meta.as_ref().unwrap();
+    assert!(!meta.is_empty(), "{kind:?} {word}");
+    for key in meta.keys() {
+        let wire_value = finished
+            .get(key)
+            .unwrap_or_else(|| panic!("{kind:?} {word}: missing wire meta key {key}"));
+        assert!(
+            guard.json(wire_value.to_string().as_bytes()),
+            "{kind:?} {word} meta.{key}"
+        );
+    }
+}
+
+pub(crate) fn assert_seat_refusal_guarded(
+    driven: &Driven,
+    bindings: &[secret::BoundSecret],
+    class: RefusalClass,
+    status: Option<i64>,
+    word: &str,
+) {
+    let [Body::Result {
+        status: ResultStatus::Failed,
+        refusal: Some(refusal),
+        result: None,
+        error: Some(error),
+        ..
+    }] = &driven.bodies[..]
+    else {
+        panic!(
+            "expected one pre-session refusal for {word}: {:?}",
+            driven.bodies
+        );
+    };
+    assert_eq!(
+        (refusal.class(), refusal.status()),
+        (class, status),
+        "{word}"
+    );
+    assert_eq!(error, &refusal.to_string(), "{word}");
+    let guard = secret::Guard::new(bindings);
+    assert!(guard.text(refusal.words().as_bytes()), "{word}");
+}
+
+pub(crate) struct BoundWordCheck<'a> {
+    pub(crate) kind: AdapterKind,
+    pub(crate) plain: &'a Driven,
+    pub(crate) driven: &'a Driven,
+    pub(crate) bound: &'a [secret::BoundSecret],
+    pub(crate) refused: &'a Driven,
+    pub(crate) ref_bound: &'a [secret::BoundSecret],
+    pub(crate) masked_steps: Option<&'a [Step]>,
+    pub(crate) masked_address: &'a str,
+    pub(crate) answer: &'a str,
+    pub(crate) word: &'a str,
+}
+
+pub(crate) fn assert_seat_bound_word_outcome(check: &BoundWordCheck<'_>) {
+    if let Some(steps) = check.masked_steps {
+        assert_masked_address_refusal(
+            check.kind,
+            steps,
+            check.driven,
+            check.bound,
+            check.masked_address,
+            check.word,
+        );
+    } else {
+        assert_seat_wire_guarded(
+            check.kind,
+            check.plain,
+            check.driven,
+            check.bound,
+            check.word,
+        );
+        assert_masked_text(
+            check.driven.answer.as_ref().unwrap().as_str().unwrap(),
+            check.answer,
+            check.bound,
+            check.word,
+        );
+    }
+    assert_seat_refusal_guarded(
+        check.refused,
+        check.ref_bound,
+        RefusalClass::RateLimit,
+        Some(429),
+        check.word,
+    );
+}
+
+pub(crate) fn assert_masked_address_refusal(
+    kind: AdapterKind,
+    expected_steps: &[Step],
+    driven: &Driven,
+    bindings: &[secret::BoundSecret],
+    message: &str,
+    word: &str,
+) {
+    assert_eq!(driven.steps(), expected_steps, "{kind:?} {word}");
+    let wire: Vec<&Value> = wire_rows(&driven.bodies).collect();
+    assert_eq!(wire.len(), driven.emitted.len(), "{kind:?} {word}");
+    let guard = secret::Guard::new(bindings);
+    assert_live_checkpoints_guarded(kind, &driven.emitted, &wire, bindings, &guard, word);
+    assert_work(driven);
+    assert!(
+        driven
+            .bodies
+            .iter()
+            .all(|body| !matches!(body, Body::Result { .. })),
+        "{kind:?} {word}: {:?}",
+        driven.bodies
+    );
+    assert_eq!(driven.error.as_deref(), Some(message), "{kind:?} {word}");
+}
+
+pub(crate) fn assert_masked_text(
+    actual: &str,
+    plain: &str,
+    bindings: &[secret::BoundSecret],
+    word: &str,
+) {
+    assert_eq!(actual, plain.replace(word, "[secret:S]"), "{word}");
+    assert!(
+        secret::Guard::new(bindings).text(actual.as_bytes()),
+        "{word}"
+    );
+}
+
+pub(crate) fn words<'a>(words: &[&'a str]) -> BTreeSet<&'a str> {
     words.iter().flat_map(|word| [*word, &word[..4]]).collect()
 }
 
@@ -149,10 +328,7 @@ pub(super) fn assert_bound_projection(
                 &seat_row(kind, &bound, projected),
                 "{kind:?} {word}"
             );
-            // seat_row inserts these required keys after its mask.
-            if !["model", "mode", "effort", "effo"].contains(&word) {
-                assert!(guard.json(actual.to_string().as_bytes()), "{kind:?} {word}");
-            }
+            assert_wire_row_guarded(kind, actual, &guard, word);
         }
     }
 }

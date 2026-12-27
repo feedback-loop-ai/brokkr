@@ -29,6 +29,15 @@ impl crate::Store {
     }
 }
 
+/// Whether a run whose record names `recorded` as its origin is being
+/// driven from `local` (decision 0030 ruling 4; decision 0183 ruling 1):
+/// only when both are known and equal. A run with no recorded origin and
+/// an installation that cannot place itself both answer `false`, on every
+/// backend.
+pub(crate) fn same_origin(recorded: Option<&str>, local: Option<&str>) -> bool {
+    matches!((recorded, local), (Some(recorded), Some(local)) if recorded == local)
+}
+
 /// This machine and this account, as [`host_from`] fingerprints them.
 /// Neither changes under a running process, so the first answer is the
 /// answer: it is computed once and every later caller reads it.

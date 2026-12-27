@@ -1,11 +1,12 @@
 //! The follow-ups of #1052 part 1 (#1056): the 0.2.2 judge refuses a
 //! common hands row left enabled, directly and by its id, and the two
 //! version tables name the same measured releases both ways. And
-//! 0.2.2-rc.5 is a measured release with its own composed set and overlay.
+//! 0.2.2-rc.5 and 0.3.0-rc.4 are measured releases, each with its own
+//! composed set and overlay.
 
 use super::super::composition::{
-    judge, rows, Composition, ADDED_0_2_2, ADDED_0_2_2_RC5, MEASURED_COMPOSITION, REMOVED_0_2_2,
-    REMOVED_0_2_2_RC5,
+    judge, rows, Composition, ADDED_0_2_2, ADDED_0_2_2_RC5, ADDED_0_3_0_RC4, MEASURED_COMPOSITION,
+    REMOVED_0_2_2, REMOVED_0_2_2_RC5, REMOVED_0_3_0_RC4,
 };
 use super::super::route_overlay::{self, Overlay, Refused};
 use super::super::{hands_rows, measured, Mode, Refusal, Release, MEASURED_VERSIONS};
@@ -13,17 +14,35 @@ use super::super::{hands_rows, measured, Mode, Refusal, Release, MEASURED_VERSIO
 use super::{dump_of, measured_dump_0_2_2};
 use super::{s, server_row, MEASURED_HEAD};
 
-/// 0.2.2-rc.5's measured 102 rows as a seat's `--dump-config` writes them:
-/// 0.2.2-rc.1's set with rc.5's own delta, every pinned row disabled.
+/// 0.2.2-rc.5's measured 102 rows: 0.2.2-rc.1's set with rc.5's own delta.
 #[cfg(unix)]
-fn measured_dump_0_2_2_rc5() -> String {
+fn measured_rows_0_2_2_rc5() -> Vec<(&'static str, &'static str)> {
     let mut rows: Vec<(&str, &str)> = MEASURED_COMPOSITION
         .into_iter()
         .filter(|row| !REMOVED_0_2_2.contains(row) && !REMOVED_0_2_2_RC5.contains(row))
         .collect();
     rows.extend(ADDED_0_2_2);
     rows.extend(ADDED_0_2_2_RC5);
-    dump_of(Release::V0_2_2Rc5, &rows)
+    rows
+}
+
+/// [`measured_rows_0_2_2_rc5`] as a seat's `--dump-config` writes them,
+/// every pinned row disabled.
+#[cfg(unix)]
+fn measured_dump_0_2_2_rc5() -> String {
+    dump_of(Release::V0_2_2Rc5, &measured_rows_0_2_2_rc5())
+}
+
+/// 0.3.0-rc.4's measured 107 rows as a seat's `--dump-config` writes them:
+/// the 106 of a plain dump and Brokkr's hands row, every pinned row
+/// disabled and `agent-preset-registry` spelling its `disabled: false`.
+#[cfg(unix)]
+fn measured_dump_0_3_0_rc4() -> String {
+    let mut rows = measured_rows_0_2_2_rc5();
+    rows.retain(|row| !REMOVED_0_3_0_RC4.contains(row));
+    rows.extend(ADDED_0_3_0_RC4);
+    let preset = "  name: '@deepseek-ai/dsh-agent-preset-registry'\n";
+    dump_of(Release::V0_3_0Rc4, &rows).replace(preset, &format!("{preset}  disabled: false\n"))
 }
 
 /// 0.2.2-rc.5's composed tree is admitted: 0.2.2-rc.1's set plus the two
@@ -141,9 +160,9 @@ fn only_0_2_2_rc5_whole_is_the_new_release() {
     assert_eq!(
         measured(Some("0.2.2-rc.4".into())).unwrap_err().to_string(),
         "refusing to invoke the dsh driver: dsh '0.2.2-rc.4' is not a dsh release its hands rows \
-         were measured on (0.2.1-rc.2, 0.2.1-rc.3, 0.2.2-rc.1, 0.2.2-rc.5), and a tool row nobody \
-         measured could stay enabled beside the box, so the seat is not served its native tools \
-         (#896)"
+         were measured on (0.2.1-rc.2, 0.2.1-rc.3, 0.2.2-rc.1, 0.2.2-rc.5, 0.3.0-rc.4), and a tool \
+         row nobody measured could stay enabled beside the box, so the seat is not served its \
+         native tools (#896)"
     );
 }
 
@@ -197,6 +216,160 @@ fn a_row_no_0_2_2_release_measured_is_refused_in_an_rc5_tree() {
             release: "0.2.2-rc.5",
         })
     );
+}
+
+/// 0.3.0-rc.4's composed tree is admitted: 0.2.2-rc.5's set less three
+/// rows and plus eight. The native registry, the tool calling the model is
+/// still offered, stays enabled; the programmatic one, the team tool and
+/// the upstream skills are disabled.
+#[cfg(unix)]
+#[test]
+fn a_0_3_0_rc4_tree_is_admitted() {
+    let package = |id: &'static str| (id, format!("@deepseek-ai/dsh-{id}"));
+    assert_eq!(
+        ADDED_0_3_0_RC4.map(|(id, name)| (id, name.to_string())),
+        [
+            "agent-preset-registry",
+            "cli-account",
+            "deepseek-auth",
+            "session-data-persisted",
+            "tool-registry-native",
+            "tool-registry-ptc",
+            "upstream-skills",
+            "working-directory-context",
+        ]
+        .map(package)
+    );
+    assert_eq!(
+        REMOVED_0_3_0_RC4.map(|(id, name)| (id, name.to_string())),
+        [
+            "tool-executor-native",
+            "tool-executor-ptc",
+            "tool-working-directory",
+        ]
+        .map(package)
+    );
+    let parsed = rows(measured_dump_0_3_0_rc4().as_bytes()).unwrap();
+    let plain = parsed.iter().filter(|row| row.id != "brokkr-hands");
+    assert_eq!((parsed.len(), plain.count()), (107, 106));
+    let states = [
+        "agent-preset-registry",
+        "tool-registry-native",
+        "agent-team",
+        "tool-registry-ptc",
+        "tool-agent-team",
+        "upstream-skills",
+    ]
+    .map(|id| parsed.iter().any(|row| row.id == id && row.disabled));
+    assert_eq!(states, [false, false, false, true, true, true]);
+    assert_eq!(judge(Release::V0_3_0Rc4, &parsed), Ok(()));
+}
+
+/// Neither release admits the other's rows: each row 0.3.0-rc.4 removed,
+/// and one no 0.2.2 release carried, is refused in its tree, and each row
+/// it added is refused in a 0.2.2-rc.5 tree, naming the release judged.
+#[cfg(unix)]
+#[test]
+fn a_0_3_0_rc4_tree_and_a_0_2_2_rc5_tree_refuse_each_others_rows() {
+    let gone = REMOVED_0_3_0_RC4.into_iter().chain(REMOVED_0_2_2);
+    let gone = gone.map(|row| (Release::V0_3_0Rc4, "0.3.0-rc.4", row));
+    let new = ADDED_0_3_0_RC4.map(|row| (Release::V0_2_2Rc5, "0.2.2-rc.5", row));
+    for (judged, release, (id, name)) in gone.chain(new) {
+        let measured = match judged {
+            Release::V0_3_0Rc4 => measured_dump_0_3_0_rc4(),
+            _ => measured_dump_0_2_2_rc5(),
+        };
+        let tree = format!("{measured}- id: {id}\n  name: '{name}'\n  disabled: true\n");
+        let refusal = Composition::Unmeasured {
+            id: id.into(),
+            name: name.into(),
+            release,
+        };
+        assert_eq!(
+            judge(judged, &rows(tree.as_bytes()).unwrap()),
+            Err(refusal),
+            "{id}"
+        );
+    }
+}
+
+/// Every row the 0.3.0-rc.4 overlay disables is one its judge requires
+/// disabled: a tree that leaves any one of the thirteen enabled is refused
+/// by that row's id.
+#[cfg(unix)]
+#[test]
+fn a_0_3_0_rc4_tree_with_any_pinned_row_enabled_is_refused() {
+    let measured = rows(measured_dump_0_3_0_rc4().as_bytes()).unwrap();
+    for id in [
+        "tool-bash",
+        "tool-pwsh",
+        "tool-jobs",
+        "tool-fs",
+        "tool-fs-search",
+        "tool-skill",
+        "tool-subagent",
+        "tool-subagent-fork",
+        "tool-workflow",
+        "tool-web",
+        "tool-registry-ptc",
+        "tool-agent-team",
+        "upstream-skills",
+    ] {
+        let mut tree = measured.clone();
+        for row in tree.iter_mut().filter(|row| row.id == id) {
+            row.disabled = false;
+        }
+        assert_eq!(
+            judge(Release::V0_3_0Rc4, &tree),
+            Err(Composition::Enabled { id: id.into() })
+        );
+    }
+}
+
+/// 0.3.0-rc.4 is named whole: its neighbours, the bare release and a
+/// longer version that starts with it are measured nowhere.
+#[test]
+fn only_0_3_0_rc4_whole_is_that_release() {
+    let observe = |version: &str| measured(Some(version.into()));
+    assert_eq!(observe("0.3.0-rc.4"), Ok(Release::V0_3_0Rc4));
+    for version in ["0.3.0-rc.3", "0.3.0-rc.5", "0.3.0-rc.40", "0.3.0", "0.3.1"] {
+        let observed = format!("dsh '{version}'");
+        assert_eq!(observe(version), Err(Refusal::Unmeasured { observed }));
+    }
+}
+
+/// The 0.3.0-rc.4 hands overlay is pinned byte for byte: the ten common
+/// rows, the sandbox, the three rows that release pins after it, and
+/// Brokkr's server. It never names the executor row that release removed,
+/// and the bounded reader refuses the block with any one pin left out.
+#[test]
+fn the_0_3_0_rc4_overlay_is_pinned() {
+    let args = s(&["hands"]);
+    let after = ["tool-registry-ptc", "tool-agent-team", "upstream-skills"];
+    let block = |pins: &[&str]| {
+        let pins = pins
+            .iter()
+            .map(|id| format!("- id: {id}\n  disabled: true\n"));
+        format!(
+            "{MEASURED_HEAD}workspace-write\n{}",
+            pins.collect::<String>()
+        )
+    };
+    let written = hands_rows(
+        Release::V0_3_0Rc4,
+        Mode::WorkspaceWrite,
+        "/bin/brokkr",
+        &args,
+    );
+    let server = server_row("/bin/brokkr", &args);
+    assert_eq!(written, Ok(format!("{}{server}", block(&after))));
+    for dropped in after {
+        let kept: Vec<&str> = after.into_iter().filter(|id| *id != dropped).collect();
+        assert_eq!(
+            route_overlay::hands(block(&kept).as_bytes(), Release::V0_3_0Rc4),
+            Err(Refused(Overlay::HandsRowMissing(dropped)))
+        );
+    }
 }
 
 /// A 0.2.2-rc.1 tree with one of the ten common hands rows switched on is

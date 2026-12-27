@@ -140,13 +140,36 @@ pub(crate) fn scaffold_models(provider: &str) -> Option<BTreeMap<String, String>
         .find(|entry| entry.kind.command_name() == provider)?;
     let declared: Declared = serde_json::from_str(&declaration(entry.cli, &super::grants(None)))
         .expect("init's own declaration is JSON with a models map");
-    Some(declared.models)
+    Some(
+        declared
+            .models
+            .into_iter()
+            .map(|(alias, model)| (alias, model.into_id()))
+            .collect(),
+    )
 }
 
 /// The one field of a scaffolded declaration [`scaffold_models`] reads.
 #[derive(serde::Deserialize)]
 struct Declared {
-    models: BTreeMap<String, String>,
+    models: BTreeMap<String, ScaffoldModel>,
+}
+
+/// A model entry in a scaffolded declaration: bare concrete id or object
+/// carrying `"id"` alongside metadata such as `"min_cli_version"`.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum ScaffoldModel {
+    Bare(String),
+    Detailed { id: String },
+}
+
+impl ScaffoldModel {
+    fn into_id(self) -> String {
+        match self {
+            Self::Bare(id) | Self::Detailed { id } => id,
+        }
+    }
 }
 
 /// The scaffold's exec adapter: the deterministic verify and ship offices.
@@ -400,7 +423,11 @@ const CODEX: &str = r#"{
   "binary": "codex",
   "driver": ["{brokkr}", "driver", "codex", "--"],
   "models": {
-    "astra": "gpt-6.3-astra",
+    "astra": {
+      "id": "gpt-6.3-astra",
+      "min_cli_version": "0.177.1",
+      "measured": "2026-12-12 (Linux, ChatGPT login): gpt-6.3-astra answers on codex-cli 0.177.1 and 0.177.3; 0.174.0 and 0.177.0 refuse it with model_not_found."
+    },
     "sol": "gpt-6.2-sol",
     "terra": "gpt-6.1-terra"
   },

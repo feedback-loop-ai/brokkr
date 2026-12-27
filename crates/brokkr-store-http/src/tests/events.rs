@@ -215,30 +215,34 @@ fn a_run_is_imported_and_a_bare_run_created_as_directly() {
     assert_eq!(read.1, (0, ZERO_HASH.to_string()));
 }
 
+pub(super) fn claim_one<'a>(j: &Dyn<'_>, worker: &'a str, ts: &str) -> ClaimLease<'a> {
+    let c = j.coordination();
+    let generation = c.dispatch_hold(7).unwrap();
+    let new = NewEntry {
+        payload: "{}",
+        priority: 0,
+        waits: &[],
+    };
+    let entry = c.enqueue(&new, ts).unwrap();
+    let ask = brokkr_store::ports::ClaimRequest {
+        worker,
+        generation,
+        now: ts,
+    };
+    c.claim_next(&ask, &mut |_| brokkr_store::ports::Judgement::Admit)
+        .unwrap();
+    ClaimLease {
+        entry,
+        worker,
+        generation,
+    }
+}
+
 #[test]
 fn a_run_created_under_a_claim_lease_records_the_lease() {
     let lease = parity(|j: &Dyn<'_>| {
-        let c = j.coordination();
-        let generation = c.dispatch_hold(7).unwrap();
-        let new = NewEntry {
-            payload: "{}",
-            priority: 0,
-            waits: &[],
-        };
-        let id = c.enqueue(&new, "2026-12-10T00:00:00Z").unwrap();
-        let ask = brokkr_store::ports::ClaimRequest {
-            worker: "w",
-            generation,
-            now: "2026-12-10T00:00:01Z",
-        };
-        c.claim_next(&ask, &mut |_| brokkr_store::ports::Judgement::Admit)
-            .unwrap();
+        let lease = claim_one(j, "w", "2026-12-10T00:00:00Z");
         let m = manifest("fenced");
-        let lease = ClaimLease {
-            entry: id,
-            worker: "w",
-            generation,
-        };
         j.event_log()
             .create_run_with_events_fenced("run-f", &m, &[started("run-f", &m)], lease)
             .unwrap();

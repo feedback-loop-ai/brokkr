@@ -25,6 +25,7 @@ use super::carry::{CarryPlan, CarryRefusal};
 use super::gate_read::{ActiveGateRead, GateReadRequest};
 use super::heads::ArmedSpan;
 use super::panel::PanelAt;
+use super::selection::ChainFailures;
 use super::sequence::SequenceAt;
 use super::{
     argv_for, arms_effect_gate_head, invocation_sites, phase_of, select_candidates, site_label,
@@ -146,6 +147,10 @@ impl Engine {
         began: Instant,
         provision: Box<Provision<'_>>,
     ) -> Result<(), EngineError> {
+        let failures = match ChainFailures::read(events, effect_id) {
+            Ok(failures) => failures,
+            Err(detail) => return self.park_unreadable(effect_id, detail),
+        };
         let phase = phase_of(state, "effect without a phase")?;
         let requested_digest = requested_digest(events, effect_id)?;
         let Some((gate_read_plan, mut input)) =
@@ -186,7 +191,7 @@ impl Engine {
             gate: seat.body.selected_is_gate(strategy, seat.has_gate()),
             events,
         };
-        let (selection, started) = self.plan_attempt(events, &at, &mut input, carry)?;
+        let (selection, started) = self.plan_attempt(&at, &mut input, carry, &failures)?;
         let protected = self.bundle.is_protected_phase(&phase);
         let snapshot_cfg = self.verify_snapshot_for(&phase);
         self.active_gate_read = gate_read_plan
@@ -236,16 +241,8 @@ impl Engine {
     }
 
     fn attach_ship_journal(&self, phase: &str, input: &mut Value) {
-        if self
-            .bundle
-            .chain_state
-            .index
-            .is_office(phase, crate::phase_name::SHIP)
-        {
-            if let Some(path) = self.store.local_path() {
-                let journal = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-                input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
-            }
+        if let Some(journal) = self.ship_journal_path(phase) {
+            input["context"]["journal"] = Value::String(journal.to_string_lossy().into_owned());
         }
     }
 
@@ -619,10 +616,10 @@ impl Engine {
     /// payload, with each site's resume plan set on the selection.
     fn plan_attempt(
         &mut self,
-        events: &[EventEnvelope],
         at: &Dispatch<'_>,
         input: &mut Value,
         carry: Option<CarryPlan>,
+        failures: &ChainFailures,
     ) -> Result<(Selection, Value), EngineError> {
         let driver_label = driver_label(at.body);
         // Which link of each agent's chain runs this attempt, decided
@@ -630,7 +627,7 @@ impl Engine {
         // `driver` label is untouched: a display string is not a control
         // channel, and five consumers plus the engine would otherwise
         // have to parse a packed grammar to make a control decision.
-        let (mut selection, provenance, chains) = select_candidates(events, at.effect_id, at.body);
+        let (mut selection, provenance, chains) = select_candidates(failures, at.body);
         // The delivery door is a spawn-time fact of the selected link
         // (decision 0046 ruling 4): it rides the input the driver reads,
         // beside the journal path a ship seat receives, and outside the
@@ -667,7 +664,7 @@ impl Engine {
         // something the record already answers.
         let started_here = self.store.started_here(&self.run_id)?;
         selection.plans = self.site_plans(super::SitePlanRequest {
-            events,
+            events: at.events,
             body: at.body,
             seat_name: at.seat_name,
             case: at.case,

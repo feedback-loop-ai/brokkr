@@ -450,10 +450,18 @@ and the counts pass. Take backups before you need them.
 SQLite's own `.recover` can salvage a copy of a damaged file, but
 passing SQLite's `integrity_check` does not make it whole: one recovered
 copy in #1000 lost two of its twenty runs and held an envelope that is
-not JSON. Before you point Brokkr at a recovered copy, check that every
-run in it passes `brokkr journal export` and `brokkr journal verify`, which verify
-its chain and not only SQLite's pages. Brokkr does not make that check
-for you yet: a supported recovery verb is a later slice of #1000.
+not JSON. Before you point Brokkr at a salvaged copy, verify the whole
+file read-only with `brokkr journal verify --db <journal>`:
+
+```sh
+brokkr journal verify --db /tmp/salvaged.db
+```
+
+It runs SQLite's `PRAGMA integrity_check`, refuses unowned events, checks
+every stored envelope (refusing a non-JSON envelope by journal, run and
+seq rather than as a bare JSON error), verifies every run's hash chain
+and SQL row identity, and checks the projections — without modifying or
+repairing the file.
 
 ## Recovery bundles, retention and offline restore drills
 
@@ -603,6 +611,13 @@ address are refused fail-closed before dialing. TLS-requiring or remote/public
 servers need a local TLS tunnel or proxy, or serve the store over authenticated
 HTTPS with `brokkr serve` (decision 0156; [remote journal guide](remote-journal.md)).
 
+On PostgreSQL `brokkr runs` reads one kept row per run and not its events
+(decision 0089 addendum): a run's writer keeps its row, `brokkr
+serve` keeps the rows of the journal it serves, and `brokkr journal reindex`
+keeps the row of every run without one. Run it once on a journal an older
+binary wrote; until then those runs are read from their events, which is
+slow and lists the same.
+
 For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,
 decision 0131) and `brokkr queue add`, `list`, `cooldowns` and `repin`
@@ -640,17 +655,20 @@ journal. Passing a backend target that a command does not support
 `BROKKR_STORE_URL` set to one when no `--store`, `--db` or `--realms` is
 passed — fails closed as `JournalOnly` before any journal or backend is
 opened, naming the backend (with any PostgreSQL password redacted) and
-whether `--store` or `BROKKR_STORE_URL` named it. One limit remains: a
-`--store` flag passed to `queue list` or `queue add` applies to that
-single invocation alone, so if `BROKKR_STORE_URL` is unset and a later
-`move`, `hold`, `release`, `repin`, `drop`, `merged` or `judge` is given
-no target (`--store`, `--db`, `--realms`, or `BROKKR_STORE_URL`), it
-cannot know that an earlier listing named a backend and acts on the
-workspace's SQLite journal whenever its own checks admit that entry id
-(leaving the split or PostgreSQL store untouched, because entry ids are
-small integers in every store and collide). Pass the same `--store` (or
-keep `BROKKR_STORE_URL` set) so a backend target routes to that backend
-or is refused instead of acting on the workspace's journal.
+whether `--store` or `BROKKR_STORE_URL` named it. Because a `--store` flag passed to `queue list` or `queue add` applies
+to that single invocation alone, a later `move`, `hold`, `release`,
+`repin`, `drop`, `merged` or `judge` given no target (`--store`, `--db`,
+`--realms`, or `BROKKR_STORE_URL`) cannot know that an earlier listing
+named a backend and acts on the workspace's SQLite journal whenever its
+own checks admit that entry id. To make that visible, backend
+`queue list` states on `stderr` that its listed entry ids are not
+accepted by the SQLite-journal-only commands, and every entry-changing
+or judging command (`judge`, `move`, `hold`, `release`, `repin`, `drop`
+and `merged`) names the resolved store or journal (`sqlite:<path>`,
+`fs:<dir>`, redacted `postgres://…`, or `https://…`) in its `stderr`
+output. Pass the same `--store` (or keep `BROKKR_STORE_URL` set) so a
+backend target routes to that backend or is refused instead of acting on
+the workspace's journal.
 
 `brokkr queue dispatch` (both standing and `--once`) accepts `--store
 <TARGET>` (mutually exclusive with `--db`, overriding

@@ -15,6 +15,7 @@ mod dsh_rejoin;
 mod kind;
 mod mcp;
 mod notice;
+mod resume_pin;
 mod route;
 mod route_credential;
 mod serving_shape;
@@ -33,6 +34,7 @@ pub use notice::{
     tool_identifier, HandsNotice, NoticeRefusal, ToolIdentifierRefusal, ACCESS,
     TOOL_IDENTIFIER_LIMIT,
 };
+pub use resume_pin::{ResumePin, ResumeVersion, UnmeasuredResume};
 pub(crate) use route::route_form;
 pub use route::{
     dsh_route, split_route, BoxedRoute, OPENCODE_ULTRA_BOXING, OPENCODE_ULTRA_ROUTE,
@@ -43,10 +45,14 @@ pub use route_credential::{
     ROUTE_CREDENTIAL,
 };
 pub use serving_shape::ServingShape;
-pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
+pub use transcript_kind::{
+    driver_kind, driver_kinds, Kind as TranscriptKind, AGY_CONVERSATIONS_DIR, DSH_ENTRY_PREFIX,
+    DSH_HOMES_DIR,
+};
 pub use version::{
-    assess_harness_versions, compare_harness_version, parse_observed_version, recordable_version,
-    ObservedVersionReader, VersionCompatibility,
+    assess_harness_versions, compare_harness_version, compare_version_floor, is_plain_version,
+    parse_observed_version, recordable_version, ObservedVersionReader, VersionCompatibility,
+    VersionFloor,
 };
 
 use crate::native_controls::SealedBoundary;

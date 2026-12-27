@@ -5,7 +5,7 @@ Date: 2026-11-21, revised 2026-11-22 (round two, operator ruling "1242d
 option 1"; round three, "go with recommended everywhere"; finished by
 hand, "go with all recommended")
 
-Built: unbuilt (#1242)
+Built: built — #1242: slices 0114a–0114d (#1315, #1326, #1331, #1342), follow-up #1361, and native DSH raw identity confirmation with bound-word sweeps for opencode, pi, grok, muse and vibe
 
 This decision is a document only. It mints no contract version and adds no
 code, test, guide or recipe. It builds on 0012's layer 5 (known-plaintext

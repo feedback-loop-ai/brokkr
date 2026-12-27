@@ -1126,3 +1126,29 @@ example, when `model_flag` or expansion supplies the kind token behind a
 when a loaded library adapter of that kind's name declares a `driver` that
 reads differently, so neither composition nor an inline borrow can pair a
 built-in driver with an adapter declaring another dispatch.
+
+## Addendum — 2026-12-23, the boxed rejoin admits later 1.x releases (#1240)
+
+Addendum status: proposed
+
+R3 of the addenda of 2026-11-29 and 2026-12-01 matches the `agy` version
+exactly, per shape. The operator's ruling in `#1240` amends it for the boxed
+shape. The rule, its evidence and its limits are the addendum of the same date
+to [decision 0056](0056-same-instance-session-resumption.md).
+
+- **R3, `stream-work-site-boxed`.** The shape declares
+  `identity.semver_compatible: true` at `applies_to: "1.5.20"`. The driver
+  rejoins on 1.5.20 and on any later 1.x release, if the version the
+  conversation was opened under is in that range too. An older release, a
+  prerelease, another major version and a missing version are declined with
+  `unverified-harness`, before the conversation is locked or restored.
+- **R3, `stream-work-site`.** Unchanged: exactly `1.5.20`. On 1.5.25 unboxed
+  cold turns failed (Fifteenth measurement), and no later release has been
+  measured unboxed.
+- **R3 stays per shape.** One shape's declaration says nothing about the other.
+- **Restrictions.** Every visit writes the gate hook, `mcp_config.json`,
+  `--settings` and a fresh HOME, whatever the version, so a rejoin on a later
+  release passes what one on 1.5.20 passes. The masking check of the launch row
+  covers the note the row then carries.
+- **Out of scope lists.** The "version-matching policy beyond exact match" that
+  both earlier addenda leave out is settled by this one.

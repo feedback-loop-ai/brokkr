@@ -6,21 +6,42 @@ use super::wire::Outcome;
 use super::wire::{parse_export, Export};
 use super::TurnError;
 use crate::adapters::escapes::plain_evidence;
-use crate::adapters::refusal::bounded_wire_line;
+use crate::adapters::refusal::{bounded_wire_line, STEP_NAME_LIMIT};
 use crate::adapters::stream_turn::plain;
 use crate::drivers::vibe::VERSION;
 use crate::secret::{self, BoundSecret};
 use crate::{PreSessionRefusal, RefusalClass, REFUSAL_WORDS_LIMIT};
 
-/// `step_name`'s contract bound in `seat-record/v9`.
-const FAILURE_STEP_LIMIT: usize = 80;
+pub(super) fn export_version_compatible(found: &str, measured: &str) -> bool {
+    let Some((f_maj, f_min, f_pat)) = parse_release_semver(found) else {
+        return false;
+    };
+    let Some((m_maj, m_min, m_pat)) = parse_release_semver(measured) else {
+        return false;
+    };
+    f_maj == m_maj && (f_min, f_pat) >= (m_min, m_pat)
+}
+
+fn parse_release_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = raw.split('.');
+    let major = parse_numeric_part(parts.next()?)?;
+    let minor = parse_numeric_part(parts.next()?)?;
+    let patch = parse_numeric_part(parts.next()?)?;
+    parts.next().is_none().then_some((major, minor, patch))
+}
+
+fn parse_numeric_part(part: &str) -> Option<u64> {
+    (!part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| part.parse().ok())
+        .flatten()
+}
 
 pub(super) fn read_export(bytes: &[u8]) -> Result<Export, TurnError> {
     let export = parse_export(bytes).map_err(|_| TurnError::Export)?;
     if export.schema_version != 1 {
         return Err(TurnError::SchemaVersion(export.schema_version));
     }
-    if export.vibe_version != VERSION {
+    if !export_version_compatible(&export.vibe_version, VERSION) {
         return Err(TurnError::Version {
             found: export.vibe_version.clone(),
             measured: VERSION,
@@ -133,7 +154,7 @@ pub(super) fn failure_meta(
     }
     meta.insert(
         "step_name".into(),
-        Value::String(bounded_wire_line(diagnostic, FAILURE_STEP_LIMIT)),
+        Value::String(bounded_wire_line(diagnostic, STEP_NAME_LIMIT)),
     );
     meta
 }

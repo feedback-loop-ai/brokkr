@@ -172,7 +172,7 @@ fn a_gone_tree_of_a_run_that_has_not_ended_is_kept() {
     fixture.succeeded(RUN, ATTEMPT);
     seat(&mut fixture.store, RUN, EFFECT, ATTEMPT, &fixture.root);
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert_eq!(
         kept_reason(&swept),
@@ -342,7 +342,7 @@ fn a_late_event_naming_an_attempt_keeps_its_tree() {
         ],
     );
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(failed_attempt.exists());
     assert!(late_only.exists());
@@ -395,7 +395,7 @@ fn a_gone_tree_a_late_event_names_closes_as_gone() {
     let tree = fixture.root.join(ATTEMPT);
     assert!(!tree.exists());
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(swept.kept().is_empty());
     assert_eq!(removed(&swept).path, tree);
@@ -440,7 +440,7 @@ fn a_dry_run_lists_a_kept_tree_with_its_reason() {
     failed_on_completed(&mut fixture.store, RUN, ATTEMPT);
     let tree = fixture.here(RUN, ATTEMPT);
 
-    let plan = plan(&fixture.store, None).unwrap();
+    let plan = fixture.plan(None).unwrap();
 
     assert!(tree.exists());
     assert!(plan.removed().is_empty());
@@ -459,7 +459,7 @@ fn a_gone_row_whose_attempt_no_event_names_is_kept() {
     seat(&mut fixture.store, RUN, EFFECT, ATTEMPT2, &fixture.root);
     assert!(!fixture.root.join(ATTEMPT2).exists());
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(swept.removed().is_empty());
     assert_eq!(kept_reason(&swept), &KeptReason::NoEventNamesAttempt);
@@ -513,7 +513,7 @@ fn an_operator_payload_that_does_not_decode_keeps_the_runs_tree() {
             &[(event_type, payload, None, "operator-unread")],
         );
 
-        let (swept, _) = pass_one(&mut fixture.store);
+        let (swept, _) = pass_one(&mut fixture);
 
         assert!(tree.exists(), "{event_type:?}");
         assert_eq!(kept_reasons(&swept), [reason]);
@@ -561,7 +561,7 @@ fn a_repaired_tail_of_undecodable_operator_payloads_still_closes_a_gone_row() {
         ],
     );
 
-    let (swept, _) = pass_one(&mut fixture.store);
+    let (swept, _) = pass_one(&mut fixture);
 
     assert!(swept.kept().is_empty());
     assert_eq!(removed(&swept).path, fixture.root.join(ATTEMPT));

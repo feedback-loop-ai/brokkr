@@ -189,7 +189,7 @@ fn round10_d2_hidden_call_check_reads_every_source_and_refuses_unknown_policy() 
     line_with(&mut bad_stdout.stdout, is_ls1_intent, |row| {
         row["payload"]["event"]["policy_decision"] = json!("allow:custom");
     });
-    assert!(matches!(bad_stdout.audit(), Err(Error::Row)));
+    assert!(matches!(bad_stdout.audit(), Err(Error::Row(_))));
 
     let mut bad_session = RecordedTurn::read();
     line_with(&mut bad_session.session, is_ls1_intent, |row| {
@@ -257,7 +257,7 @@ fn round10_d5_non_json_task_output_chunk_refuses_without_brace_heuristic() {
     line_with(&mut stdout_plain.stdout, is_ls1_output, |row| {
         row["payload"]["event"]["chunk"] = json!("missing tool output");
     });
-    assert!(matches!(stdout_plain.audit(), Err(Error::Row)));
+    assert!(matches!(stdout_plain.audit(), Err(Error::Row(_))));
 
     // 2. Replacing the first ls -1 session log output chunk with plain text refuses.
     let mut session_plain = RecordedTurn::read();

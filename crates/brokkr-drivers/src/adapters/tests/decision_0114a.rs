@@ -1,4 +1,5 @@
 use super::*;
+use crate::adapters::dsh_launch::DshFoldState;
 use crate::RefusalClass;
 
 pub(super) struct Stream {
@@ -7,24 +8,33 @@ pub(super) struct Stream {
     start: Value,
 }
 
+fn start_payload(state: &Path, workdir: &Path, secrets: &[(&str, &str)]) -> (PathBuf, Value) {
+    let store = state.join("secrets.env");
+    for (name, value) in secrets {
+        secret::store_set(&store, name, value).unwrap();
+    }
+    let start = json!({
+        "effect_id": "effect",
+        "attempt_id": "attempt",
+        "input": {
+            "secrets": secrets.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
+            "secrets_file": store,
+            "workdir": workdir,
+            "result_path": state.join("result.json"),
+            "allowed_results": ["complete"],
+            "feature": "f",
+            "phase": "work",
+            "role_path": "/dev/null",
+        },
+    });
+    (store, start)
+}
+
 impl Stream {
     fn script(script: &str, secrets: &[(&str, &str)]) -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = crate::adapters::agy::tests::workspace_tempdir();
         let shim = executable(dir.path(), "harness", script);
-        let store = dir.path().join("secrets.env");
-        for (name, value) in secrets {
-            secret::store_set(&store, name, value).unwrap();
-        }
-        let start = json!({
-            "effect_id":"effect", "attempt_id":"attempt",
-            "input":{
-                "secrets":secrets.iter().map(|(name, _)| *name).collect::<Vec<_>>(),
-                "secrets_file":store,
-                "workdir":dir.path(), "result_path":dir.path().join("result.json"),
-                "allowed_results":["complete"], "feature":"f", "phase":"work",
-                "role_path":"/dev/null",
-            },
-        });
+        let (_, start) = start_payload(dir.path(), dir.path(), secrets);
         Self { dir, shim, start }
     }
 
@@ -96,6 +106,7 @@ impl Stream {
                 });
                 if let Ok(invocation) = &invocation {
                     driven.meta = Some(invocation.session_meta.clone());
+                    driven.answer = invocation.answer.clone();
                 }
                 invocation
             },
@@ -105,13 +116,60 @@ impl Stream {
 }
 
 #[derive(Default)]
-pub(super) struct Driven {
-    pub(super) emitted: Vec<(Step, Value)>,
-    pub(super) bodies: Vec<Body>,
-    pub(super) meta: Option<Map<String, Value>>,
+pub(crate) struct Driven {
+    pub(crate) emitted: Vec<(Step, Value)>,
+    pub(crate) bodies: Vec<Body>,
+    pub(crate) meta: Option<Map<String, Value>>,
+    pub(crate) answer: Option<Value>,
+    pub(crate) error: Option<String>,
 }
 
-pub(super) fn wire_rows(bodies: &[Body]) -> impl Iterator<Item = &Value> {
+impl Driven {
+    pub(crate) fn steps(&self) -> Vec<Step> {
+        self.emitted.iter().map(|(step, _)| *step).collect()
+    }
+}
+
+pub(crate) fn drive_seat(
+    kind: AdapterKind,
+    workdir: &Path,
+    secrets: &[(&str, &str)],
+    invoke: impl FnOnce(
+        &str,
+        &crate::drivers::secret_mask::AttemptSecrets,
+        &mut dyn FnMut(&Emitted),
+    ) -> Result<Invocation, String>,
+) -> (Driven, Vec<secret::BoundSecret>) {
+    let state = tempfile::tempdir().unwrap();
+    let (store, start) = start_payload(state.path(), workdir, secrets);
+    let names: Vec<String> = secrets.iter().map(|(name, _)| (*name).to_owned()).collect();
+    let bound = secret::resolve_bindings(&store, &names).unwrap();
+    let start = crate::adapters::start::SeatStart::read(&start).unwrap();
+    let mut driven = Driven::default();
+    crate::adapters::run_seat_with(
+        kind,
+        Ok(()),
+        start,
+        &mut |body| driven.bodies.push(body),
+        |prompt, _, secrets, emit| {
+            let invocation = invoke(prompt, secrets, &mut |item: &Emitted| {
+                driven.emitted.push((item.step, item.row.clone()));
+                emit(item);
+            });
+            match &invocation {
+                Ok(invocation) => {
+                    driven.meta = Some(invocation.session_meta.clone());
+                    driven.answer = invocation.answer.clone();
+                }
+                Err(error) => driven.error = Some(error.clone()),
+            }
+            invocation
+        },
+    );
+    (driven, bound)
+}
+
+pub(crate) fn wire_rows(bodies: &[Body]) -> impl Iterator<Item = &Value> {
     bodies.iter().filter_map(|body| match body {
         Body::Checkpoint { data, .. } => Some(data),
         _ => None,
@@ -254,6 +312,7 @@ fn hold(stream: &Stream, kind: &'static str, offer: Option<&str>) -> LaunchHold 
             persistent: true,
             confirms_from_locator: true,
             effort: None,
+            unmeasured: None,
         },
     )
 }
@@ -305,6 +364,69 @@ pub(super) fn claude_launch(stream: &Stream, offer: Option<&str>) -> (LaunchTerm
     (hold.terminal(), wire)
 }
 
+struct DshHarness {
+    watch: DshRootWatch,
+    hold: LaunchHold,
+    bindings: Vec<secret::BoundSecret>,
+    wire: Vec<Value>,
+    meta: Map<String, Value>,
+}
+
+impl DshHarness {
+    fn new(launch: &DshLaunch, word: Option<&str>) -> Self {
+        let pairs: Vec<(&str, &str)> = word.into_iter().map(|w| ("S", w)).collect();
+        let stream = Stream::rows(&[], &pairs);
+        Self {
+            watch: DshRootWatch::new(launch, Transcript::dsh(&launch.home)),
+            hold: LaunchHold::new("deepseek", launch.plan()),
+            bindings: bindings(&stream),
+            wire: Vec::new(),
+            meta: Map::new(),
+        }
+    }
+
+    fn fold(&mut self, event: &Value, mode: crate::adapter_data::DshStreamMode) {
+        let bindings = &self.bindings;
+        let wire = &mut self.wire;
+        let mut emit = |item: &Emitted| wire.push(seat_row(AdapterKind::Dsh, bindings, &item.row));
+        assert_eq!(
+            fold_dsh_line(
+                event.to_string(),
+                mode,
+                &mut self.watch,
+                &mut self.hold,
+                &mut self.meta,
+                bindings,
+                &mut emit
+            ),
+            DshStreamLine::Event
+        );
+    }
+
+    fn settle(&mut self) {
+        let bindings = &self.bindings;
+        let wire = &mut self.wire;
+        let mut emit = |item: &Emitted| wire.push(seat_row(AdapterKind::Dsh, bindings, &item.row));
+        self.watch.settle(
+            DshStreamLine::End,
+            &mut self.hold,
+            &mut self.meta,
+            &mut emit,
+            &mut |_| {},
+        );
+    }
+
+    fn drain(&mut self, launch: &DshLaunch) -> u64 {
+        drain_dsh_turn(
+            launch,
+            &self.watch,
+            &self.bindings,
+            &mut self.meta,
+            &mut self.wire,
+        )
+    }
+}
+
 fn dsh_id(bound: bool) {
     let dir = tempfile::tempdir().unwrap();
     let locator = "seat-1234";
@@ -315,49 +437,170 @@ fn dsh_id(bound: bool) {
         locator: locator.into(),
         ..dsh_stream_launch(Path::new("/dev/null"), &root, Some(id), Some(27))
     };
-    let mut watch = DshRootWatch::new(&launch, Transcript::dsh(&launch.home));
-    let mut hold = LaunchHold::new("deepseek", launch.plan());
-    let values = [("S", "1234")];
-    let stream = Stream::rows(&[], if bound { &values } else { &[] });
-    let bindings = bindings(&stream);
-    let mut wire = Vec::new();
-    let mut meta = Map::new();
-    let mut emit = |item: &Emitted| wire.push(seat_row(AdapterKind::Dsh, &bindings, &item.row));
+    let mut h = DshHarness::new(&launch, bound.then_some("1234"));
     let init = json!({"type":"system","subtype":"init","session_id":id});
-    assert_eq!(
-        fold_dsh_line(
-            init.to_string(),
-            crate::adapter_data::DshStreamMode::LegacyPlugin,
-            &mut watch,
-            &mut hold,
-            &mut meta,
-            &bindings,
-            &mut emit
-        ),
-        DshStreamLine::Event
-    );
+    h.fold(&init, crate::adapter_data::DshStreamMode::LegacyPlugin);
     plant_dsh_session(dir.path(), locator, "--w--", id, 28);
-    watch.settle(
-        DshStreamLine::End,
-        &mut hold,
-        &mut meta,
-        &mut emit,
-        &mut |_| {},
-    );
-    assert_eq!(hold.terminal(), LaunchTerminal::Resumed);
+    h.settle();
+    assert_eq!(h.hold.terminal(), LaunchTerminal::Resumed);
     assert_eq!(
-        meta["session_id"],
+        h.meta["session_id"],
         if bound { "session-[secret:S]" } else { id }
     );
     assert_eq!(
-        wire[0]["transcript"]["locator"],
+        h.wire[0]["transcript"]["locator"],
         if bound { "seat-[secret:S]" } else { locator }
     );
-    assert_eq!(wire[1]["launch"], "resumed");
+    assert_eq!(h.wire[1]["launch"], "resumed");
     assert_eq!(
-        wire[1].pointer("/root_session/id").and_then(Value::as_str),
+        h.wire[1]
+            .pointer("/root_session/id")
+            .and_then(Value::as_str),
         (!bound).then_some(id)
     );
+    let transcript = root.join("--w--").join(id).join(DSH_TRANSCRIPT);
+    let turn = json!({
+        "type": "assistant/message",
+        "seq": 29,
+        "data": {
+            "message": {"source": {"model": "deepseek-flash"}},
+            "usage": {"inputTokens": 10, "outputTokens": 4}
+        }
+    });
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&transcript)
+        .unwrap();
+    std::io::Write::write_all(&mut file, format!("{turn}\n").as_bytes()).unwrap();
+    assert_eq!(h.drain(&launch), 1);
+    assert_eq!(h.meta["input_tokens"], 10);
+    assert_eq!(h.meta["output_tokens"], 4);
+}
+
+fn drain_dsh_turn(
+    launch: &DshLaunch,
+    watch: &DshRootWatch,
+    bindings: &[secret::BoundSecret],
+    meta: &mut Map<String, Value>,
+    wire: &mut Vec<Value>,
+) -> u64 {
+    let (mut tail, mut turns, mut probe) = (DshTail::default(), 0u64, ProbeAnswer::new(false));
+    let mut emit = |item: &Emitted| wire.push(seat_row(AdapterKind::Dsh, bindings, &item.row));
+    assert!(DshFoldState {
+        tail: &mut tail,
+        turns: &mut turns,
+        session_meta: meta,
+        probe: &mut probe,
+    }
+    .drain(launch, Some(watch), bindings, &mut emit)
+    .is_none());
+    turns
+}
+
+fn write_dsh_v4_transcript(root: &Path, id: &str, rows: &[Value]) -> PathBuf {
+    let session_dir = root.join("--w--").join(id);
+    std::fs::create_dir_all(&session_dir).unwrap();
+    let file = session_dir.join(DSH_TRANSCRIPT_V4);
+    let mut text = format!(
+        "{}\n",
+        json!({"type": "session", "version": 4, "id": id, "delegationDepth": 0})
+    );
+    for row in rows {
+        text.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(&file, text).unwrap();
+    file
+}
+
+fn dsh_v4_turn(seq: u64) -> Value {
+    json!({
+        "type": "assistant/message",
+        "seq": seq,
+        "data": {
+            "turn": 1,
+            "step": 1,
+            "message": {"source": {"model": "deepseek-flash"}},
+            "usage": {"inputTokens": 10, "outputTokens": 4, "cacheReadTokens": 0}
+        }
+    })
+}
+
+fn dsh_native_id(warm: bool, word: Option<&str>) {
+    let dir = tempfile::tempdir().unwrap();
+    let locator = "seat-1234";
+    let root = dir.path().join(locator);
+    let id = "session-1234";
+    let mode = crate::adapter_data::DshStreamMode::NativeJson(
+        crate::adapter_data::DshRejoinStanding::HeadlessWork,
+    );
+    let transcript = write_dsh_v4_transcript(&root, id, &[dsh_v4_turn(if warm { 27 } else { 1 })]);
+    let launch = DshLaunch {
+        locator: locator.into(),
+        observed: Some("0.2.2-rc.5".into()),
+        wrapper_digest: None,
+        stream_mode: Some(mode),
+        engine_file: warm.then(|| dsh_native::file_identity(&transcript).unwrap()),
+        ..dsh_stream_launch(
+            Path::new("/dev/null"),
+            &root,
+            warm.then_some(id),
+            warm.then_some(27),
+        )
+    };
+    let mut h = DshHarness::new(&launch, word);
+    let event = json!({"type": "session", "sessionId": id});
+    for _ in 0..if warm { 1 } else { 2 } {
+        h.fold(&event, mode);
+    }
+    if warm {
+        write_dsh_v4_transcript(&root, id, &[dsh_v4_turn(27), dsh_v4_turn(28)]);
+    } else {
+        assert!(!h.watch.mismatched, "{word:?}");
+    }
+    h.settle();
+    if !warm {
+        assert!(!h.watch.mismatched, "{word:?}");
+        assert!(h.watch.cold_file.is_some(), "{word:?}");
+    }
+    let expected_terminal = if warm {
+        LaunchTerminal::Resumed
+    } else {
+        LaunchTerminal::Cold
+    };
+    assert_eq!(h.hold.terminal(), expected_terminal, "{word:?}");
+    let expected_id = word.map_or_else(|| id.to_owned(), |w| id.replace(w, "[secret:S]"));
+    assert_eq!(h.meta["session_id"], expected_id, "{word:?}");
+    let root_row = if warm { &h.wire[1] } else { &h.wire[0] };
+    assert_eq!(
+        root_row.pointer("/root_session/id").and_then(Value::as_str),
+        word.is_none().then_some(id),
+        "{word:?}"
+    );
+    assert_eq!(h.drain(&launch), 1, "{word:?}");
+    assert_eq!(h.meta["input_tokens"], 10, "{word:?}");
+
+    if !warm {
+        // A conflicting raw session id still latches mismatch even when masked.
+        let conflict = json!({"type": "session", "sessionId": "session-9999"});
+        fold_dsh_line(
+            conflict.to_string(),
+            mode,
+            &mut h.watch,
+            &mut h.hold,
+            &mut h.meta,
+            &h.bindings,
+            &mut |_| {},
+        );
+        assert!(h.watch.mismatched, "{word:?}");
+    }
+}
+
+#[test]
+fn bound_dsh_native_session_id_confirms_and_folds_by_raw_ident() {
+    for word in [None, Some("sess"), Some("1234")] {
+        dsh_native_id(true, word);
+        dsh_native_id(false, word);
+    }
 }
 
 fn codex_id(home: &Path, bound: bool) {

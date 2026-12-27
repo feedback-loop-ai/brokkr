@@ -9,6 +9,7 @@ use super::super::wire::JsonSource;
 use super::super::Error;
 use super::round6::{assert_evidence_error, line_with, RecordedTurn};
 use super::round8::{first_allowed_hook, rewrite_ls1_result_in_turn};
+use super::synth::{synth_ran_task, synth_task_row};
 use super::{recording, PIN, UPDATED_SESSION};
 
 const LS1_CALL: &str = "call_01a26cb139a3746bb6a143b167ebcf85";
@@ -50,7 +51,7 @@ fn round9_c1_deleting_exit_code_from_every_source_refuses() {
         parsed.as_object_mut().unwrap().remove("exit_code");
     });
     assert!(
-        matches!(turn.audit(), Err(Error::Row)),
+        matches!(turn.audit(), Err(Error::Row(_))),
         "deleting required exit_code from every source must refuse in production"
     );
 
@@ -74,7 +75,7 @@ fn round9_c1_profile_id_boolean_refuses_in_every_source() {
         |row| row["payload_type"] == "run.model.configured",
         |row| row["payload"]["profile_id"] = json!(true),
     );
-    assert!(matches!(stdout_bad.audit(), Err(Error::Row)));
+    assert!(matches!(stdout_bad.audit(), Err(Error::Row(_))));
 
     // 2. session log run.model.configured
     let mut session_bad = RecordedTurn::read();
@@ -264,35 +265,15 @@ fn round9_c3_stdout_task_facts_resolve_through_unified_binding_graph() {
     assert_evidence_error(&disagreeing, "stdout", LS1_CALL, Problem::ConflictingFacts);
 }
 
-fn verify_with_failed_task(first_row: String, call_id: &str, reason: &str) -> Result<(), Error> {
-    let session: Uuid = UPDATED_SESSION.parse().unwrap();
+fn verify_with_failed_task(rows: &[String], call_id: &str, reason: &str) -> Result<(), Error> {
     let mut ev = Evidence::default();
-    let failed_row = super::envelope(
-        session,
-        "task.lifecycle.failed",
-        json!({
-            "command_id": UPDATED_SESSION,
-            "kind": "task_lifecycle",
-            "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
-            "task_id": LS1_TASK,
-            "task_stream": {"id": LS1_TASK, "kind": "task"},
-            "event": {"kind": "failed", "reason": reason, "task_id": LS1_TASK}
-        }),
-    );
-    let sched_row = super::envelope(
-        session,
-        "task.lifecycle.scheduled",
-        json!({
-            "command_id": UPDATED_SESSION,
-            "kind": "task_lifecycle",
-            "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
-            "task_id": LS1_TASK,
-            "task_stream": {"id": LS1_TASK, "kind": "task"},
-            "event": {"kind": "scheduled", "task_id": LS1_TASK, "idempotency_key": format!("tool:{call_id}")}
-        }),
-    );
-    for raw in [first_row, failed_row, sched_row] {
-        let v: Value = serde_json::from_str(&raw).unwrap();
+    let ended = [
+        json!({"kind": "failed", "reason": reason, "task_id": LS1_TASK}),
+        json!({"kind": "scheduled", "task_id": LS1_TASK, "idempotency_key": format!("tool:{call_id}")}),
+    ]
+    .map(|event| synth_task_row(LS1_TASK, event));
+    for raw in rows.iter().chain(&ended) {
+        let v: Value = serde_json::from_str(raw).unwrap();
         ev.record(&v, JsonSource::Stream).unwrap();
     }
     let mut story = super::super::calls::Story::default();
@@ -307,36 +288,17 @@ fn verify_with_failed_task(first_row: String, call_id: &str, reason: &str) -> Re
 #[test]
 fn round9_c2_task_failed_beside_exit_zero_or_completed_refuses() {
     // Standalone task.lifecycle.failed with exit 0 refuses even without a correlation outcome.
-    let session: Uuid = UPDATED_SESSION.parse().unwrap();
-    let output_row = super::envelope(
-        session,
-        "task.lifecycle.output",
+    let output_row = synth_task_row(
+        LS1_TASK,
         json!({
-            "command_id": UPDATED_SESSION,
-            "kind": "task_lifecycle",
-            "run_stream": {"id": UPDATED_SESSION, "kind": "run"},
+            "kind": "output",
             "task_id": LS1_TASK,
-            "task_stream": {"id": LS1_TASK, "kind": "task"},
-            "event": {
-                "kind": "output",
-                "task_id": LS1_TASK,
-                "final_result": true,
-                "chunk": json!({
-                    "chunk_id": "ch1",
-                    "command": "ls -1",
-                    "description": "list",
-                    "exit_code": 0,
-                    "original_output_bytes": 0,
-                    "original_output_tokens": 0,
-                    "output": "",
-                    "terminal_status": "completed",
-                    "truncated": false
-                }).to_string()
-            }
+            "final_result": true,
+            "chunk": super::synth_shell_result("ls -1"),
         }),
     );
     assert!(matches!(
-        verify_with_failed_task(output_row, LS1_CALL, "failed"),
+        verify_with_failed_task(&[output_row], LS1_CALL, "failed"),
         Err(Error::CallEvidence {
             problem: Problem::ConflictingFacts,
             ..
@@ -364,10 +326,16 @@ fn round9_c1_wrapper_body_and_call_id_invariants_hold() {
                 Field::Args | Field::ResultText => {
                     assert!(req_id, "shape with {} must require Field::Id", m.key);
                 }
-                Field::OutputChunk | Field::TaskKind | Field::IdempotencyKey | Field::Phase => {
+                Field::OutputChunk
+                | Field::TaskKind
+                | Field::IdempotencyKey
+                | Field::Phase
+                | Field::FailureReason => {
                     assert!(req_task, "shape with {} must require Field::TaskId", m.key);
                 }
-                Field::Object(child) | Field::List(child) => check_shape(child, req_id, req_task),
+                Field::Object(child) | Field::Settled(child) | Field::List(child) => {
+                    check_shape(child, req_id, req_task);
+                }
                 Field::ObjectOrList(a, b) => {
                     check_shape(a, req_id, req_task);
                     check_shape(b, req_id, req_task);
@@ -377,7 +345,7 @@ fn round9_c1_wrapper_body_and_call_id_invariants_hold() {
         }
     }
 
-    for spec in schema::all_rows() {
+    for spec in schema::rows(JsonSource::Stream) {
         check_shape(spec.shape, false, false);
     }
     for (shape, body) in [
@@ -407,7 +375,7 @@ fn round9_c1_wrapper_body_and_step_edge_cases_refuse() {
     let mut ev = Evidence::default();
     assert!(matches!(
         ev.record(&bad_body, JsonSource::Stream),
-        Err(Error::Row)
+        Err(Error::Row(_))
     ));
 
     let mut task_on_ignored = RecordedTurn::read();
@@ -486,7 +454,7 @@ fn round9_c2_task_terminal_invariants_hold() {
         for m in shape.members {
             out.push(m.role);
             match m.role {
-                Field::Object(c) | Field::List(c) => collect_roles(c, out),
+                Field::Object(c) | Field::Settled(c) | Field::List(c) => collect_roles(c, out),
                 Field::ObjectOrList(a, b) => {
                     collect_roles(a, out);
                     collect_roles(b, out);
@@ -496,13 +464,13 @@ fn round9_c2_task_terminal_invariants_hold() {
         }
     }
 
-    for spec in schema::all_rows() {
+    for spec in schema::rows(JsonSource::Stream) {
         let mut roles = Vec::new();
         collect_roles(spec.shape, &mut roles);
         let has_terminal = roles.iter().any(|r| {
             matches!(
                 r,
-                Field::FixedTask(_) | Field::Outcome(OutcomeSite::Completed)
+                Field::FixedTask(_) | Field::Settled(_) | Field::Outcome(OutcomeSite::Completed)
             )
         });
         assert!(
@@ -557,7 +525,9 @@ fn round9_c2_task_terminal_invariants_hold() {
                 "text": text
             }),
         );
-        let res = verify_with_failed_task(result_row, call_id, "environment failure");
+        let [_, output_row] = synth_ran_task(call_id, LS1_TASK, text);
+        let res =
+            verify_with_failed_task(&[output_row, result_row], call_id, "environment failure");
         assert_eq!(
             res.is_ok(),
             should_pass,

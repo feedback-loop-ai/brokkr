@@ -1379,7 +1379,7 @@ fn armed_pin_routes_bind_carry_facts_and_ship_against_a_nearer_planted_dot_git()
     );
     let mut carry_state = state(Some("work"), brokkr_core::fold::Cursor::RequestEffect);
     carry_state.phase = Some("work".into());
-    let facts = engine.carry_facts(&[], &carry_state, Vec::new());
+    let facts = engine.carry_facts(&[], &carry_state, Vec::new()).unwrap();
     assert_eq!(
         facts.head, None,
         "carry facts head must be refused by the pin"

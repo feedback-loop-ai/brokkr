@@ -73,6 +73,19 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
             json!({"file_path": "a.rs", "old_string": "a", "new_string": "b"}),
         ),
         ("write", json!({"file_path": "a.rs", "content": "hi"})),
+        ("grep", json!({"pattern": "ok"})),
+        (
+            "grep",
+            json!({
+                "pattern": "ok", "path": ".", "glob": null, "type": "rust", "-A": 1, "-B": 1,
+                "-C": 1, "-i": true, "head_limit": 5, "multiline": false
+            }),
+        ),
+        ("list_dir", json!({"target_directory": "."})),
+        (
+            "todo_write",
+            json!({"todos": [{"id": "1", "content": "test", "status": "pending"}], "merge": true}),
+        ),
     ];
     let mut sampled: Vec<&str> = native_samples.iter().map(|(tool, _)| *tool).collect();
     sampled.dedup();
@@ -97,9 +110,8 @@ fn gate_admits_literal_programs_prefixes_and_measured_native_tools() {
 #[test]
 fn gate_denies_unadmitted_tools_by_name_and_judges_any_command_field_as_shell() {
     for tool in [
-        "grep",
-        "list_dir",
-        "todo_write",
+        "glob",
+        "write_file",
         "get_command_or_subagent_output",
         "kill_command_or_subagent",
         "monitor",
@@ -244,7 +256,6 @@ fn gate_answers_deny_on_unreadable_events_and_io_errors() {
         "",
         "[",
         r#"["write",false,{"file_path":"note.txt"}]"#,
-        r#"{"toolName":"write","toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{},"unknown":true}"#,
         r#"{"toolName":"write","toolInputTruncated":true,"toolInputTruncated":false,"permissionMode":"bypassPermissions","toolInput":{}}"#,
         "{}",
         r#"{"toolName":2,"permissionMode":"bypassPermissions"}"#,
@@ -414,6 +425,18 @@ fn assert_bad_native_inputs() {
             json!({"file_path": "a.rs", "content": "hi", "extra": 1}),
         ),
         ("write", json!({"file_path": null, "content": "hi"})),
+        ("grep", json!({"path": "."})),
+        ("grep", json!({"pattern": null})),
+        ("grep", json!({"pattern": "ok", "path": 1})),
+        ("grep", json!({"pattern": "ok", "-A": -1})),
+        ("grep", json!({"pattern": "ok", "-i": "true"})),
+        ("grep", json!({"pattern": "ok", "command": "date"})),
+        ("list_dir", json!({"path": "."})),
+        ("list_dir", json!({"target_directory": null})),
+        (
+            "list_dir",
+            json!({"target_directory": ".", "command": "date"}),
+        ),
     ];
     for (tool, input) in bad_native_cases {
         let output = reply(
@@ -431,4 +454,71 @@ fn assert_bad_native_inputs() {
             "{tool}: {input}"
         );
     }
+}
+
+/// Every recorded event under an envelope with more members. The recorder kept
+/// four members of each event, so what else Grok sends is not in this record
+/// and these names stand in for it.
+#[test]
+fn gate_judges_a_live_envelope_by_the_members_it_knows() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/evidence/adapters/grok-build-1-0");
+    let enveloped = |mut event: Value| {
+        event["hookEventName"] = json!("PreToolUse");
+        event["sessionId"] = json!("01a29f71-f0bb-7c63-948d-08692fd93655");
+        event["extra"] = json!({"nested": [1, null]});
+        event
+    };
+    let mut allowed = 0;
+    for name in ["seat-hook-gate.gate.txt", "seat-read-edit.gate.txt"] {
+        for line in std::fs::read_to_string(dir.join(name)).unwrap().lines() {
+            let event: Value = serde_json::from_str(line).unwrap();
+            let bare = reply(&["ls"], event.clone());
+            assert_eq!(reply(&["ls"], enveloped(event)), bare, "{line}");
+            allowed += usize::from(bare["permissionDecision"] == "allow");
+        }
+    }
+    assert_eq!(allowed, 5);
+
+    let list = json!({
+        "toolName": "list_dir",
+        "toolInput": {"target_directory": "/work"},
+        "toolInputTruncated": false,
+        "permissionMode": "bypassPermissions"
+    });
+    let live = reply(&[], enveloped(list.clone()));
+    assert_eq!(live["permissionDecision"], "allow");
+    let unreadable = "brokkr gate: unreadable hook event";
+    let bad_input = "brokkr gate: unreadable or missing tool input";
+    for (key, value, reason) in [
+        ("toolName", json!(null), unreadable),
+        ("permissionMode", json!(null), unreadable),
+        (
+            "toolName",
+            json!("web_fetch"),
+            "brokkr gate: tool 'web_fetch' is not admitted",
+        ),
+        (
+            "toolInputTruncated",
+            json!(true),
+            "brokkr gate: toolInputTruncated must be false",
+        ),
+        ("toolInput", json!({}), bad_input),
+        (
+            "toolInput",
+            json!({"target_directory": "/work", "extra": 1}),
+            bad_input,
+        ),
+    ] {
+        let mut event = enveloped(list.clone());
+        event[key] = value;
+        let output = reply(&[], event.clone());
+        assert_eq!(output["permissionDecision"], "deny", "{event}");
+        assert_eq!(output["permissionDecisionReason"], reason, "{event}");
+    }
+    let twice = enveloped(list)
+        .to_string()
+        .replacen('{', r#"{"sessionId":"other","#, 1);
+    let output = reply_bytes(&[], twice.as_bytes());
+    assert_eq!(output["permissionDecisionReason"], unreadable);
 }

@@ -257,3 +257,22 @@ This addendum amends ruling R5's sentence stating that `judge`, `move`,
 - None of those seven commands gains a backend form before Slice 2B, and
   `brokkr queue dispatch` and `brokkr queue sweep` still take no
   `--store` and do not read `BROKKR_STORE_URL`.
+
+## Addendum — 2026-12-25, proposed (#1531): queue entry commands name the store they changed, and backend listings state their entry ids are not accepted by SQLite-only commands
+
+Addendum status: proposed
+
+This addendum closes the remaining operator-visibility gap in #1531 when a
+`--store` flag passed to `brokkr queue list` is omitted on a later command:
+
+- Every queue command that changes or judges entries (`judge`, `move`,
+  `hold`, `release`, `repin`, `drop` and `merged`) names the resolved store
+  or SQLite journal target (`sqlite:<path>`, `fs:<dir>`, password-redacted
+  `postgres://<user>:***@<host>/<db>`, or `https://…`) in its `stderr`
+  confirmation line, sanitized through `Safe`. An operator who listed a
+  backend with `--store` and omitted `--store` on a follow-up `hold`
+  immediately sees `in sqlite:<path>` instead of an unqualified entry id.
+- `brokkr queue list --store <backend>` states on `stderr` that its listed
+  entry ids are not accepted by the backend's SQLite-journal-only commands
+  (`judge`, `move`, `hold`, `release`, `drop`, and `merged` on `fs:` /
+  `https:`; `judge`, `move`, `hold`, `release` and `drop` on `postgres://`).

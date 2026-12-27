@@ -521,12 +521,14 @@ impl EngineStore {
         }
     }
 
-    /// Whether `run_id` carries a verified local-origin record on this host
-    /// (decision 0030). Decoupled/remote backends fail closed (`Ok(false)`).
+    /// Whether `run_id` records this machine and account as where it is
+    /// driven from (decision 0030 ruling 4), on every backend (decision 0183
+    /// ruling 2). A run with no recorded origin, a recorded origin that is
+    /// not this host's, and a backend that keeps none all answer `false`.
     pub(crate) fn started_here(&self, run_id: &str) -> Result<bool, StoreError> {
         match &self.inner {
             Backend::Sqlite(owned) => owned.store().started_here(run_id),
-            Backend::Ports { .. } => Ok(false),
+            Backend::Ports { journal, .. } => journal.started_here(run_id),
         }
     }
 

@@ -495,3 +495,56 @@ fn gate_read_probe_parks_before_admission_on_a_malformed_delta_record() {
     assert!(matches!(probe, super::super::Probe::Parked(park)
         if park.reason() == expected.to_string()));
 }
+
+#[test]
+fn probes_park_when_an_earlier_started_refusal_is_unreadable() {
+    use crate::engine::tests::{engine, event};
+
+    let bad = event(
+        EventType::EffectFailed,
+        json!({
+            "effect_id": "effect", "attempt_id": "a1", "error": "failed",
+            "refused_after_start": [{"member": null}]
+        }),
+    );
+    let mut cooled = event(
+        EventType::EffectFailed,
+        json!({"effect_id": "effect", "attempt_id": "a2", "error": "quota"}),
+    );
+    cooled.seq = bad.seq + 1;
+    let expected = format!(
+        "event {} field 'refused_after_start' does not read as effect-refused-after-start/v1",
+        bad.seq
+    );
+    let events = [bad, cooled];
+    let current = state(Some("work"), Cursor::RequestEffect);
+
+    let (_dir, mut single) = engine(single_body(vec!["missing-driver".into()]));
+    let probe = single
+        .probe(&events, &current, "effect", "work", &rate_limit_wait(None))
+        .unwrap();
+    assert!(
+        matches!(probe, super::super::Probe::Parked(park) if park.reason() == expected),
+        "single probe should park naming the unreadable refusal"
+    );
+
+    let panel_body = SeatBody::Invocation(Invocation::Panel {
+        members: vec![member("m", Vec::new())],
+        aggregate: Aggregate::ReviewPanel,
+    });
+    let (_dir, mut panel) = engine(panel_body);
+    let probe = panel
+        .probe_member(
+            &events,
+            &current,
+            "effect",
+            "work",
+            &rate_limit_wait(Some("m")),
+            "m",
+        )
+        .unwrap();
+    assert!(
+        matches!(probe, super::super::Probe::Parked(park) if park.reason() == expected),
+        "member probe should park naming the unreadable refusal"
+    );
+}

@@ -145,9 +145,16 @@ cooldowns and reconciles a dispatcher's stranded claims. A SQLite journal
 with more than one hard link is refused by name at every open and lock
 acquisition, because SQLite gives each name its own WAL; the canonical
 path is the single lock identity. PostgreSQL moves from schema 4 to
-schema 6 on its next writable open: version 5 adds per-realm queue
-columns and the additive `brokkr_queue_merges` table, and version 6 adds
-session and route fences, event-log bindings and lock fences. On
+schema 7 on its next writable open: version 5 adds per-realm queue
+columns and the additive `brokkr_queue_merges` table, version 6 adds
+session and route fences, event-log bindings and lock fences, and version
+7 adds `brokkr_runs.origin_host`. That column holds the fingerprint of the
+machine and account a run is driven from, as the driving engine states it;
+SQLite keeps the same fact in `runs.origin_host`, and a served journal
+records its caller's, never the server's own. A seat rejoins a kept
+session only where the recorded origin equals this host's: another host's
+origin, a `NULL` one (an imported or older run) and a backend that keeps
+none (`fs:`) spawn cold. On
 PostgreSQL, probe holds, cooldown rounds and provider lifts are still not
 stored: a probe hold or a lift refuses with a typed error before anything
 is appended, and a cooldown round comes back `Ok(RoundAppend::NoTable)`
@@ -162,7 +169,7 @@ emptiness check, or `fs:` to a PostgreSQL database that passes it;
 decision 0130). The check probes eight tables (runs, events, the two
 projections, queue entries and waits, provider cooldowns and, since
 decision 0138 slice 1, `brokkr_worktrees`); they are the tables a
-migration fills, not the whole schema, which at version 6 also holds
+migration fills, not the whole schema, which at version 7 also holds
 coordination tables such as `brokkr_queue_repins`,
 `brokkr_queue_merges`, `brokkr_fence_epochs`, `brokkr_event_log_bindings`,
 `brokkr_coordination_binding` and `brokkr_lock_fences`.
@@ -188,7 +195,11 @@ accept `--store` (conflicting with `--db`, with the same precedence over
 `sqlite:<path>` names that journal and `fs:`/`postgres://`/`https:` fails
 closed as `JournalOnly` before opening any store. `queue merged` records
 merges on SQLite and PostgreSQL with the same entry-state refusals and
-remains SQLite-journal-only on `fs:` and `https:`. `queue sweep`, `runs
+remains SQLite-journal-only on `fs:` and `https:`. Each entry-changing or
+judging queue command names the resolved journal or store target
+(`sqlite:<path>`, `fs:<dir>`, redacted `postgres://…` or `https://…`) on
+`stderr`, and backend `queue list` warns on `stderr` that its entry ids
+are not accepted by SQLite-journal-only commands. `queue sweep`, `runs
 rerun`, the other `journal` commands (except `journal verify-backup`,
 which verifies the backup directory it is given offline and opens no
 journal), `stats`, `watch` and `tui` still open `forge.db`

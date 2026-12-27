@@ -9,6 +9,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use rustix::process::{kill_process, waitid, Pid, Signal, WaitId, WaitIdOptions};
 use thiserror::Error;
 
+mod bindings;
 mod cpu;
 #[cfg(test)]
 mod cpu_tests;
@@ -18,6 +19,7 @@ mod version;
 #[cfg(test)]
 mod version_tests;
 
+pub(crate) use bindings::{refuse_config_bindings, refuse_declared_bindings, BindingConflict};
 use cpu::{budget_with_affinity, run_with_cpu_budget};
 pub(crate) use cpu::{budgeted_output, budgeted_succeeds, Hints};
 pub(crate) use version::{
@@ -70,26 +72,6 @@ pub(super) fn spawn_harness(
 ) -> Result<Spawned, String> {
     let builder = harness_command(command, workdir, env, bindings)?;
     Ok(spawned(builder, stdin, stdout, Hints::Apply)?)
-}
-
-/// Spawn a harness and start draining its stderr on a fallible, cancellable
-/// worker thread, killing and reaping the child if stderr capture startup fails.
-pub(super) fn spawn_draining(
-    command: &[String],
-    workdir: &str,
-    stdin: Stdio,
-    stdout: Stdio,
-    env: &[(&str, &str)],
-    bindings: &[secret::BoundSecret],
-) -> Result<(Spawned, StderrCapture), String> {
-    let builder = harness_command(command, workdir, env, bindings)?;
-    Ok(spawn_draining_builder(
-        builder,
-        stdin,
-        stdout,
-        spawn_stderr_thread,
-        Hints::Apply,
-    )?)
 }
 
 /// Why a harness did not start: its command could not be built, it could
@@ -460,17 +442,16 @@ impl PromptFeed {
     }
 }
 
-fn finish_prompt(
+fn finish_prompt_code(
     outcome: PromptOutcome,
     disposition: FoldDisposition,
-    status: ExitStatus,
+    exit_code: i32,
     stderr: StderrCapture,
-) -> Result<(ExitStatus, StderrCapture), ConcludeError> {
-    let absorb_epipe =
-        disposition.absorbs_epipe() || lost::exited_non_zero(lost::exit_code(status));
+) -> Result<StderrCapture, ConcludeError> {
+    let absorb_epipe = disposition.absorbs_epipe() || lost::exited_non_zero(exit_code);
     match outcome {
-        PromptOutcome::Done(Ok(())) => Ok((status, stderr)),
-        PromptOutcome::Incomplete if absorb_epipe => Ok((status, stderr)),
+        PromptOutcome::Done(Ok(())) => Ok(stderr),
+        PromptOutcome::Incomplete if absorb_epipe => Ok(stderr),
         PromptOutcome::Incomplete => {
             let _ = stderr.take(true);
             Err(ConcludeError::Unstarted(Unstarted::Prompt(
@@ -483,13 +464,23 @@ fn finish_prompt(
         PromptOutcome::Done(Err(err))
             if absorb_epipe && err.kind() == std::io::ErrorKind::BrokenPipe =>
         {
-            Ok((status, stderr))
+            Ok(stderr)
         }
         PromptOutcome::Done(Err(err)) => {
             let _ = stderr.take(true);
             Err(ConcludeError::Unstarted(Unstarted::Prompt(err)))
         }
     }
+}
+
+fn finish_prompt(
+    outcome: PromptOutcome,
+    disposition: FoldDisposition,
+    status: ExitStatus,
+    stderr: StderrCapture,
+) -> Result<(ExitStatus, StderrCapture), ConcludeError> {
+    let stderr = finish_prompt_code(outcome, disposition, lost::exit_code(status), stderr)?;
+    Ok((status, stderr))
 }
 
 /// Wait for `wait_once` to observe the child exit unreaped while keeping
@@ -614,6 +605,46 @@ impl FedChild {
         self.live_mut().child.stdout.take().expect("piped")
     }
 
+    /// Poll the child via `wait`, disarming the kill gate before reaping once
+    /// `waitid(WNOWAIT | WNOHANG)` observes it exited so no prompt-error signal
+    /// can target a recycled PID.
+    pub(super) fn poll_exit(
+        &mut self,
+        wait: &mut impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
+    ) -> std::io::Result<Option<i32>> {
+        let live = self.live_mut();
+        let exited = waitid(
+            WaitId::Pid(live.pid),
+            WaitIdOptions::EXITED | WaitIdOptions::NOWAIT | WaitIdOptions::NOHANG,
+        )
+        .ok()
+        .flatten()
+        .is_some();
+        if exited {
+            live.kill_gate.disarm();
+        }
+        let result = wait(&mut live.child);
+        if matches!(result, Ok(Some(_))) {
+            live.kill_gate.disarm();
+        }
+        result
+    }
+
+    /// Settle the prompt writer of a polled child whose exit code was already
+    /// observed by [`Self::poll_exit`], returning its stderr capture.
+    pub(super) fn finish_exited(
+        mut self,
+        exit_code: i32,
+        disposition: FoldDisposition,
+    ) -> Result<StderrCapture, ConcludeError> {
+        let live = self.live.take().expect("live fed child");
+        live.kill_gate.disarm();
+        let prompt_outcome = live
+            .prompt
+            .map_or(PromptOutcome::Done(Ok(())), PromptFeed::settle);
+        finish_prompt_code(prompt_outcome, disposition, exit_code, live.stderr)
+    }
+
     #[cfg(test)]
     pub(crate) fn child(&self) -> &Spawned {
         &self.live().child
@@ -665,7 +696,14 @@ pub(crate) fn spawn_fed_with(
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
 ) -> Result<FedChild, Unstarted> {
     let builder = harness_command_in(command, workdir, env, bindings)?;
-    feed_builder(builder, prompt, spawn_stderr, spawn_prompt, Hints::Apply)
+    feed_builder(
+        builder,
+        Stdio::piped(),
+        prompt,
+        spawn_stderr,
+        spawn_prompt,
+        Hints::Apply,
+    )
 }
 
 /// Inputs for spawning a child in a scratch-built environment (decision 0071 ruling 10).
@@ -707,6 +745,7 @@ pub(crate) fn spawn_fed_clean(
     attach_inherit(&mut builder, inherit);
     feed_builder(
         builder,
+        Stdio::piped(),
         prompt,
         spawn_stderr_thread,
         spawn_prompt_thread,
@@ -752,119 +791,6 @@ pub(crate) fn spawn_null_clean(target: CleanCommand<'_>) -> Result<FedChild, Uns
     ))
 }
 
-/// A declared secret binding refused because its name would displace an
-/// engine-owned isolation or harness configuration variable (decision 0012
-/// layer 3; decision 0071 ruling 5).
-#[derive(Debug, thiserror::Error)]
-#[error("{harness} cannot bind the configuration variable {name}")]
-pub(crate) struct BindingConflict {
-    harness: &'static str,
-    name: String,
-}
-
-/// Measured harness credential and configuration variable names a clean spawn
-/// must never accept from a seat declaration: each would displace the
-/// harness's linked login or provider configuration (decision 0012 layer 3;
-/// decision 0071 ruling 5). Muse Code 1.4.28 measured `META_API_KEY` (which
-/// wins over the linked login), `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
-/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`;
-/// Mistral Vibe 3.2.7 measured `MISTRAL_API_KEY` beside its staged OIDC tokens.
-const DISPLACING_CONFIG_NAMES: [&str; 6] = [
-    "META_API_KEY",
-    "XAI_API_KEY",
-    "MISTRAL_API_KEY",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-];
-
-/// Measured provider credential prefixes with the same force: Muse Code
-/// 1.4.28's record names `ANTHROPIC_*`, `OPENAI_*` and `OPENROUTER_*` keys and
-/// base URLs.
-const DISPLACING_CONFIG_PREFIXES: [&str; 3] = ["ANTHROPIC_", "OPENAI_", "OPENROUTER_"];
-
-/// Whether declaring `name` would displace a harness credential or
-/// configuration variable measured in its record.
-fn displaces_config(name: &str) -> bool {
-    DISPLACING_CONFIG_NAMES.contains(&name)
-        || DISPLACING_CONFIG_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-}
-
-/// Refuse a declared binding that would displace an engine-owned isolation or
-/// harness configuration variable: an `XDG_*` base directory, a name under one
-/// of the harness's configuration `prefixes`, a measured credential or
-/// configuration variable the harness reads beside its linked login, or a key
-/// already staged in the clean `env` other than `key` (the driver's own
-/// declared auth name). Every harness whose spawn environment is engine-built
-/// calls this from `pre_spawn_check` before its probe and turn.
-pub(crate) fn refuse_config_bindings(
-    harness: &'static str,
-    bindings: &[secret::BoundSecret],
-    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-    prefixes: &[&str],
-    key: Option<&str>,
-) -> Result<(), BindingConflict> {
-    refuse_config_names(
-        harness,
-        bindings.iter().map(secret::BoundSecret::name),
-        env,
-        prefixes,
-        key,
-    )
-}
-
-/// [`refuse_config_bindings`] over declared binding names, so a driver's own
-/// mask-only staged secrets never conflict with its fixed configuration.
-pub(crate) fn refuse_config_names<'a>(
-    harness: &'static str,
-    names: impl IntoIterator<Item = &'a str>,
-    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-    prefixes: &[&str],
-    key: Option<&str>,
-) -> Result<(), BindingConflict> {
-    for name in names {
-        if refuses_config_name(name, env, prefixes, key) {
-            return Err(BindingConflict {
-                harness,
-                name: name.to_owned(),
-            });
-        }
-    }
-    Ok(())
-}
-
-/// Refuse a seat's own declared bindings beside the clean environment, using
-/// the driver's own mask set before staged or observed secrets join it.
-pub(crate) fn refuse_declared_bindings(
-    harness: &'static str,
-    secrets: &crate::drivers::secret_mask::AttemptSecrets,
-    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-    prefixes: &[&str],
-) -> Result<(), BindingConflict> {
-    let names = secrets.declared_names();
-    refuse_config_names(
-        harness,
-        names.iter().map(String::as_str),
-        env,
-        prefixes,
-        None,
-    )
-}
-
-fn refuses_config_name(
-    name: &str,
-    env: &std::collections::BTreeMap<String, std::ffi::OsString>,
-    prefixes: &[&str],
-    key: Option<&str>,
-) -> bool {
-    name.starts_with("XDG_")
-        || prefixes.iter().any(|prefix| name.starts_with(*prefix))
-        || (Some(name) != key && displaces_config(name))
-        || (env.contains_key(name) && Some(name) != key)
-}
-
 fn harness_command_clean(
     command: &[String],
     workdir: &std::path::Path,
@@ -883,16 +809,56 @@ fn harness_command_clean(
     Ok(builder)
 }
 
+/// Spawn a harness with its stderr draining on a background thread, piping
+/// `prompt` on stdin concurrently when `Some` or closing stdin to `/dev/null`
+/// when `None` (#1674).
+pub(super) fn spawn_draining_maybe_fed(
+    command: &[String],
+    prompt: Option<&str>,
+    (workdir, env): (&str, &[(&str, &str)]),
+    stdout: Stdio,
+    bindings: &[secret::BoundSecret],
+) -> Result<FedChild, Unstarted> {
+    let builder = harness_command(command, workdir, env, bindings)?;
+    match prompt {
+        Some(text) => feed_builder(
+            builder,
+            stdout,
+            text,
+            spawn_stderr_thread,
+            spawn_prompt_thread,
+            Hints::Apply,
+        ),
+        None => {
+            let (child, stderr) = spawn_draining_builder(
+                builder,
+                Stdio::null(),
+                stdout,
+                spawn_stderr_thread,
+                Hints::Apply,
+            )?;
+            let pid = child_pid(&child);
+            Ok(FedChild::new(
+                child,
+                stderr,
+                None,
+                ChildKillGate::new(pid),
+                pid,
+            ))
+        }
+    }
+}
+
 fn feed_builder(
     builder: Command,
+    stdout: Stdio,
     prompt: &str,
     spawn_stderr: impl FnOnce(Worker) -> WorkerThread,
     spawn_prompt: impl FnOnce(Worker) -> WorkerThread,
     hints: Hints,
 ) -> Result<FedChild, Unstarted> {
-    let piped = Stdio::piped;
     let (mut child, stderr) =
-        spawn_draining_builder(builder, piped(), piped(), spawn_stderr, hints)?;
+        spawn_draining_builder(builder, Stdio::piped(), stdout, spawn_stderr, hints)?;
     let pid = child_pid(&child);
     let kill_gate = ChildKillGate::new(pid);
     let stdin = child.stdin.take().expect("piped");

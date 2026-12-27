@@ -24,6 +24,8 @@ pub mod capability_calls;
 pub(crate) mod claude_fold;
 pub(crate) mod codex;
 pub(crate) mod codex_fold;
+mod codex_thread_echo;
+pub(crate) use codex_thread_echo::CodexThreadEcho;
 mod composite;
 mod discovery;
 mod dsh_effort;
@@ -64,6 +66,8 @@ mod reaper_tests;
 pub(crate) mod refusal;
 pub(crate) mod vibe;
 use refusal::masked_refusal;
+mod qualify;
+pub(crate) use qualify::qualify;
 mod result_artifact;
 mod result_record;
 pub(crate) use result_record::{insert_positive, insert_subset_positive, subset_admitted};
@@ -107,7 +111,7 @@ use crate::adapter_data::CLAUDE_SELECTORS_BARE;
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
 };
-use crate::adapter_data::{tool_identifier, ServingShape};
+use crate::adapter_data::{tool_identifier, ServingShape, UnmeasuredResume};
 pub use crate::drivers::claude::{claude_command, lanetally_command};
 #[cfg(test)]
 use crate::drivers::claude::{
@@ -129,7 +133,9 @@ pub use crate::drivers::dsh::dsh_cold_command;
 use crate::drivers::dsh::DSH_SHAPE;
 use crate::drivers::dsh::{dsh_argv, dsh_command};
 #[cfg(test)]
-use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
+use crate::drivers::dsh::{
+    dsh_argv_prompt, dsh_control_conflict, dsh_launch_command, dsh_stdin_prompt,
+};
 #[cfg(test)]
 use crate::drivers::exec::resolve_exec_part;
 use crate::drivers::secret_mask::AttemptSecrets;
@@ -165,22 +171,19 @@ use probe::ProbeAnswer;
 use refusal::claude_refusal;
 #[cfg(test)]
 use refusal::dsh_refusal;
-use refusal::{
-    bounded_wire_line, codex_thread_refusal, find_codex_thread, thread_header, Now,
-    REFUSAL_TOKEN_LIMIT,
-};
+use refusal::{bounded_wire_line, REFUSAL_TOKEN_LIMIT};
 #[cfg(test)]
 use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
 use row::{FoldInput, Ident, Row};
 pub(crate) use serving::serving_command;
-use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
+use spawn::{spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::run_seat_unread;
 #[cfg(test)]
 use start::serve_io;
 use start::{start_prompt, Confine, SeatStart};
-use stderr::{CapturedStderr, StderrCapture};
+use stderr::CapturedStderr;
 
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MODEL_NOT_REPORTED: &str = "not reported";
@@ -411,14 +414,14 @@ pub(crate) struct Invocation {
     /// afterwards — no work exists for a different model to fail to
     /// inherit, and the attempt is reported with `result: failed` and NO
     /// `accepted` so the engine's structural fail-to-start predicate can
-    /// advance the chain. `None` is every other shape, including a
-    /// refusal that arrived after the first turn — that one stays a
-    /// mid-session failure under decision 0016.
+    /// advance the chain.
     ///
     /// The "if" is `run_seat`'s to settle, not the fold's: a harness may
     /// report an error and then go on to work, and a session that worked
     /// is not one that refused to start.
     pub(crate) refusal: Option<PreSessionRefusal>,
+    /// Separately typed from the Codex rollout’s terminal record after work.
+    pub(crate) refusal_after_start: Option<PreSessionRefusal>,
     /// A probe's first answer, and the only one this invocation admits
     /// (decision 0103 ruling 4(a)). `None` on every ordinary attempt and
     /// on a probe that ended without one, but an agy seat's, which carries
@@ -697,15 +700,6 @@ pub(crate) fn stop_harness(child: &mut Spawned) -> std::io::Result<std::process:
     child.wait()
 }
 
-/// [`stop_harness`] at a text boundary: a stopped route converts its typed
-/// wait failure with the one prefix, [`stream_turn::UNCONCLUDED`], here or,
-/// for a route that stops through `stream_turn` (agy), in its typed
-/// `Unconcluded`, so the operator's words have one home (#430 L3;
-/// decision 0071 rulings 5 and 8).
-fn conclude_harness(child: &mut Spawned) -> Result<std::process::ExitStatus, String> {
-    io_context(stop_harness(child), stream_turn::UNCONCLUDED)
-}
-
 pub(crate) fn run_cli(
     command: &[String],
     stdin_payload: Option<&str>,
@@ -818,6 +812,9 @@ pub(crate) struct LaunchPlan {
     /// checkpoint (decision 0035 addendum 2026-09-11); the harnesses
     /// whose rows take it from the fold leave this `None`.
     pub(crate) effort: Option<String>,
+    /// The versions this rejoin stands on where semver admits it and no
+    /// measurement does; `None` for a measured version or a cold launch.
+    pub(crate) unmeasured: Option<UnmeasuredResume>,
 }
 
 impl LaunchPlan {
@@ -841,6 +838,7 @@ impl LaunchPlan {
             persistent: true,
             confirms_from_locator: true,
             effort: None,
+            unmeasured: None,
         }
     }
 }
@@ -979,17 +977,19 @@ impl LaunchHold {
         self.plan.refusal.is_some()
     }
 
-    /// Publish a launch whose `root_session` and `transcript` address were
-    /// settled after the turn finished keeping its state (`agy`, #1227).
-    pub(crate) fn publish_settled(
-        &mut self,
-        root: Option<RootSession>,
-        address: Option<Value>,
-        emit: &mut impl FnMut(&Emitted),
-    ) {
+    /// Settle a launch whose `root_session` and `transcript` address were
+    /// determined after the turn finished keeping its state (`agy`, #1227),
+    /// recording them on the hold and building the `harness-started` row once
+    /// so callers check and emit that very value.
+    pub(crate) fn settle(&mut self, root: Option<RootSession>, address: Option<Value>) -> Emitted {
         self.confirmed = root;
         self.address = address;
-        self.publish(self.outcome == Some(Confirmation::Resumed), emit);
+        self.published = true;
+        self.build_launch_row(
+            self.outcome == Some(Confirmation::Resumed),
+            self.confirmed.as_ref(),
+            self.address.as_ref(),
+        )
     }
 
     /// The harness named its session. This is the ONLY door through
@@ -1080,6 +1080,13 @@ impl LaunchHold {
                 row.insert("transcript".into(), address.clone());
             }
         }
+        // Only a rejoin stands on a version, and the operator can tell one
+        // that stands on semver alone from the row itself (decision 0056
+        // addendum of 2026-12-23).
+        if let Some(versions) = self.plan.unmeasured.as_ref().filter(|_| resumed) {
+            let note = refusal::bounded_wire_line(&versions.to_string(), refusal::STEP_NAME_LIMIT);
+            row.insert("step_name".into(), Value::String(note));
+        }
         // A refusal reason names a declined OFFER, so it appears exactly
         // beside the cold launch that decline produced. No offer, no
         // reason; a resumed launch, no reason.
@@ -1099,6 +1106,15 @@ impl LaunchHold {
         let emitted =
             self.build_launch_row(resumed, self.confirmed.as_ref(), self.address.as_ref());
         emit(&emitted);
+    }
+
+    /// Retract the root this launch was offered, so no later attempt is
+    /// offered it again. The rejoin stopped before it could be trusted, so
+    /// the retraction is its only record.
+    pub(crate) fn retract_offer(&self, emit: &mut dyn FnMut(&Emitted)) {
+        if let (Some(id), Some(version)) = (self.rejoining(), self.harness_version()) {
+            emit(&RootSession::new(self.plan.kind, id.into(), version.into(), true).retract());
+        }
     }
 
     /// Retract a published root using the existing non-persistent root record.
@@ -1133,65 +1149,6 @@ impl LaunchHold {
             // unconfirmed is the fail-closed reading if that ever changes.
             Some(Confirmation::Fresh) | None => LaunchTerminal::Unconfirmed,
         }
-    }
-}
-
-/// What this invocation observed about its own harness, and whether
-/// that observation lets it rejoin.
-pub(crate) struct Qualification {
-    /// The version actually observed, recorded on a confirmed root so a
-    /// later invocation has something to compare against. Absent where
-    /// no probe ran or the probe answered nothing readable.
-    pub(crate) observed: Option<String>,
-    /// The bounded reason resume is off for this invocation, or `None`
-    /// when it is on.
-    pub(crate) refusal: Option<&'static str>,
-}
-
-/// Qualify one invocation against its assessment and the installed CLI.
-///
-/// The probe runs only where the gate is already open, which is what
-/// keeps an unmeasured shape's cold invocation spawning exactly what it
-/// spawned before this ruling. A version that is missing, unreadable or
-/// different from the one the assessment was measured against disables
-/// resume; so does a version different from the one the ORIGINATING root
-/// was opened under, because a session opened by another CLI is not a
-/// session this one measured (proposed decision 0056 ruling 5).
-/// Whether an observed harness version matches both the assessment's
-/// `applies_to` version and any originating root's recorded version
-/// (proposed decision 0056 ruling 5).
-fn version_qualifies(observed: &str, applies_to: &str, originating: Option<&str>) -> bool {
-    observed == applies_to && originating.is_none_or(|opened_under| opened_under == observed)
-}
-
-pub(crate) fn qualify(
-    gate: &ResumeGate,
-    probe: &[String],
-    originating: Option<&str>,
-    (workdir, bindings): (&str, &[secret::BoundSecret]),
-) -> Qualification {
-    let applies_to = match gate {
-        ResumeGate::Disabled(reason) => {
-            return Qualification {
-                observed: None,
-                refusal: Some(reason),
-            }
-        }
-        ResumeGate::Enabled { applies_to } => applies_to,
-    };
-    let probe_dir = probe
-        .first()
-        .map_or(workdir, |bin| spawn::planning_probe_workdir(bin, workdir));
-    let Some(observed) = spawn::observed_version_in(probe, probe_dir, &[], bindings) else {
-        return Qualification {
-            observed: None,
-            refusal: Some("unverified-harness"),
-        };
-    };
-    let drifted = !version_qualifies(&observed, applies_to, originating);
-    Qualification {
-        observed: Some(observed),
-        refusal: drifted.then_some("unverified-harness"),
     }
 }
 
@@ -1260,210 +1217,6 @@ fn fold_result_meta(
     }
     if let Some(identity) = identity {
         transcript.record(Locator::Session(identity), session_meta, emit);
-    }
-}
-
-/// How deep below `<codex home>/sessions` the thread record may sit.
-/// Codex files a rollout under a dated `YYYY/MM/DD` path today; the
-/// walk is bounded rather than pinned to that shape so a re-filing does
-/// not silently stop reporting effort, and bounded rather than
-/// unlimited so a large harness home cannot turn one turn into a full
-/// filesystem scan.
-const CODEX_THREAD_DEPTH: usize = 6;
-
-/// The codex thread record, followed for the facts codex does NOT put on
-/// the stream its adapter folds: the model and effort it applied, and —
-/// since decision 0103 ruling 1(a) — the refusal an early exit left in
-/// its `task_complete.error` or `error` row.
-///
-/// Decision 0032 already retains the locator that reaches this file, so
-/// decision 0035 needed no new mechanism — only for something to open
-/// it. The file is found by the thread id codex itself announced, never
-/// by "the newest file" under the home: a concurrent seat's thread must
-/// not be able to lend this one its effort.
-///
-/// TRUST BOUNDARY, weaker than claude's and the same as the dsh tail's.
-/// This is an ordinary file in a directory the seat's own agent can write
-/// to, and the driver publishes its relative path in the shared
-/// transcript locator. An agent with filesystem tools can therefore
-/// append lines this reader will believe. Since decision 0103 ruling
-/// 1(a) that is not only telemetry: a `task_complete.error` or an `error`
-/// row can become this invocation's typed pre-session refusal, whose
-/// class can hold the provider's route for the reset it states. A forged
-/// row can therefore make Brokkr wait; it executes nothing. The read is
-/// correlated to this invocation — by the announced thread id, or by the
-/// zero-event fallback's cwd and session start — and a successful
-/// completion, a last message, a started turn or an item activity after
-/// the error makes it a notice, never a refusal. That is accepted on the
-/// same reasoning as dsh: an agent with the working tree is already
-/// trusted, every value taken is bounded and nothing executable is
-/// derived from any of it. A driver whose harness offers a real stdout
-/// stream should use it rather than inherit this.
-#[derive(Default)]
-pub(crate) struct CodexThreadEcho<'a> {
-    bindings: &'a [secret::BoundSecret],
-    /// The sessions root and the thread id codex announced, held
-    /// together because neither is ever known without the other.
-    announced: Option<(std::path::PathBuf, Ident)>,
-    path: Option<std::path::PathBuf>,
-}
-
-impl<'a> CodexThreadEcho<'a> {
-    pub(crate) fn new(bindings: &'a [secret::BoundSecret]) -> Self {
-        Self {
-            bindings,
-            ..Self::default()
-        }
-    }
-
-    /// Remember the thread codex announced, and try the walk now. The
-    /// id is held whether or not the file is there yet, because
-    /// announcing a thread and filing its rollout are two writes and
-    /// codex does not promise the order.
-    pub(crate) fn locate(&mut self, home: &std::path::Path, thread_id: Ident) {
-        let Some(thread_id) = Ident::for_rollout(thread_id) else {
-            return;
-        };
-        self.announced = Some((home.join("sessions"), thread_id));
-        self.resolve();
-    }
-
-    /// The walk, retried while it has not yet succeeded. Codex announces
-    /// `thread.started` before it necessarily has the rollout on disk;
-    /// resolving once and caching the miss would leave a codex seat
-    /// saying `not reported` for its whole life — dsh's sentinel, on a
-    /// harness that does echo its effort, which is exactly the
-    /// distinction ruling 3 makes load-bearing.
-    fn resolve(&mut self) {
-        if self.path.is_some() {
-            return;
-        }
-        let Some((sessions, thread_id)) = &self.announced else {
-            return;
-        };
-        self.path = find_codex_thread(sessions, thread_id, CODEX_THREAD_DEPTH);
-    }
-
-    /// The model and effort the thread record LAST named, as one pair
-    /// off one read. Codex writes a `turn_context` per turn, so
-    /// re-reading here is what makes a thread that changed either of
-    /// them mid-seat say so turn by turn.
-    ///
-    /// The model is here for the same reason the effort is: codex's
-    /// `exec --json` stream does not carry it (0.153 puts only `usage`
-    /// on `turn.completed`), and the value is sitting in the record
-    /// decision 0032's locator already names. Reading it is not
-    /// substituting our pin — this is codex's own echo of what served,
-    /// which is exactly what decision 0031 ruling 1 asks the record to
-    /// carry and what ruling 3 refuses to guess.
-    pub(crate) fn echo(&mut self) -> (Option<String>, Option<String>) {
-        self.resolve();
-        let Some(body) = self
-            .path
-            .as_ref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
-        else {
-            return (None, None);
-        };
-        // The NEWEST record that names either names both: a rollout's
-        // `turn_context` and its `thread_settings_applied` each carry
-        // the model beside the effort, and nothing in between carries
-        // one alone. Taking the pair off ONE record is what keeps the
-        // two from being spliced together out of different turns, and
-        // in every rollout codex actually writes that is what happens:
-        // the walk stops at the first record it reaches.
-        //
-        // A field that record cannot ANSWER is the one exception, and it
-        // has a single cause: the clamp above refused the value. That
-        // clamp is ours, not codex's shape — `_high` is the case its own
-        // doc names — so halting there would record `not reported` for a
-        // level the thread spells plainly one record up, and would spell
-        // it the same way as a harness that echoes nothing at all, which
-        // is the distinction ruling 3 makes load-bearing. So a field the
-        // anchor leaves empty keeps walking for the newest record that
-        // can answer it. The pair still binds every field one record
-        // answers; only a refusal splits it. A binding inside a value is
-        // not a refusal: that record answered, so the field settles as
-        // not reported there (decision 0114 D4).
-        let mut model = None;
-        let mut effort = None;
-        for line in body.lines().rev() {
-            if model.is_some() && effort.is_some() {
-                break;
-            }
-            if !names_thread_settings(line) {
-                continue;
-            }
-            let Ok(raw) = serde_json::from_str::<Value>(line) else {
-                continue;
-            };
-            let line = Row::new(&raw, self.bindings);
-            if model.is_none() {
-                model = model_in_thread(&line);
-            }
-            if effort.is_none() {
-                effort = effort_in_thread(&line);
-            }
-        }
-        (model.flatten(), effort.flatten())
-    }
-
-    /// The refusal the thread record's own error states, read on the way
-    /// out of a process that ended before its first turn with no refusal
-    /// on the stream. It is the same locator and the same bounded read as
-    /// [`CodexThreadEcho::echo`]; a file that cannot be read, or that
-    /// names no usage- or rate-limit error, answers nothing rather than
-    /// guessing (decision 0053's boundary, decision 0103 ruling 1(a)).
-    /// Correlation is the same on the announced path as the unannounced
-    /// one: the header's own id must be the announced thread, its cwd must
-    /// be this seat's, and its session start at or after this
-    /// invocation's, so an announced foreign or older record is never
-    /// read (decision 0035).
-    pub(crate) fn refusal(
-        &mut self,
-        since_nanos: i128,
-        workdir: &str,
-        now: Option<&Now>,
-    ) -> Option<PreSessionRefusal> {
-        self.resolve();
-        let path = self.path.as_ref()?;
-        // `resolve` sets a path only from an announced thread, so there
-        // is one here; a guard would be an unreachable branch.
-        let (_, announced) = self
-            .announced
-            .as_ref()
-            .expect("a resolved codex thread path has an announced thread");
-        thread_header(path, Some(announced), workdir, since_nanos, self.bindings)?;
-        let body = std::fs::read_to_string(path).ok()?;
-        codex_thread_refusal(&body, Some(since_nanos), now, self.bindings)
-    }
-
-    /// The same read where the CLI never announced its thread, so the
-    /// locator is empty. A zero-event exit still leaves its rollout under
-    /// `CODEX_HOME/sessions`; exactly one file written since this
-    /// invocation began is this invocation's, and more than one is
-    /// ambiguous (a concurrent seat's thread), so it answers nothing
-    /// rather than borrowing another seat's failure. Every candidate is
-    /// correlated by its cwd and its session's start before either count
-    /// is taken, so a singleton gets the same check (decision 0035).
-    pub(crate) fn unannounced_refusal(
-        &mut self,
-        home: &std::path::Path,
-        since_nanos: i128,
-        workdir: &str,
-        now: Option<&Now>,
-    ) -> Option<PreSessionRefusal> {
-        if self.announced.is_some() {
-            return None;
-        }
-        refusal::codex_thread_refusal_since(
-            &home.join("sessions"),
-            since_nanos,
-            workdir,
-            now,
-            CODEX_THREAD_DEPTH,
-            self.bindings,
-        )
     }
 }
 
@@ -1767,7 +1520,7 @@ const DSH_DIRECTORY_ENTRIES: usize = 4096;
 /// not by which entry happened to come back first.
 fn find_dsh_transcript(
     root: &std::path::Path,
-    expected_session: Option<&str>,
+    expected_session: Option<&Ident>,
 ) -> Option<std::path::PathBuf> {
     for project in std::fs::read_dir(root).ok()?.flatten() {
         for session in std::fs::read_dir(project.path())
@@ -1791,7 +1544,7 @@ fn find_dsh_transcript(
 /// named session, that its header `id` matches `expected_session`.
 fn names_the_seats_own_session(
     candidate: &std::path::Path,
-    expected_session: Option<&str>,
+    expected_session: Option<&Ident>,
 ) -> bool {
     let Ok(file) = std::fs::File::open(candidate) else {
         return false;
@@ -1809,7 +1562,7 @@ fn names_the_seats_own_session(
     let row = Row::new(&event, &[]);
     row.is("/type", "session")
         && row.unsigned_count("/delegationDepth").unwrap_or(0) == 0
-        && expected_session.is_none_or(|id| row.is("/id", id))
+        && expected_session.is_none_or(|id| row.ident("/id").as_ref() == Some(id))
 }
 
 /// What the driver has read of the growing transcript so far: the open
@@ -1829,7 +1582,7 @@ struct DshFold<'a> {
     tail: &'a mut DshTail,
     root: &'a std::path::Path,
     first_seq: Option<u64>,
-    expected_session: Option<&'a str>,
+    expected_session: Option<&'a Ident>,
     confirmed_file: Option<&'a std::path::Path>,
     turns: &'a mut u64,
     session_meta: &'a mut Map<String, Value>,
@@ -1862,7 +1615,7 @@ impl<'a> DshFold<'a> {
 
     fn targeting(
         mut self,
-        expected_session: Option<&'a str>,
+        expected_session: Option<&'a Ident>,
         confirmed_file: Option<&'a std::path::Path>,
     ) -> Self {
         self.expected_session = expected_session;
@@ -1984,17 +1737,17 @@ const DSH_POLL_IDLE: std::time::Duration = std::time::Duration::from_millis(25);
 /// case the harness is stopped at once and the answer's exit code stands
 /// (decision 0103 ruling 4(a)); no later pass can admit a second.
 fn poll_until_exit(
-    child: &mut Spawned,
+    child: &mut spawn::FedChild,
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
     mut drain: impl FnMut() -> bool,
-) -> Result<i32, String> {
+) -> Result<Option<i32>, String> {
     loop {
-        let finished = io_context(wait(child), stream_turn::UNCONCLUDED)?;
+        let finished = io_context(child.poll_exit(&mut wait), stream_turn::UNCONCLUDED)?;
         if drain() {
-            return Ok(lost::exit_code(conclude_harness(child)?));
+            return Ok(None);
         }
         if let Some(code) = finished {
-            return Ok(code);
+            return Ok(Some(code));
         }
         std::thread::sleep(DSH_POLL_IDLE);
     }
@@ -2697,6 +2450,7 @@ impl DshLaunch {
             // (proposed decision 0056 ruling 3). The invocation drives
             // `LaunchHold::confirm` itself on that event.
             confirms_from_locator: false,
+            unmeasured: None,
         }
     }
 }
@@ -3038,13 +2792,15 @@ fn invoke_dsh_launch(
     emit: &mut impl FnMut(&Emitted),
     wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
 ) -> Result<Invocation, String> {
+    let argv_prompt = dsh_argv_prompt(launch.stream_mode, prompt).expect("test prompt fits");
     let mut command = launch.command.clone();
-    command.push(prompt.to_string());
+    command.push(argv_prompt.to_string());
+    let stdin = dsh_stdin_prompt(launch.stream_mode, prompt).map(str::to_owned);
     let mut probe = ProbeAnswer::new(false);
     launch.workdir = workdir.to_string();
     dsh_launch::invoke_dsh_launch_observed(
         launch,
-        command,
+        dsh_launch::DshCommand::new(command, stdin),
         bindings,
         &mut probe,
         emit,
@@ -3058,7 +2814,7 @@ fn invoke_dsh_launch(
 /// and the surviving signal is the JSONL transcript the persistence
 /// plugin appends as the session runs.
 fn invoke_dsh_shipped(
-    command: &[String],
+    command: &dsh_launch::DshCommand,
     launch: &DshLaunch,
     bindings: &[secret::BoundSecret],
     mut wait: impl FnMut(&mut Spawned) -> std::io::Result<Option<i32>>,
@@ -3066,13 +2822,12 @@ fn invoke_dsh_shipped(
     session_meta: &mut Map<String, Value>,
     emit: &mut impl FnMut(&Emitted),
 ) -> Result<DshRun, String> {
-    let (mut child, stderr_thread) =
-        spawn_dsh(command, &launch.workdir, Stdio::null(), launch, bindings)?;
+    let mut fed = spawn_dsh(command, &launch.workdir, Stdio::null(), launch, bindings)?;
     let mut turns = 0u64;
     let mut tail = DshTail::default();
     let mut refusal = None;
-    let exit_code = poll_until_exit(
-        &mut child,
+    let end = poll_until_exit(
+        &mut fed,
         |child| wait(child),
         || {
             let read = dsh_launch::DshFoldState {
@@ -3086,8 +2841,17 @@ fn invoke_dsh_shipped(
             probe.answered()
         },
     )?;
-    let stopped = probe.answered();
-    let captured = stderr_thread.take(stopped);
+    let (exit_code, captured) = match end {
+        None => {
+            let (status, stderr) = fed.conclude(spawn::FoldDisposition::Stopped)?;
+            (lost::exit_code(status), stderr.take(true))
+        }
+        Some(code) => {
+            let observed = turns > 0 || refusal.is_some();
+            let stderr = fed.finish_exited(code, spawn::FoldDisposition::of(false, observed))?;
+            (code, stderr.take(false))
+        }
+    };
     finish_dsh(
         session_meta,
         exit_code,
@@ -3117,9 +2881,7 @@ fn fold_dsh_stream_event(
             CapturedId::init(event).filter(|identity| !identity.ident.is_offered(""))
         }
         crate::adapter_data::DshStreamMode::NativeJson(_) => CapturedId::dsh_native_session(event)
-            .filter(|identity| {
-                !identity.ident.is_offered("") && plain_dsh_session_id(&identity.display)
-            }),
+            .filter(|identity| identity.ident.is_plain_dsh_session_id()),
     };
     if let Some(identity) = captured {
         if watch.named(&identity.ident, &identity.display, hold, emit) {
@@ -3203,6 +2965,7 @@ fn finish_dsh(
             stderr,
             state: None,
             refusal,
+            refusal_after_start: None,
             launch: LaunchTerminal::Cold,
             result_exists: None,
         },
@@ -3272,12 +3035,14 @@ fn invoke_with_stager(
         .as_deref()
         .and_then(|model| kind.served_route(model));
     let mut invocation = invocation;
-    if let Some(refusal) = invocation.refusal.take() {
-        invocation.refusal = Some(
-            refusal
-                .attributed(refusal::provider_name(kind), route)
-                .map_err(|error| error.to_string())?,
-        );
+    for field in [&mut invocation.refusal, &mut invocation.refusal_after_start] {
+        if let Some(refusal) = field.take() {
+            *field = Some(
+                refusal
+                    .attributed(refusal::provider_name(kind), route)
+                    .map_err(|error| error.to_string())?,
+            );
+        }
     }
     Ok(invocation)
 }
@@ -3866,10 +3631,7 @@ fn run_seat_with(
     // `result: failed` with NO `accepted` and NO checkpoint — exactly the
     // engine's structural fail-to-start predicate, so the chain advances
     // as it does for a driver the machine cannot reach at all. Every
-    // other path sends `accepted` exactly as it did before, so nothing
-    // widens but the refusal decision 0016 already calls a failure to
-    // start; a refusal after the first turn is still a mid-session
-    // failure under 0016.
+    // other path sends `accepted` exactly as it did before.
     // A checkpoint is withheld until one proves work began (decision 0053)
     // and held while a watched staged credential file is half-written
     // (decision 0166).
@@ -3967,6 +3729,7 @@ fn run_seat_with(
         stderr,
         state,
         refusal,
+        refusal_after_start,
         answer: _,
         launch,
         result_exists,
@@ -4132,19 +3895,15 @@ fn run_seat_with(
 
     if exit_code != 0 {
         let cleanup = scrub_staged_result(kind, &secrets, result_path);
-        let base = if failure_diagnostic.is_empty() {
-            format!("agent CLI exited {exit_code}")
-        } else {
-            format!("agent CLI exited {exit_code}: {failure_diagnostic}")
-        };
-        send(Body::Result {
-            refusal: None,
+        send(lost::failed_result(
             effect_id,
             attempt_id,
-            status: ResultStatus::Failed,
-            result: None,
-            error: Some(join_cleanup(base, cleanup)),
-        });
+            exit_code,
+            &failure_diagnostic,
+            refusal_after_start,
+            &bindings,
+            cleanup,
+        ));
         return;
     }
     let mut staged_artifact = None;

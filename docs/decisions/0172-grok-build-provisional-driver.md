@@ -3,6 +3,7 @@
 Status: proposed
 Date: 2026-12-12
 Built: built
+Amended by: 0184
 
 ## Context
 
@@ -76,3 +77,50 @@ stream schema of ruling 5 refused three standard shapes as malformed
    `errorMessage` or as a string. A shell success may omit `stdout` and may
    carry `stderr` and `exitCode`. Every other key and shape is still refused,
    and the admitted-tool table is unchanged.
+
+## Addendum — 2026-12-23, proposed: search and list tools
+
+### Context
+
+A review turn calls `grep` and `list_dir`, which ruling 3 denied for want of a
+recorded call. Both calls are now recorded
+([live rows](../evidence/adapters/grok-build-1-0.md#live-tool-rows-2026-12-22)).
+
+### Rulings
+
+9. The admitted-tool table gains `grep` and `list_dir`, in the hook, the stream
+   and the session history. This supersedes ruling 3 where it names those two.
+   Both only read, and `read_file` can already read any path they can.
+   `grep` takes the parameters of Grok's recorded tool definition and
+   `list_dir` takes `target_directory`; the history check of ruling 4 compares
+   all of them.
+10. Every other `function` name is still an unadmitted tool, `glob` and
+    `write_file` included: Grok 1.0.106 offers no tool of either name, and no
+    call of one is recorded. An unknown wrapper key is still refused.
+11. The one recorded `grep` result matched nothing, so it shows no
+    `file_matches` entry. The entries are admitted unread, and the driver uses
+    no part of a tool result. A capture that holds one must replace this with
+    its shape.
+
+## Addendum — 2026-12-23, proposed: the hook envelope and denied calls
+
+### Context
+
+A live review turn's `list_dir` call was denied with "unreadable hook event",
+and the row that completed the denied call was then refused as malformed. The
+hook held each event to the four members `.gate.txt` shows. The lab hook that
+wrote that file logged those four and dropped the rest, so it never showed the
+whole envelope
+([the hook's event](../evidence/adapters/grok-build-1-0.md#the-hooks-event-and-a-denied-calls-error)).
+
+### Rulings
+
+12. The hook leaves an event member it does not know unread. It still denies
+    an event that is not one JSON object, repeats a member, or lacks a readable
+    `toolName` or `permissionMode`, a `toolInputTruncated` other than `false`,
+    a tool outside the table, and any argument its table does not hold. That
+    the unknown members caused the denial is inferred: no whole live event is
+    recorded. The first one must replace this ruling with the envelope's shape.
+13. Every admitted tool may also complete with `error` as a list of content
+    blocks, each holding only `type: "content"` and a `content` of `type:
+    "text"` and `text`. This adds to ruling 8. Any other block is refused.

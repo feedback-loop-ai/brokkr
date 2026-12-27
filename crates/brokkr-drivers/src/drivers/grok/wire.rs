@@ -42,10 +42,16 @@ pub(super) struct Object<'a>(Fields<'a>);
 
 #[derive(Clone, Copy)]
 pub(super) enum Schema {
+    /// A value no capture shows. It is admitted unread, so nothing may act on
+    /// it; the first capture that holds one must replace it with its shape
+    /// (`grok_schema_equals_the_record`).
+    Uncaptured,
+    Null,
     Str,
     Bool,
     Uint,
     Array(&'static Schema),
+    Map(&'static Schema),
     Object(&'static [FieldSchema]),
     OneOf(&'static [&'static Schema]),
     Tagged {
@@ -69,10 +75,13 @@ pub(super) enum Error {
 impl Schema {
     pub(super) fn check(self, raw: &str) -> Result<(), Error> {
         match self {
+            Self::Uncaptured => Ok(()),
+            Self::Null => check_scalar::<()>(raw),
             Self::Str => check_scalar::<String>(raw),
             Self::Bool => check_scalar::<bool>(raw),
             Self::Uint => check_scalar::<u64>(raw),
             Self::Array(item) => check_array(raw, *item),
+            Self::Map(value) => check_map(raw, *value),
             Self::Object(fields) => Object::read(raw)?.check(fields),
             Self::OneOf(options) => check_one_of(raw, options),
             Self::Tagged { tag, variants } => check_tagged(raw, tag, variants),
@@ -89,6 +98,14 @@ fn check_array(raw: &str, item: Schema) -> Result<(), Error> {
     let items: Vec<&RawValue> = serde_json::from_str(raw)?;
     for elem in items {
         item.check(elem.get())?;
+    }
+    Ok(())
+}
+
+fn check_map(raw: &str, value: Schema) -> Result<(), Error> {
+    let entries = Object::read(raw)?;
+    for (_, raw_val) in entries.0 {
+        value.check(raw_val.get())?;
     }
     Ok(())
 }
@@ -142,7 +159,7 @@ pub(super) fn unexpected_key(key: &str, value: &RawValue) -> Error {
     }
 }
 
-fn canonical_json_value(raw: &RawValue) -> String {
+pub(super) fn canonical_json_value(raw: &RawValue) -> String {
     let mut out = String::new();
     write_canonical_json(raw, &mut out);
     out
@@ -260,6 +277,7 @@ impl<'a> Object<'a> {
         Ok(())
     }
 
+    /// Check every member except `skip`, which names members outside `fields`.
     pub(super) fn check_except(&self, skip: &[&str], fields: &[FieldSchema]) -> Result<(), Error> {
         for (key, value) in &self.0 {
             if skip.contains(&key.as_str()) {
@@ -271,9 +289,20 @@ impl<'a> Object<'a> {
             field.schema.check(value.get())?;
         }
         for field in fields {
-            if field.required && !skip.contains(&field.name) && !self.0.contains_key(field.name) {
+            if field.required && !self.0.contains_key(field.name) {
                 return Err(Error::Missing);
             }
+        }
+        Ok(())
+    }
+
+    /// Hold `fields`, all of them required, to their schemas and leave every
+    /// other member unread. Only for an object no whole capture shows.
+    pub(super) fn check_known(&self, skip: &[&str], fields: &[FieldSchema]) -> Result<(), Error> {
+        for field in fields.iter().filter(|field| !skip.contains(&field.name)) {
+            field
+                .schema
+                .check(self.get(field.name).ok_or(Error::Missing)?)?;
         }
         Ok(())
     }

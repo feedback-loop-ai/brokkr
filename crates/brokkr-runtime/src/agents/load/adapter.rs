@@ -258,6 +258,7 @@ pub(super) fn invocation(
 /// provisional, and the judges among them.
 pub(super) struct Served {
     pub(super) models: BTreeMap<String, String>,
+    pub(super) model_min_cli_versions: BTreeMap<String, String>,
     pub(super) provisional: BTreeSet<String>,
     pub(super) judges: Vec<String>,
 }
@@ -267,7 +268,11 @@ pub(super) fn served(
     what: &str,
     driver: &[String],
 ) -> Result<Served, LibraryError> {
-    let (models, provisional) = models::models(map, what)?;
+    let models::ParsedModels {
+        models,
+        min_cli_versions: model_min_cli_versions,
+        provisional,
+    } = models::models(map, what)?;
     let judges = match map.get("judges") {
         Some(_) => string_array(map, "judges", what)?,
         None => Vec::new(),
@@ -290,6 +295,7 @@ pub(super) fn served(
     }
     Ok(Served {
         models,
+        model_min_cli_versions,
         provisional,
         judges,
     })

@@ -801,6 +801,7 @@ fn inline_codex_pins(root: &Path) -> Vec<(String, String, String)> {
 #[test]
 fn the_shipped_adapters_map_the_roster_exactly() {
     let root = workspace();
+    let adapters = brokkr_runtime::Adapters::load(&root.join("adapters")).unwrap();
     for (adapter, alias, id) in [
         ("codex", "sol", "gpt-6.2-sol"),
         ("codex", "astra", "gpt-6.3-astra"),
@@ -809,9 +810,23 @@ fn the_shipped_adapters_map_the_roster_exactly() {
         ("claude", "fable", "claude-fable-5-2"),
         ("lanetally", "fable-tallied", "claude-fable-5-2"),
     ] {
-        let declared = json(&root.join(format!("adapters/{adapter}.json")));
-        assert_eq!(declared["models"][alias], id, "{adapter}'s {alias}");
+        let loaded = adapters.adapter(adapter).unwrap();
+        assert_eq!(
+            loaded.models.get(alias).map(String::as_str),
+            Some(id),
+            "{adapter}'s {alias}"
+        );
     }
+    assert_eq!(
+        adapters
+            .adapter("codex")
+            .unwrap()
+            .model_min_cli_versions
+            .get("astra")
+            .map(String::as_str),
+        Some("0.177.1"),
+        "codex's astra declares its measured CLI floor (#1715)"
+    );
 }
 
 /// `sol` is Sol 6.2 since the roster update of 2026-11-19 (Sol 6.1 before
@@ -822,8 +837,9 @@ fn the_shipped_adapters_map_the_roster_exactly() {
 #[test]
 fn sol_is_capped_and_astra_is_a_chiefs_last_fallback() {
     let root = workspace();
-    let codex = json(&root.join("adapters/codex.json"));
-    assert_eq!(codex["models"]["sol"], "gpt-6.2-sol", "sol is Sol 6.2");
+    let adapters = brokkr_runtime::Adapters::load(&root.join("adapters")).unwrap();
+    let codex = adapters.adapter("codex").unwrap();
+    assert_eq!(codex.models["sol"], "gpt-6.2-sol", "sol is Sol 6.2");
     let inline = inline_codex_pins(&root);
     assert!(
         inline.len() >= 4,
@@ -831,11 +847,11 @@ fn sol_is_capped_and_astra_is_a_chiefs_last_fallback() {
     );
     for (site, model, effort) in &inline {
         assert_ne!(
-            codex["models"]["astra"], *model,
+            codex.models["astra"], *model,
             "{site} pins astra inline; astra is only a chief's last fallback"
         );
         assert!(
-            codex["models"]["sol"] != *model || within_sol_cap(effort),
+            codex.models["sol"] != *model || within_sol_cap(effort),
             "{site} pins sol inline at {effort}, above its cap of high"
         );
     }

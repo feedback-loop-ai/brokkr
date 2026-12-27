@@ -63,6 +63,11 @@ up. SIGINT or SIGTERM stops accepting connections, lets requests already
 accepted finish, and releases the journal lock. Restart the server after
 updating the digest file or the TLS files.
 
+Over PostgreSQL the server also keeps one row per run for `brokkr runs`, on a
+second database session: it folds every run without one when it starts, then
+looks every 30 seconds for runs that moved. A listing asked for during the
+first pass folds the runs still missing and so takes longer.
+
 ## Dispatch and read runs
 
 An operator with an admin token adds jobs from the workspace. A worker with
@@ -82,3 +87,29 @@ Queue verbs that act on the SQLite journal only (`hold`, `release`, `move`,
 (and loopback `http://…`) just as they refuse `fs:` and `postgres://`. Run
 them directly against the SQLite journal; `queue add`, `list`, `cooldowns`,
 `repin`, and `dispatch` work over HTTPS.
+
+## Session rejoin on a retry
+
+A seat rejoins the provider session its earlier attempt opened only when
+the engine that continues the run is on the machine and account that
+started it. The worker that starts a run states a fingerprint of its own
+machine and account, and the journal keeps it beside the run: in
+`runs.origin_host` on a `sqlite:` backend, in `brokkr_runs.origin_host` on
+PostgreSQL. The server never records its own host for a worker's run. On a
+retry the worker compares the recorded value with its own, and anything
+but an equal value starts the seat cold:
+
+- a run another worker host started;
+- a run with no recorded origin: one imported or migrated into the
+  journal, or one started before the journal kept the value;
+- a run on an `fs:` backend, which keeps none;
+- a run started through a server older than the worker. The run starts and
+  runs, it only never rejoins.
+
+A cold start costs provider cache and nothing else. The fingerprint is a
+hash, so the journal holds an equality token and no hostname or home path.
+
+A PostgreSQL backend moves to schema version 7 on the first writable open
+by a brokkr that keeps the value. A brokkr built for version 6 then refuses
+the store, so upgrade the server and every host that opens the database
+directly together.

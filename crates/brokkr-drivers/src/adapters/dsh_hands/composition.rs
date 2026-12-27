@@ -10,7 +10,9 @@
 //! `tool-executor-native` and `tool-executor-ptc`, or 0.2.2-rc.5's 102,
 //! 0.2.2-rc.1's plus `agent-team` and `tool-agent-team` with
 //! `deepseek-account` under its new package
-//! (`docs/evidence/adapters/dsh-hands-0-2-2.md`). The one
+//! (`docs/evidence/adapters/dsh-hands-0-2-2.md`), or 0.3.0-rc.4's 107,
+//! 0.2.2-rc.5's less three rows and plus eight
+//! (`docs/evidence/adapters/dsh-hands-0-3-0.md`). The one
 //! `dsh-mcp-client` row must be Brokkr's `brokkr-hands`. An extra row — an
 //! operator home's own `dsh-mcp-client` insert, any `dsh-tool-*` a profile
 //! patch adds, or another measured release's row — refuses by its id and
@@ -34,7 +36,10 @@ use std::process::Command;
 
 use thiserror::Error;
 
-use super::{Mode, Release, HANDS_ID, MCP_CLIENT, SANDBOX_POLICY, TEAM_TOOL_ROW};
+use super::{
+    Mode, Release, HANDS_ID, MCP_CLIENT, REGISTRY_PTC_ROW, SANDBOX_POLICY, TEAM_TOOL_ROW,
+    UPSTREAM_SKILLS_ROW,
+};
 
 mod rows;
 
@@ -223,23 +228,74 @@ pub(crate) fn judge_mode(rows: &[Row], expected: Mode) -> Result<(), Composition
 }
 
 /// Whether `(id, name)` is one of `release`'s measured top-level rows.
-/// 0.2.2-rc.1's set is 0.2.1's 99 minus the removed row and plus the two
-/// executor rows, and 0.2.2-rc.5's is 0.2.2-rc.1's with its own delta; the
-/// delta tables keep the 99 measured once (decision 0071 ruling 5).
+/// 0.2.1's 99 are the base, and every later release is the one before it
+/// with its own delta ([`amended`]), so each measured row is named once
+/// (decision 0071 ruling 5).
 fn measured(release: Release, id: &str, name: &str) -> bool {
+    let row = (id, name);
     match release {
-        Release::V0_2_1 => MEASURED_COMPOSITION.contains(&(id, name)),
-        Release::V0_2_2 => {
-            ADDED_0_2_2.contains(&(id, name))
-                || (MEASURED_COMPOSITION.contains(&(id, name))
-                    && !REMOVED_0_2_2.contains(&(id, name)))
-        }
-        Release::V0_2_2Rc5 => {
-            ADDED_0_2_2_RC5.contains(&(id, name))
-                || (measured(Release::V0_2_2, id, name) && !REMOVED_0_2_2_RC5.contains(&(id, name)))
-        }
+        Release::V0_2_1 => MEASURED_COMPOSITION.contains(&row),
+        Release::V0_2_2 => amended(Release::V0_2_1, &ADDED_0_2_2, &REMOVED_0_2_2, row),
+        Release::V0_2_2Rc5 => amended(Release::V0_2_2, &ADDED_0_2_2_RC5, &REMOVED_0_2_2_RC5, row),
+        Release::V0_3_0Rc4 => amended(
+            Release::V0_2_2Rc5,
+            &ADDED_0_3_0_RC4,
+            &REMOVED_0_3_0_RC4,
+            row,
+        ),
     }
 }
+
+/// Whether `row` is in `base`'s measured set less `removed` and plus
+/// `added`.
+fn amended(
+    base: Release,
+    added: &[(&str, &str)],
+    removed: &[(&str, &str)],
+    row: (&str, &str),
+) -> bool {
+    added.contains(&row) || (measured(base, row.0, row.1) && !removed.contains(&row))
+}
+
+/// The rows 0.3.0-rc.4 adds to 0.2.2-rc.5's measured set (2026-12-23). The
+/// two registry rows replace the two executors and
+/// `working-directory-context` replaces `tool-working-directory`; the
+/// programmatic registry is disabled by default.
+pub(crate) const ADDED_0_3_0_RC4: [(&str, &str); 8] = [
+    (
+        "agent-preset-registry",
+        "@deepseek-ai/dsh-agent-preset-registry",
+    ),
+    ("cli-account", "@deepseek-ai/dsh-cli-account"),
+    ("deepseek-auth", "@deepseek-ai/dsh-deepseek-auth"),
+    (
+        "session-data-persisted",
+        "@deepseek-ai/dsh-session-data-persisted",
+    ),
+    (
+        "tool-registry-native",
+        "@deepseek-ai/dsh-tool-registry-native",
+    ),
+    (REGISTRY_PTC_ROW, "@deepseek-ai/dsh-tool-registry-ptc"),
+    (UPSTREAM_SKILLS_ROW, "@deepseek-ai/dsh-upstream-skills"),
+    (
+        "working-directory-context",
+        "@deepseek-ai/dsh-working-directory-context",
+    ),
+];
+
+/// The three 0.2.2-rc.5 rows 0.3.0-rc.4 no longer carries.
+pub(crate) const REMOVED_0_3_0_RC4: [(&str, &str); 3] = [
+    (
+        "tool-executor-native",
+        "@deepseek-ai/dsh-tool-executor-native",
+    ),
+    ("tool-executor-ptc", "@deepseek-ai/dsh-tool-executor-ptc"),
+    (
+        "tool-working-directory",
+        "@deepseek-ai/dsh-tool-working-directory",
+    ),
+];
 
 /// The rows 0.2.2-rc.5 adds to 0.2.2-rc.1's measured set (2026-11-19): the
 /// agent-team host row and its tool row, both enabled by default, and the

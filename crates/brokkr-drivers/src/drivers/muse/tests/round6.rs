@@ -59,6 +59,25 @@ impl RecordedTurn {
     pub(super) fn events(&mut self) -> &mut Vec<Value> {
         self.export["events"].as_array_mut().unwrap()
     }
+
+    /// Apply one edit to every row of the stream, the session log and the export.
+    pub(super) fn edit_rows(&mut self, edit: impl Fn(&mut Value)) {
+        for raw in [&mut self.stdout, &mut self.session] {
+            *raw = raw
+                .lines()
+                .map(|line| {
+                    let mut row = serde_json::from_str(line).unwrap();
+                    edit(&mut row);
+                    format!("{row}\n")
+                })
+                .collect();
+        }
+        for event in self.events() {
+            if let Some(envelope) = event.get_mut("envelope") {
+                edit(envelope);
+            }
+        }
+    }
 }
 
 pub(super) fn line_with(
@@ -273,43 +292,29 @@ pub(super) fn edit_committed_call(
 }
 
 fn rename_blocked_call_to_monitor(turn: &mut RecordedTurn) -> (&'static str, &'static str) {
+    rename_blocked_call(turn, "monitor")
+}
+
+/// Give the recorded blocked `date` call another tool's name in every source.
+pub(super) fn rename_blocked_call(
+    turn: &mut RecordedTurn,
+    tool: &str,
+) -> (&'static str, &'static str) {
     const DATE_CALL: &str = "call_01a26cb146f975bd863c04e6b72251e9";
     const DATE_TASK: &str = "01a26cb1-4c69-73c0-becb-bd27526922fc";
     let rename_proposed = |row: &mut Value| {
         if row["payload"]["event"]["kind"] == "proposed"
             && row["payload"]["event"]["task_id"] == DATE_TASK
         {
-            row["payload"]["event"]["task_kind"] = json!("tool.monitor");
+            row["payload"]["event"]["task_kind"] = json!(format!("tool.{tool}"));
         }
     };
-    edit_committed_call(turn, DATE_CALL, |call| call["name"] = json!("monitor"));
-    line_with(
-        &mut turn.stdout,
-        |row| {
-            row["payload_type"] == "task.lifecycle.proposed"
-                && row["payload"]["task_id"] == DATE_TASK
-        },
-        rename_proposed,
-    );
-    line_with(
-        &mut turn.session,
-        |row| {
-            row["payload"]["event"]["kind"] == "proposed"
-                && row["payload"]["event"]["task_id"] == DATE_TASK
-        },
-        rename_proposed,
-    );
-    for envelope in turn
-        .events()
-        .iter_mut()
-        .filter_map(|row| row.get_mut("envelope"))
-    {
-        rename_proposed(envelope);
-    }
+    edit_committed_call(turn, DATE_CALL, |call| call["name"] = json!(tool));
+    turn.edit_rows(rename_proposed);
     line_with(
         &mut turn.decisions,
         |row| row["call"] == DATE_CALL,
-        |row| row["tool"] = json!("monitor"),
+        |row| row["tool"] = json!(tool),
     );
     (DATE_CALL, DATE_TASK)
 }
@@ -451,7 +456,7 @@ fn round6_null_optional_result_facts_refuse_and_empty_workspace_row_refuses() {
         |row| row["payload_type"] == "tool.result" && row["payload"]["correlation_facts"].is_null(),
         |row| row["payload"]["correlation_facts"] = Value::Null,
     );
-    assert!(matches!(null_facts.audit(), Err(Error::Row)));
+    assert!(matches!(null_facts.audit(), Err(Error::Row(_))));
 }
 
 #[test]
@@ -545,14 +550,25 @@ fn round6_shell_command_must_match_arguments_and_gate_allow() {
 }
 
 fn recorded_tool(rows: &str, name: &str) -> (String, Evidence) {
-    let row = rows
+    let rows: Vec<Value> = rows
         .lines()
-        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let result = rows
+        .iter()
         .find(|row| row["payload"]["correlation_facts"]["tool_name"] == name)
         .unwrap();
-    let id = row["payload"]["call_id"].as_str().unwrap();
+    let id = result["payload"]["call_id"].as_str().unwrap();
+    let scheduled = rows
+        .iter()
+        .find(|row| row["payload"]["event"]["idempotency_key"] == format!("tool:{id}"))
+        .unwrap();
     let mut evidence = Evidence::default();
-    evidence.record(&row, JsonSource::Stream).unwrap();
+    for row in rows.iter().filter(|row| {
+        std::ptr::eq(*row, result) || row["payload"]["task_id"] == scheduled["payload"]["task_id"]
+    }) {
+        evidence.record(row, JsonSource::Stream).unwrap();
+    }
     (id.into(), evidence)
 }
 
@@ -629,7 +645,7 @@ fn round6_unknown_result_outcome_refuses() {
             row["payload"]["correlation_facts"]["outcome"] = json!("unknown");
         },
     );
-    assert!(matches!(turn.audit(), Err(Error::Row)));
+    assert!(matches!(turn.audit(), Err(Error::Row(_))));
 }
 
 fn response_indices(turn: &mut RecordedTurn) -> Vec<usize> {

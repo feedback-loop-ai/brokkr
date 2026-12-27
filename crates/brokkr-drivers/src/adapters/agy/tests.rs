@@ -52,21 +52,30 @@ const BAD_FLAG_STDERR: &str = recorded!("bad-flag.stderr");
 pub(crate) const FLASH: &str = "gemini-3.8-flash-low";
 
 /// The launch refusals the four model and effort turns end with: each an
-/// `ERROR` result before any turn, exit 1.
-const MODEL_REFUSALS: [(&str, &str); 4] = [
+/// `ERROR` result before any turn, exit 1, paired with its pinned model and
+/// effort.
+const MODEL_REFUSALS: [(&str, Option<&str>, &str, &str); 4] = [
     (
+        "NoSuchModel",
+        None,
         recorded!("unknown-model.ndjson"),
         recorded!("unknown-model.stderr"),
     ),
     (
+        FLASH,
+        Some("bogus"),
         recorded!("bad-effort.ndjson"),
         recorded!("bad-effort.stderr"),
     ),
     (
+        "gemini-4-carbon",
+        Some("xhigh"),
         recorded!("effort-unsupported-for-model.ndjson"),
         recorded!("effort-unsupported-for-model.stderr"),
     ),
     (
+        "gemini-4-neon-high",
+        Some("low"),
         recorded!("effort-conflicts-with-slug.ndjson"),
         recorded!("effort-conflicts-with-slug.stderr"),
     ),
@@ -75,29 +84,34 @@ const MODEL_REFUSALS: [(&str, &str); 4] = [
 /// The five Claude effort-refusal turns from the eighth measurement (#1382):
 /// `xhigh` and `max` on both slugs, plus an unknown effort, each exiting 1
 /// with an `ERROR` result before any turn.
-const CLAUDE_EFFORT_REFUSALS: [(&str, &str, &str); 5] = [
+const CLAUDE_EFFORT_REFUSALS: [(&str, &str, &str, &str); 5] = [
     (
         "claude-sonnet-5-5",
+        "xhigh",
         recorded!("claude-sonnet-effort-xhigh.ndjson"),
         recorded!("claude-sonnet-effort-xhigh.stderr"),
     ),
     (
         "claude-sonnet-5-5",
+        "max",
         recorded!("claude-sonnet-effort-max.ndjson"),
         recorded!("claude-sonnet-effort-max.stderr"),
     ),
     (
         "claude-sonnet-5-5",
+        "bogus",
         recorded!("claude-sonnet-effort-bogus.ndjson"),
         recorded!("claude-sonnet-effort-bogus.stderr"),
     ),
     (
         "claude-opus-5-5",
+        "xhigh",
         recorded!("claude-opus-effort-xhigh.ndjson"),
         recorded!("claude-opus-effort-xhigh.stderr"),
     ),
     (
         "claude-opus-5-5",
+        "max",
         recorded!("claude-opus-effort-max.ndjson"),
         recorded!("claude-opus-effort-max.stderr"),
     ),
@@ -121,11 +135,20 @@ fn cold_hold() -> LaunchHold {
 }
 
 fn read(stdout: impl AsRef<[u8]>, pin: &str) -> Read {
-    read_admitted(stdout, pin, &[])
+    read_with_effort(stdout, pin, None, &[])
 }
 
 fn read_admitted(stdout: impl AsRef<[u8]>, pin: &str, admitted: &'static [&'static str]) -> Read {
-    let mut fold = AgyFold::new(pin, admitted, &[]);
+    read_with_effort(stdout, pin, None, admitted)
+}
+
+fn read_with_effort(
+    stdout: impl AsRef<[u8]>,
+    pin: &str,
+    effort: Option<&str>,
+    admitted: &'static [&'static str],
+) -> Read {
+    let mut fold = AgyFold::new(pin, effort, admitted, &[]);
     let mut hold = cold_hold();
     let (mut rows, mut record, mut stopped) = (Vec::new(), Map::new(), None);
     for line in stdout.as_ref().split(|byte| *byte == b'\n') {
@@ -432,15 +455,20 @@ fn the_claude_turns_answer_on_their_pins_and_substitution_is_refused() {
 /// `gemini-4-carbon` (#1382).
 #[test]
 fn the_claude_effort_refusals_are_launch_refusals_quoting_nothing() {
-    let expected = "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: \
-                    it does not serve the model or the effort the seat named";
-    for (pin, stdout, stderr) in CLAUDE_EFFORT_REFUSALS {
-        let Verdict::Refused(refused) = read(stdout, pin).fold.verdict(1, false) else {
-            panic!("not a refusal for {pin}");
+    for (pin, effort, stdout, stderr) in CLAUDE_EFFORT_REFUSALS {
+        let expected = format!(
+            "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it does \
+             not serve \"{pin}\" with effort \"{effort}\""
+        );
+        let Verdict::Refused(refused) = read_with_effort(stdout, pin, Some(effort), &[])
+            .fold
+            .verdict(1, false)
+        else {
+            panic!("not a refusal for {pin} ({effort})");
         };
         assert_eq!(
             (refused.class(), refused.words()),
-            (RefusalClass::Other, expected)
+            (RefusalClass::Other, expected.as_str())
         );
         quotes_nothing(refused.words(), stdout, stderr);
     }
@@ -498,15 +526,58 @@ fn refusal_of(stdout: &str, exit: i32) -> PreSessionRefusal {
 
 #[test]
 fn the_model_effort_and_flag_refusals_are_launch_refusals_quoting_nothing() {
-    let model = "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: \
-                 it does not serve the model or the effort the seat named";
-    for (stdout, stderr) in MODEL_REFUSALS {
-        let refused = refusal_of(stdout, 1);
+    for (pin, effort, stdout, stderr) in MODEL_REFUSALS {
+        let expected = match effort {
+            Some(effort) => format!(
+                "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it \
+                 does not serve \"{pin}\" with effort \"{effort}\""
+            ),
+            None => format!(
+                "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it \
+                 does not serve \"{pin}\""
+            ),
+        };
+        let Verdict::Refused(refused) = read_with_effort(stdout, pin, effort, &[])
+            .fold
+            .verdict(1, false)
+        else {
+            panic!("not a refusal for {pin} ({effort:?})");
+        };
         assert_eq!(
             (refused.class(), refused.words()),
-            (RefusalClass::Other, model)
+            (RefusalClass::Other, expected.as_str())
         );
         quotes_nothing(refused.words(), stdout, stderr);
+    }
+    // 1.5.23 Argon removal refusals (#1563): bare pin and pin with `--effort low`.
+    let argon_bare = r#"{"event":"result","result":{"status":"ERROR","error":"model gemini-4-argon is not recognized as a known model or custom model in settings"}}"#;
+    let argon_effort = r#"{"event":"result","result":{"status":"ERROR","error":"--effort is not supported for model \"gemini-4-argon\""}}"#;
+    let argon_cases = [
+        (
+            None,
+            argon_bare,
+            "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it does \
+             not serve \"gemini-4-argon\"",
+        ),
+        (
+            Some("low"),
+            argon_effort,
+            "launch_refused: agy's result had status ERROR; agy exited 1 before any turn: it does \
+             not serve \"gemini-4-argon\" with effort \"low\"",
+        ),
+    ];
+    for (effort, stdout, expected) in argon_cases {
+        let Verdict::Refused(refused) = read_with_effort(stdout, "gemini-4-argon", effort, &[])
+            .fold
+            .verdict(1, false)
+        else {
+            panic!("not a refusal for gemini-4-argon ({effort:?})");
+        };
+        assert_eq!(
+            (refused.class(), refused.words()),
+            (RefusalClass::Other, expected)
+        );
+        quotes_nothing(refused.words(), stdout, "");
     }
     let flag = refusal_of("", 2);
     assert_eq!(
@@ -683,9 +754,11 @@ fn a_launch_is_the_stream_head_the_pin_the_effort_and_one_settings_value() {
         let launched = launch("agy", &argv(seat), Hands::Native).unwrap();
         assert_eq!(launched.command, golden);
         assert_eq!(launched.pin, "gemini-4-neon");
+        assert_eq!(launched.effort.as_deref(), Some("high"));
     }
     // No grant and no effort: the settings flag still rides, once.
     let bare = launch("agy", &argv(&["--model", "gemini-4-argon"]), Hands::Native).unwrap();
+    assert_eq!(bare.effort, None);
     let tail = [
         "--model",
         "gemini-4-argon",
@@ -780,6 +853,7 @@ fn each_launch_refusal_states_what_was_written_and_never_a_value() {
         (LaunchError::Owned("PWD"), "the seat binds a secret named PWD, which the engine owns for an agy seat (#1200)"),
         (LaunchError::Untargeted, "the seat's --allow carries a rule whose target is blank, has a blank at an end, or holds a control character or a parenthesis (#1200)"),
         (LaunchError::Unread("/w/.agents/plugins".into(), io()), "the agy seat's workspace path /w/.agents/plugins cannot be read, so whether it carries agy's configuration is unknown: entity not found (#1200)"),
+        (LaunchError::Unprotected("/tmp".into()), "/tmp in the agy seat's workspace chain is not a directory owned by the operator or root and writable by nobody else, so another user could plant agy configuration before agy starts; tighten its permissions or run the seat elsewhere (#1217)"),
         (LaunchError::Unsessioned(io()), "the engine's HOME for the agy seat was not made: hands session: entity not found"),
         (LaunchError::Unlocked(io()), "the engine's HOME for the agy seat was not made: its session's lock could not be taken: entity not found"),
         (LaunchError::Unowned, "the parent of the engine's HOME directories under the temporary directory is not a directory of this user's that nobody else may enter, so it holds no engine HOME for the agy seat (#1200)"),
@@ -1254,7 +1328,7 @@ fn a_workspace_carrying_agys_configuration_anywhere_above_is_refused_with_no_git
     let empty = tempfile::tempdir().unwrap();
     env.set("PATH", empty.path());
     for between in BETWEEN {
-        let root = tempfile::tempdir().unwrap();
+        let root = workspace_tempdir();
         let above = root.path().canonicalize().unwrap();
         let workdir = above.join("a/b/c");
         std::fs::create_dir_all(&workdir).unwrap();
@@ -1268,7 +1342,7 @@ fn a_workspace_carrying_agys_configuration_anywhere_above_is_refused_with_no_git
     }
     drop(env);
     // An entry of any type: a directory, a file, a dangling link.
-    let root = tempfile::tempdir().unwrap();
+    let root = workspace_tempdir();
     let repo = sub(&root.path().canonicalize().unwrap());
     std::fs::create_dir_all(repo.join(".agents/hooks.json")).unwrap();
     assert_eq!(checked(&repo), Some(repo.join(".agents/hooks.json")));
@@ -1307,7 +1381,7 @@ fn a_workspace_path_that_resolves_to_no_text_refuses_naming_nothing() {
 #[test]
 fn a_workspace_path_that_cannot_be_read_refuses_naming_it() {
     use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
+    let root = workspace_tempdir();
     let lone = sub(&root.path().canonicalize().unwrap());
     std::fs::write(lone.join(".agents"), "").unwrap();
     assert_eq!(checked(&lone), None);
@@ -1390,7 +1464,7 @@ fn made_here() -> Vec<std::path::PathBuf> {
 impl World {
     fn new() -> World {
         let env = crate::env_guard::EnvGuard::lock();
-        let root = tempfile::tempdir().unwrap();
+        let root = workspace_tempdir();
         let dir = root.path().canonicalize().unwrap();
         std::fs::create_dir(dir.join("seat")).unwrap();
         operator_home(&dir);
@@ -1949,11 +2023,14 @@ fn the_engine_home_login_selection_carries_unified_and_refuses_empty() {
 }
 
 mod boxed;
+mod chain;
+pub(crate) use chain::workspace_tempdir;
 mod cleanup;
 mod effort;
 mod judged;
 mod keep;
 mod last;
+mod quota;
 mod rejoin;
 pub(crate) mod rejoin_launch;
 mod resolved;

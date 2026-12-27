@@ -71,7 +71,7 @@ fn machine() -> Machine {
 /// invocation, the last repeating. `"start-failure"` fails without ever
 /// accepting and without a checkpoint, which is the structural
 /// fail-to-start decision 0016 walks a chain on.
-fn driver(dir: &Path, tag: &str, results: &[&str]) -> Vec<String> {
+pub(in crate::engine) fn driver(dir: &Path, tag: &str, results: &[&str]) -> Vec<String> {
     let capabilities = serde_json::to_string(&Message::new(Body::Capabilities {
         probe: None,
         driver: "test".into(),
@@ -136,7 +136,7 @@ fn status_of(store: &Store, run_id: &str) -> Status {
     fold(&store.load(run_id).unwrap()).unwrap().run.status()
 }
 /// Every message one driver was sent, in order.
-fn received(dir: &Path, tag: &str) -> Vec<Value> {
+pub(in crate::engine) fn received(dir: &Path, tag: &str) -> Vec<Value> {
     std::fs::read_to_string(dir.join(format!("{tag}.log")))
         .unwrap_or_default()
         .lines()
@@ -258,7 +258,7 @@ fn dsh_model_driver(
     );
     vec![command[0].clone(), command[1].clone(), script]
 }
-fn seat(body: SeatBody, results: &[&str], max_attempts: u64) -> Seat {
+pub(in crate::engine) fn seat(body: SeatBody, results: &[&str], max_attempts: u64) -> Seat {
     gate_seat(body, results, max_attempts, false)
 }
 
@@ -295,7 +295,7 @@ fn panel(members: Vec<PanelMember>) -> SeatBody {
     })
 }
 
-fn single(command: Vec<String>, candidates: Vec<Candidate>) -> SeatBody {
+pub(in crate::engine) fn single(command: Vec<String>, candidates: Vec<Candidate>) -> SeatBody {
     SeatBody::Invocation(Invocation::Single {
         role_path: PathBuf::from("role.md"),
         command,
@@ -407,7 +407,7 @@ fn dsh_served(bundle: &mut Bundle, label: &str, link: &Candidate) -> PathBuf {
 }
 
 /// The engine suite's bundle, named, seated and pinned as this suite's.
-fn bundle(dir: &Path, seats: BTreeMap<String, Seat>) -> Bundle {
+pub(in crate::engine) fn bundle(dir: &Path, seats: BTreeMap<String, Seat>) -> Bundle {
     Bundle {
         name: "resume".into(),
         machine: machine(),
@@ -431,7 +431,7 @@ fn run(dir: &Path, bundle: Bundle) -> Vec<EventEnvelope> {
 
 /// Which sessions the engine offered, in journal order, and whether it
 /// said so on the attempt's own start event.
-fn offers(received: &[Value]) -> Vec<Option<String>> {
+pub(in crate::engine) fn offers(received: &[Value]) -> Vec<Option<String>> {
     let mut offers = Vec::new();
     let mut pending: Option<String> = None;
     for message in received {
@@ -2993,7 +2993,8 @@ fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
              cp \"$4\" '{seen}'-\"$n\"\n\
              printf 'dsh child %s wrote this\\n' \"$n\" >&2\n\
              [ \"$n\" = 1 ] && exit 3\n\
-             result=$(printf '%s\\n' \"$5\" | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
+             [ \"$5\" = - ] || exit 5\n\
+             result=$(cat | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
              printf '{{\"result\":\"complete\"}}' > \"$result\"\n",
             count = root.join("dsh.count").display(),
             seen = root.join("seen").display(),
@@ -3362,6 +3363,7 @@ fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
              3)\n\
              exit 3 ;;\n\
              esac\n\
+             [ \"$last\" = - ] && last=$(cat)\n\
              result=$(printf '%s\\n' \"$last\" | grep '/.forge/results/' | head -n 1 | sed 's/^ *//')\n\
              printf '{{\"result\":\"complete\"}}' > \"$result\"\n",
             version = version.display(),

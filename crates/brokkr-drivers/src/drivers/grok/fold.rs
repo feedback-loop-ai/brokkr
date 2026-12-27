@@ -6,9 +6,11 @@ use serde_json::{json, Map, Value};
 
 pub(super) use super::rows::ToolObjectError;
 use super::{
+    boxed::ToolSurface,
     launch::Pin,
     rows::{
-        Kind, ModelMention, ResultRow, Row, StreamCall, ToolBody, ToolCallRow, ToolSubtype, Usage,
+        Kind, ModelMention, ResultRow, Row, StreamCall, ToolArgs, ToolBody, ToolCallRow,
+        ToolSubtype, Usage,
     },
     session,
     wire::{self, req, FieldSchema, Object, Schema},
@@ -24,6 +26,7 @@ use crate::RefusalClass;
 
 pub(super) struct Fold {
     pin: Pin,
+    surface: ToolSurface,
     line_no: usize,
     last: Last,
     results: usize,
@@ -154,9 +157,15 @@ impl Error {
 }
 
 impl Fold {
+    #[cfg(test)]
     pub(super) fn new(pin: Pin) -> Self {
+        Self::new_for(pin, ToolSurface::Native)
+    }
+
+    pub(super) fn new_for(pin: Pin, surface: ToolSurface) -> Self {
         Self {
             pin,
+            surface,
             line_no: 0,
             last: Last::Empty,
             results: 0,
@@ -199,7 +208,7 @@ impl Fold {
             });
         };
         self.worked |= kind.worked();
-        match kind.decode(raw, &object) {
+        match kind.decode_for(raw, &object, self.surface) {
             Ok((row, model, session)) => {
                 if let Some(mention) = model {
                     self.check_model_mention(mention);
@@ -280,6 +289,13 @@ impl Fold {
                 });
             }
         };
+        if let (ToolSurface::Boxed { server, tool }, ToolArgs::UseTool { tool_name, .. }) =
+            (self.surface, &args)
+        {
+            if *tool_name != ToolSurface::qualified_tool(server, tool) {
+                return self.fail_decode(Error::UnadmittedTool(tool_name.clone()));
+            }
+        }
         let call = StreamCall {
             name: name.clone(),
             args,
@@ -377,6 +393,7 @@ impl Fold {
             session: self.session.unwrap_or_default(),
             usage: row.usage,
             calls: self.calls,
+            surface: self.surface,
         })
     }
 
@@ -524,15 +541,17 @@ pub(super) struct Finished {
     pub(super) session: String,
     usage: Usage,
     pub(super) calls: BTreeMap<String, StreamCall>,
+    surface: ToolSurface,
 }
 
 impl Finished {
     pub(super) fn verify(&self, home: &std::path::Path, pin: Pin) -> Result<(), Error> {
-        Ok(session::verify(
+        Ok(session::verify_for(
             home,
             &self.session,
             pin.served,
             &self.calls,
+            self.surface,
         )?)
     }
 

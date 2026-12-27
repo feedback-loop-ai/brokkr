@@ -40,8 +40,10 @@ struct OwnedTarget {
 impl Store {
     pub(crate) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
         if let Some(durable) = durable {
-            let (home, held) = durable.create_store(PREFIX).map_err(LaunchError::Stage)?;
-            let lease = lock(&held, ".").map_err(LaunchError::Stage)?;
+            let (home, held) = durable
+                .create_store(PREFIX)
+                .map_err(LaunchError::KeptStore)?;
+            let lease = lock(&held, ".").map_err(LaunchError::KeptStore)?;
             return Ok(Self { home, lease });
         }
         let home = engine.join("store");

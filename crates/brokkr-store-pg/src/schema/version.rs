@@ -5,8 +5,10 @@ use super::{fence, realms, ColumnSpec, PgColType, SchemaKind, TableSpec};
 use crate::wire::PgClient;
 use crate::PgError;
 
+/// Version 7 records each run's origin host beside its row (decision 0183).
+pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 7;
 /// Version 6 adds session and route fences and binds each coordination store to one event log.
-pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 6;
+const V6_SCHEMA_VERSION: i64 = 6;
 const V5_SCHEMA_VERSION: i64 = 5;
 const V4_SCHEMA_VERSION: i64 = 4;
 const PREVIOUS_SCHEMA_VERSION: i64 = 3;
@@ -43,7 +45,21 @@ fn bump_schema_version(
     Ok(())
 }
 
-/// Bring a version 3, 4 or 5 component to [`CURRENT_SCHEMA_VERSION`], each
+fn step_alters(
+    tx: &mut PgClient,
+    component: &str,
+    from: i64,
+    to: i64,
+    alters: &[&str],
+) -> Result<i64, PgError> {
+    for sql in alters {
+        tx.query(sql, &[])?;
+    }
+    bump_schema_version(tx, component, from, to)?;
+    Ok(to)
+}
+
+/// Bring a version 3, 4, 5 or 6 component to [`CURRENT_SCHEMA_VERSION`], each
 /// step additive and idempotent; any other version is left for the version
 /// check to refuse.
 pub(super) fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
@@ -53,11 +69,8 @@ pub(super) fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> R
         return Ok(());
     };
     if found == PREVIOUS_SCHEMA_VERSION {
-        for sql in kind.v3_to_v4_alters() {
-            tx.query(sql, &[])?;
-        }
-        bump_schema_version(tx, component, PREVIOUS_SCHEMA_VERSION, V4_SCHEMA_VERSION)?;
-        found = V4_SCHEMA_VERSION;
+        let sql = kind.v3_to_v4_alters();
+        found = step_alters(tx, component, found, V4_SCHEMA_VERSION, sql)?;
     }
     if found == V4_SCHEMA_VERSION {
         realms::v4_to_v5(tx, kind)?;
@@ -65,10 +78,12 @@ pub(super) fn migrate_older_if_present(tx: &mut PgClient, kind: SchemaKind) -> R
         found = V5_SCHEMA_VERSION;
     }
     if found == V5_SCHEMA_VERSION {
-        for sql in fence::v5_to_v6_alters(kind) {
-            tx.query(sql, &[])?;
-        }
-        bump_schema_version(tx, component, V5_SCHEMA_VERSION, CURRENT_SCHEMA_VERSION)?;
+        let sql = fence::v5_to_v6_alters(kind);
+        found = step_alters(tx, component, found, V6_SCHEMA_VERSION, sql)?;
+    }
+    if found == V6_SCHEMA_VERSION {
+        let sql = kind.v6_to_v7_alters();
+        step_alters(tx, component, found, CURRENT_SCHEMA_VERSION, sql)?;
     }
     Ok(())
 }

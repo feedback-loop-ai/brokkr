@@ -183,9 +183,15 @@ pub(super) fn attributed<T>(reason: &str, act: impl FnOnce(Attribution<'_>) -> T
     })
 }
 
-/// Open an entry command's resolved SQLite journal for writing.
-fn open_entry_journal(workspace: &Path, journal: JournalArgs) -> Result<brokkr_store::Store> {
-    open_journal(&journal.journal(workspace)?, Access::Append)
+/// Open an entry command's resolved SQLite journal for writing, returning
+/// both its path (for operator output) and the open store.
+fn open_entry_journal(
+    workspace: &Path,
+    journal: JournalArgs,
+) -> Result<(PathBuf, brokkr_store::Store)> {
+    let path = journal.journal(workspace)?;
+    let store = open_journal(&path, Access::Append)?;
+    Ok((path, store))
 }
 
 /// `brokkr queue hold|release|drop|merged`.
@@ -208,11 +214,17 @@ fn change(
     if let (QueueCommand::Merged, Some(StoreTarget::Postgres(cfg))) = (command, &target) {
         crate::validate_realms(workspace, journal.realms.as_deref())?;
         attributed(&reason, |by| port::record_merge(cfg, entry, by))?;
-        return report_command(entry, command, None, stderr);
+        return report_command(entry, command, None, &port::pg_target_label(cfg), stderr);
     }
     let journal = port::journal_target(journal, named, target)?;
-    let mut store = open_entry_journal(workspace, journal)?;
-    command_in(&mut store, (entry, &reason), command, stderr)
+    let (path, mut store) = open_entry_journal(workspace, journal)?;
+    command_in(
+        &mut store,
+        (entry, &reason),
+        command,
+        &port::sqlite_label(&path),
+        stderr,
+    )
 }
 
 /// `brokkr queue move`: [`change`]'s move, of an entry in the realm the
@@ -237,25 +249,33 @@ fn move_within(
     let mut store = open_journal(&journal, Access::Append)?;
     scope.admits(args.entry, store.queue_entry(args.entry)?.realm)?;
     let command = QueueCommand::Move { to };
-    command_in(&mut store, (args.entry, &args.reason), command, stderr)
+    command_in(
+        &mut store,
+        (args.entry, &args.reason),
+        command,
+        &port::sqlite_label(&journal),
+        stderr,
+    )
 }
 
 /// Carry out `command` on `entry` in `store`, for its reason, and say what
-/// it did on `stderr`.
+/// it did (naming the target store or journal) on `stderr`.
 fn command_in(
     store: &mut brokkr_store::Store,
     (entry, reason): (brokkr_store::EntryId, &str),
     command: QueueCommand,
+    target: &str,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let place = attributed(reason, |by| store.queue_command(entry, command, by))?;
-    report_command(entry, command, place, stderr)
+    report_command(entry, command, place, target, stderr)
 }
 
 fn report_command(
     entry: brokkr_store::EntryId,
     command: QueueCommand,
     place: Option<u32>,
+    target: &str,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let said = match command {
@@ -265,14 +285,14 @@ fn report_command(
         // and a move always journals one.
         QueueCommand::Move { .. } => {
             let place = place.expect("a move journals the place it holds");
-            format!("moved queue entry {entry} to place {place}")
+            format!("moved queue entry {entry} to place {place} in {target}")
         }
-        QueueCommand::Hold => format!("held queue entry {entry}"),
-        QueueCommand::Release => format!("released queue entry {entry}"),
-        QueueCommand::Drop => format!("dropped queue entry {entry}"),
-        QueueCommand::Merged => format!("recorded queue entry {entry} merged"),
+        QueueCommand::Hold => format!("held queue entry {entry} in {target}"),
+        QueueCommand::Release => format!("released queue entry {entry} in {target}"),
+        QueueCommand::Drop => format!("dropped queue entry {entry} in {target}"),
+        QueueCommand::Merged => format!("recorded queue entry {entry} merged in {target}"),
     };
-    writeln!(stderr, "{said}")?;
+    writeln!(stderr, "{}", Safe::new(&said).as_str())?;
     Ok(Exit::Completed.into())
 }
 
@@ -306,16 +326,22 @@ fn repin(workspace: &Path, args: QueueRepinArgs, stderr: &mut impl Write) -> Res
         backend.store.as_deref(),
         journal.db.clone(),
     );
-    let accepted = match route(workspace, realms, store, db, secrets_file.as_deref())? {
+    let (target, accepted) = match route(workspace, realms, store, db, secrets_file.as_deref())? {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal }.journal(workspace)?;
             let mut store = open_journal(&journal, Access::Append)?;
-            release_journal(&mut store, entry, &reason)?
+            let accepted = release_journal(&mut store, entry, &reason)?;
+            (port::sqlite_label(&journal), accepted)
         }
-        Route::Port(coordination) => attributed(&reason, |by| coordination.repin(entry, by))?,
+        Route::Port(coordination) => {
+            let label = coordination.label();
+            let accepted = attributed(&reason, |by| coordination.repin(entry, by))?;
+            (label, accepted)
+        }
     };
-    let said =
-        format!("re-pinned queue entry {entry} to the realms map on disk, accepting: {accepted}");
+    let said = format!(
+        "re-pinned queue entry {entry} to the realms map on disk in {target}, accepting: {accepted}"
+    );
     writeln!(stderr, "{}", Safe::new(&said).as_str())?;
     Ok(Exit::Completed.into())
 }
@@ -366,7 +392,7 @@ fn list(
     writeln!(
         stderr,
         "{}: admission is not judged over this backend; the queue is shown as stored, and \
-         {} act on the SQLite journal only",
+         its entry ids are not accepted by {}, which act on the SQLite journal only",
         coordination.label(),
         coordination.journal_only_commands()
     )?;
@@ -432,7 +458,11 @@ fn judge(
     let (journal, journals, world) = invoked_target(workspace, journal)?;
     let scope = RealmScope::resolve(&scope, world.as_ref(), (workspace, &journal))?;
     let mut store = open_journal(&journal, Access::Append)?;
-    writeln!(stderr, "judge checks realm drift across every realm")?;
+    let notice = format!(
+        "judge checks realm drift across every realm in {}",
+        port::sqlite_label(&journal)
+    );
+    writeln!(stderr, "{}", Safe::new(&notice).as_str())?;
     let mut latched = Vec::new();
     let judged = on_this_host(&journals, |host| {
         attributed(&reason, |by| {

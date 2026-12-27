@@ -198,7 +198,8 @@ impl SchemaKind {
     pub(crate) fn additive_tables(self) -> &'static [TableSpec] {
         match self {
             SchemaKind::Coordination => ADDITIVE_COORDINATION_TABLES,
-            SchemaKind::EventLog | SchemaKind::Projection => &[],
+            SchemaKind::Projection => &[kept_runs::KEPT_RUNS_TABLE],
+            SchemaKind::EventLog => &[],
         }
     }
 
@@ -230,6 +231,18 @@ impl SchemaKind {
                 "ALTER TABLE brokkr_provider_cooldowns ADD COLUMN IF NOT EXISTS max_seconds BIGINT",
                 "ALTER TABLE brokkr_queue_entries ADD COLUMN IF NOT EXISTS spawned_at TEXT",
             ],
+        }
+    }
+
+    /// Version 7 records where a run is driven from (decision 0183 ruling
+    /// 3). A run that predates the column keeps `NULL`, which no host
+    /// equals.
+    fn v6_to_v7_alters(self) -> &'static [&'static str] {
+        match self {
+            SchemaKind::EventLog => {
+                &["ALTER TABLE brokkr_runs ADD COLUMN IF NOT EXISTS origin_host TEXT"]
+            }
+            SchemaKind::Projection | SchemaKind::Coordination => &[],
         }
     }
 }
@@ -275,6 +288,8 @@ use merges::verify_queue_merges_columns;
 pub(crate) use merges::{queue_merges_table_exists, QUEUE_MERGES_TABLE};
 
 mod fence;
+mod kept_runs;
+pub(crate) use kept_runs::KEPT_RUNS;
 mod lock_fences;
 mod version;
 #[cfg(test)]
@@ -298,6 +313,7 @@ const EVENT_LOG_TABLES: &[TableSpec] = &[
             col!("created_at", Text, false, "DEFAULT ''"),
             col!("list_order", BigSerial, false, ""),
             col!("claim_lease", Text, true, ""),
+            col!("origin_host", Text, true, ""),
         ],
         checks: &[],
         table_constraints: &[],

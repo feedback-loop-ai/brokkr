@@ -140,8 +140,9 @@ pub(super) struct DshRootWatch {
     /// The locator row, held until confirmation on a rejoin.
     locator: String,
     transcript: Transcript,
-    /// Whether the child's init event named the offered root.
-    pub(super) named_offer_display: Option<String>,
+    /// The session id the child's init or session event named, keeping raw
+    /// identity separate from its masked display spelling (decision 0114).
+    pub(super) named_offer: Option<CapturedId>,
     /// Latched once the outcome is settled: a confirmation publishes once,
     /// and a refusal or a mismatch is not revisited by a later reading.
     /// Nothing clears it.
@@ -191,7 +192,7 @@ impl DshRootWatch {
             baseline,
             locator: launch.locator.clone(),
             transcript,
-            named_offer_display: None,
+            named_offer: None,
             settled: false,
             released: false,
             mismatched: false,
@@ -231,8 +232,8 @@ impl DshRootWatch {
         self.transcript_name == DSH_TRANSCRIPT_V4
     }
 
-    pub(super) fn confirmed_session_id(&self) -> Option<&str> {
-        self.named_offer_display.as_deref()
+    pub(super) fn confirmed_session_id(&self) -> Option<&Ident> {
+        self.named_offer.as_ref().map(|named| &named.ident)
     }
 
     /// Finalize a native cold root once all session directories have flushed.
@@ -242,12 +243,12 @@ impl DshRootWatch {
         hold: &mut LaunchHold,
         emit: &mut impl FnMut(&Emitted),
     ) {
-        let Some(id) = self.confirmed_session_id().filter(|_| !self.mismatched) else {
+        let Some(named) = self.named_offer.as_ref().filter(|_| !self.mismatched) else {
             return;
         };
         match dsh_depth_zero_sessions_for(&self.root, self.transcript_name).as_deref() {
-            Ok([(stored, file)]) if stored.ident.is_offered(id) => {
-                hold.confirm(&Ident::from_offered(id), id, emit);
+            Ok([(stored, file)]) if stored.ident == named.ident => {
+                hold.confirm(&named.ident, &named.display, emit);
                 self.cold_file = Some(file.clone());
             }
             // An unsuccessful child can die before creating or flushing the
@@ -312,10 +313,11 @@ impl DshRootWatch {
         emit: &mut impl FnMut(&Emitted),
     ) -> bool {
         if self.native() && !self.confirming() {
-            let first = self
-                .named_offer_display
-                .get_or_insert_with(|| display.to_owned());
-            self.mismatched |= !id.is_offered(first);
+            let first = self.named_offer.get_or_insert_with(|| CapturedId {
+                ident: id.clone(),
+                display: display.to_owned(),
+            });
+            self.mismatched |= &first.ident != id;
             return !self.mismatched;
         }
         if self.settled {
@@ -333,7 +335,10 @@ impl DshRootWatch {
             .as_deref()
             .is_some_and(|offered| id.is_offered(offered))
         {
-            self.named_offer_display = Some(display.to_owned());
+            self.named_offer = Some(CapturedId {
+                ident: id.clone(),
+                display: display.to_owned(),
+            });
         } else {
             self.mismatched = hold.confirm(id, display, emit) == Confirmation::Mismatch;
             self.settled = true;
@@ -368,7 +373,7 @@ impl DshRootWatch {
         if self.settled || !self.confirming() {
             return;
         }
-        if line == DshStreamLine::Unreadable || self.named_offer_display.is_none() {
+        if line == DshStreamLine::Unreadable || self.named_offer.is_none() {
             self.refuse();
         }
     }
@@ -401,7 +406,7 @@ impl DshRootWatch {
                     self.transcript_name,
                     &offered,
                     baseline,
-                    self.named_offer_display.is_some(),
+                    self.named_offer.is_some(),
                     &mut observation,
                 );
                 match reading {
@@ -410,11 +415,11 @@ impl DshRootWatch {
                         self.settled = true;
                         self.released = true;
                         self.record_locator(hold, session_meta, emit);
-                        let display = self
-                            .named_offer_display
-                            .as_deref()
+                        let named = self
+                            .named_offer
+                            .as_ref()
                             .expect("a confirmed dsh store has a matching init");
-                        hold.confirm(&Ident::from_offered(&offered), display, emit);
+                        hold.confirm(&named.ident, &named.display, emit);
                     }
                     DshDisposition::Cold | DshDisposition::Refused | DshDisposition::Mismatched => {
                         self.refuse();

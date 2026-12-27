@@ -8,7 +8,7 @@ use super::dispatch::WorkOp;
 use super::Ports;
 use crate::body::SyncPendingScope;
 use crate::lock_subject::{self, DecodedOp, RequestSubjects};
-use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, ProjectionOp};
+use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, OriginOp, ProjectionOp};
 
 /// RAII guard that clears a temporary peer-lock check from a [`PortLock`]'s
 /// session as soon as a multi-lock operation finishes (even on unwind).
@@ -53,6 +53,7 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | LogOp::AppendEnvelopes
             | LogOp::ImportRunStream,
         )
+        | WorkOp::Origin(OriginOp::CreateRunFrom | OriginOp::CreateRunFencedFrom)
         | WorkOp::Projection(ProjectionOp::ApplyEnvelopes | ProjectionOp::RebuildFrom)
         | WorkOp::Claim(
             ClaimOp::ClaimNext
@@ -89,7 +90,10 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | LogOp::ListRunIds
             | LogOp::Identity,
         )
-        | WorkOp::Projection(ProjectionOp::ListRuns)
+        | WorkOp::Origin(OriginOp::RunOriginHost)
+        | WorkOp::Projection(
+            ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
+        )
         | WorkOp::Claim(
             ClaimOp::ClaimCandidates | ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands,
         )
@@ -184,6 +188,8 @@ fn route_fenced_create<'a>(locks: &ActiveLocks<'a>) -> Option<&'a PortLock> {
 #[derive(Clone, Copy)]
 enum Target {
     Log(LogOp),
+    /// The event log again, for the operations that carry a run's origin.
+    Origin(OriginOp),
     Projection,
     Coordination,
 }
@@ -192,6 +198,7 @@ impl Target {
     fn of(op: &WorkOp) -> Self {
         match op {
             WorkOp::Log(log) => Self::Log(*log),
+            WorkOp::Origin(origin) => Self::Origin(*origin),
             WorkOp::Projection(_) => Self::Projection,
             WorkOp::Claim(_)
             | WorkOp::AdoptPort(_)
@@ -215,8 +222,11 @@ pub(crate) fn route_ports<'a>(
     let writing = is_write_op(op);
     let target = Target::of(op);
     let primary = match target {
-        Target::Log(LogOp::CreateRunWithEventsFenced) => route_fenced_create(locks),
-        Target::Log(_) | Target::Projection => locks.run_session,
+        Target::Log(LogOp::CreateRunWithEventsFenced)
+        | Target::Origin(OriginOp::CreateRunFencedFrom) => route_fenced_create(locks),
+        Target::Log(_)
+        | Target::Origin(OriginOp::CreateRunFrom | OriginOp::RunOriginHost)
+        | Target::Projection => locks.run_session,
         Target::Coordination => {
             if subjects.dispatch {
                 if writing && locks.run_session.is_some() && locks.dispatch_session.is_none() {
@@ -257,12 +267,12 @@ fn bind_port<'a>(
     writing: bool,
 ) -> Result<(), StoreError> {
     match target {
-        Target::Log(op) => {
+        Target::Log(_) | Target::Origin(_) => {
             if let Some(log) = session.event_log.as_deref() {
                 ports.event_log = log;
                 // A fenced append commits on the coordination transaction.
                 // Keep both sides of that transaction on the lock session.
-                if matches!(op, LogOp::AppendEnvelopes) {
+                if matches!(target, Target::Log(LogOp::AppendEnvelopes)) {
                     ports.coordination = session
                         .coordination
                         .as_deref()

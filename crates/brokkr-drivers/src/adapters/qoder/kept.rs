@@ -231,7 +231,6 @@ impl KeptRun {
         if self.published {
             return Ok(());
         }
-        let resumed = self.turn.is_warm();
         let root = self
             .turn
             .version
@@ -246,9 +245,7 @@ impl KeptRun {
                 )
             });
         let address = self.transcript.value();
-        let launch = self
-            .hold
-            .build_launch_row(resumed, root.as_ref(), Some(&address));
+        let launch = self.hold.settle(root, Some(address));
         if masks(AdapterKind::Qoder, &launch, bindings) {
             return Err(KeptError::MaskedAddress);
         }
@@ -262,8 +259,7 @@ impl KeptRun {
         .map_err(|error| KeptError::Marker(error.kind()))?;
         self.transcript
             .record(Locator::Retained(&self.locator), session_meta, emit);
-        self.hold
-            .publish_settled(root, Some(address), &mut |row| emit(row));
+        emit(&launch);
         self.published = true;
         Ok(())
     }

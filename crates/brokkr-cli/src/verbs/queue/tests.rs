@@ -246,7 +246,10 @@ fn an_unstarted_run_is_named_on_stderr_with_its_id_made_safe() {
     assert_eq!(stderr_of(ws, &db, &["list", "--all-realms"]), named);
     assert_eq!(
         stderr_of(ws, &db, &["judge", "--reason", "r", "--all-realms"]),
-        format!("judge checks realm drift across every realm\n{named}")
+        format!(
+            "judge checks realm drift across every realm in sqlite:{}\n{named}",
+            db.display()
+        )
     );
 }
 
@@ -371,8 +374,11 @@ fn a_repin_says_the_differences_it_accepted_with_their_names_made_safe() {
     (store.queue_latch(EntryId(1), &finding.to_string(), queued.seen(), by)).unwrap();
     assert_eq!(
         stderr_of(ws, &db, &["repin", "1", "--reason", "r"]),
-        "re-pinned queue entry 1 to the realms map on disk, accepting: grant web[2Jhidden added; \
-         the repository's realm old<U+202E><U+200B>name \u{2192} here\n"
+        format!(
+            "re-pinned queue entry 1 to the realms map on disk in sqlite:{}, accepting: grant \
+             web[2Jhidden added; the repository's realm old<U+202E><U+200B>name \u{2192} here\n",
+            db.display()
+        )
     );
 }
 
@@ -436,7 +442,10 @@ fn a_higher_priority_entry_lists_first_with_its_place() {
     }
     lists_b_first();
     let above = move_all("1", "1", "first?");
-    let held = "moved queue entry 1 to place 2\n";
+    let held = format!(
+        "moved queue entry 1 to place 2 in sqlite:{}\n",
+        db.display()
+    );
     assert_eq!(stderr_of(ws, &db, &above), held);
     lists_b_first();
 }
@@ -454,7 +463,10 @@ fn a_move_down_past_its_priority_says_the_place_held() {
         assert_eq!(queue_in(ws, &db, &words).unwrap(), completed());
     }
     let below = move_all("1", "3", "last?");
-    let held = "moved queue entry 1 to place 2\n";
+    let held = format!(
+        "moved queue entry 1 to place 2 in sqlite:{}\n",
+        db.display()
+    );
     assert_eq!(stderr_of(ws, &db, &below), held);
 }
 
@@ -491,7 +503,7 @@ fn a_merge_is_recorded_of_a_started_entry_and_refused_of_an_unstarted_one() {
     let merged = ["merged", "1", "--reason", "PR #2 merged as abc123"];
     assert_eq!(
         stderr_of(ws, &db, &merged),
-        "recorded queue entry 1 merged\n"
+        format!("recorded queue entry 1 merged in sqlite:{}\n", db.display())
     );
     assert_eq!(
         refused_in(ws, &db, &["merged", "2", "--reason", "r"]),
@@ -888,4 +900,25 @@ fn queue_add_resolves_base_commit_and_refuses_unresolvable_base() {
         "{err}"
     );
     assert_eq!(store.queue_list().unwrap().len(), 2);
+}
+
+/// A queue command's confirmation line names the target it acted on and
+/// passes through [`Safe`] so terminal controls in a path or label never reach
+/// the operator's terminal raw (#1531).
+#[test]
+fn report_command_names_target_and_sanitizes_terminal_controls() {
+    let mut out = Vec::new();
+    let code = report_command(
+        EntryId(4),
+        QueueCommand::Hold,
+        None,
+        "sqlite:/tmp/evil\x1b[2J/forge.db",
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(code, completed());
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "held queue entry 4 in sqlite:/tmp/evil[2J/forge.db\n"
+    );
 }

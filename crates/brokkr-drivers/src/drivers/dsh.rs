@@ -7,7 +7,7 @@ use super::{
     ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv, VersionProbeTarget,
 };
 use crate::adapter_data::{AdapterKind, DshStreamMode, TranscriptKind};
-use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+use crate::adapters::dsh_launch::{invoke_dsh_launch_observed, DshCommand};
 use crate::adapters::dsh_stderr::name_the_pin_model;
 use crate::adapters::refusal::dsh_refusal;
 use crate::adapters::row::Row;
@@ -24,6 +24,69 @@ use crate::PreSessionRefusal;
 /// decision 0056 ruling 5).
 #[cfg(test)]
 pub(crate) const DSH_SHAPE: &str = crate::adapter_data::DshRejoinStanding::HeadlessWork.shape();
+
+/// The positional token that instructs `dsh --profile headless` to read its
+/// prompt from standard input instead of argv (#1674; measured on
+/// `@deepseek-ai/dsh` `0.2.2-rc.1` and `0.2.2-rc.5` in
+/// `docs/evidence/adapters/dsh-resume-0-2-2.md`).
+pub(crate) const DSH_STDIN_PROMPT: &str = "-";
+
+/// Linux's per-argument length ceiling (`MAX_ARG_STRLEN = PAGE_SIZE * 32`,
+/// 131,072 bytes including the terminating NUL byte). The historical
+/// `LegacyPlugin` route (`extensions/dsh/plugin-cli-session/`) reads its task
+/// only from positional argv, so any prompt reaching or exceeding this limit is
+/// refused at plan time with a typed cause rather than failing at spawn with
+/// `E2BIG` (#1674).
+pub(crate) const DSH_MAX_ARG_STRLEN: usize = 32 * 4096;
+
+/// Why a positional DSH prompt cannot be passed on argv (#1674; decision 0071
+/// ruling 8).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "dsh driver: prompt is {bytes} bytes, reaching or exceeding the {limit}-byte \
+     per-argument limit (MAX_ARG_STRLEN) on the legacy plugin route, which reads its \
+     prompt only from argv"
+)]
+pub(crate) struct DshPromptTooLarge {
+    pub(crate) bytes: usize,
+    pub(crate) limit: usize,
+}
+
+/// Whether `stream` accepts `-` as its prompt positional and reads the prompt
+/// from standard input. Both the shipped cold headless route (`None`) and the
+/// native `--json` route (`NativeJson`) do; the historical `LegacyPlugin` route
+/// (`extensions/dsh/plugin-cli-session/`) reads only positional argv (#1674).
+pub(crate) const fn dsh_uses_stdin_prompt(stream: Option<DshStreamMode>) -> bool {
+    match stream {
+        None | Some(DshStreamMode::NativeJson(_)) => true,
+        Some(DshStreamMode::LegacyPlugin) => false,
+    }
+}
+
+/// The prompt positional placed at the end of a DSH command's argv: `"-"` on
+/// stdin-fed routes, or `prompt` verbatim on `LegacyPlugin` (refused at plan
+/// time when it reaches Linux's `MAX_ARG_STRLEN` limit, #1674).
+pub(crate) fn dsh_argv_prompt(
+    stream: Option<DshStreamMode>,
+    prompt: &str,
+) -> Result<&str, DshPromptTooLarge> {
+    if dsh_uses_stdin_prompt(stream) {
+        return Ok(DSH_STDIN_PROMPT);
+    }
+    if prompt.len() >= DSH_MAX_ARG_STRLEN {
+        return Err(DshPromptTooLarge {
+            bytes: prompt.len(),
+            limit: DSH_MAX_ARG_STRLEN,
+        });
+    }
+    Ok(prompt)
+}
+
+/// The prompt payload written to the DSH child's standard input, or `None` on
+/// the historical `LegacyPlugin` route where the prompt rides argv (#1674).
+pub(crate) fn dsh_stdin_prompt(stream: Option<DshStreamMode>, prompt: &str) -> Option<&str> {
+    dsh_uses_stdin_prompt(stream).then_some(prompt)
+}
 
 /// The DSH plugin's own value-taking selectors and the launcher's control
 /// spellings, refused before any provider work rather than resolved last-wins.
@@ -96,16 +159,7 @@ impl HarnessDriver for DshDriver {
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError> {
         let launch = dsh_launch_for_driver(ctx, probe)?;
-        let command = dsh_launch_command(
-            ctx.bin,
-            &launch,
-            ctx.seat.raw(),
-            ctx.prompt,
-            ctx.workdir,
-            ctx.input,
-        )
-        .map_err(DriverError::ServingCheck)?;
-        Ok(DshPlan { launch, command })
+        plan_dsh_command(launch, ctx)
     }
 
     fn version_probe_target<'a>(
@@ -137,9 +191,10 @@ impl HarnessDriver for DshDriver {
     ) -> Result<Invocation, DriverError> {
         let wait = |child: &mut Spawned| child.try_wait().map(|status| status.map(lost::exit_code));
         let mut emit = |data: &crate::adapters::step::Emitted| (run.emit)(data);
+        let stdin = dsh_stdin_prompt(plan.launch.stream_mode, ctx.prompt).map(str::to_owned);
         let invocation = invoke_dsh_launch_observed(
             plan.launch,
-            plan.command,
+            DshCommand::new(plan.command, stdin),
             &ctx.secrets.current(),
             run.probe,
             &mut emit,
@@ -308,13 +363,29 @@ pub(crate) fn dsh_command(
     builder.build()
 }
 
-/// The command one DSH launch spawns: its command, then the prompt as data, and
-/// only what the final check returns (rebuild units 14 and 15).
-pub(crate) fn dsh_launch_command(
+fn plan_dsh_command(launch: DshLaunch, ctx: &LaunchContext<'_>) -> Result<DshPlan, DriverError> {
+    let argv_prompt = dsh_argv_prompt(launch.stream_mode, ctx.prompt)?;
+    let command = dsh_serving_checked(
+        ctx.bin,
+        &launch,
+        ctx.seat.raw(),
+        argv_prompt,
+        ctx.workdir,
+        ctx.input,
+    )
+    .map_err(DriverError::ServingCheck)?;
+    Ok(DshPlan { launch, command })
+}
+
+/// The command one DSH launch spawns: its command, then the final prompt
+/// positional (`"-"` on stdin-fed routes, or the positional prompt on
+/// `LegacyPlugin`), and only what the final check returns (rebuild units 14
+/// and 15; #1674).
+fn dsh_serving_checked(
     bin: &str,
     launch: &DshLaunch,
     handed: &[String],
-    prompt: &str,
+    argv_prompt: &str,
     workdir: &str,
     input: &Value,
 ) -> Result<Vec<String>, String> {
@@ -325,7 +396,20 @@ pub(crate) fn dsh_launch_command(
         stream: launch.stream_mode,
         session: launch.rejoining.as_deref(),
     }
-    .served(bin, handed, prompt, workdir, input)
+    .served(bin, handed, argv_prompt, workdir, input)
+}
+
+#[cfg(test)]
+pub(crate) fn dsh_launch_command(
+    bin: &str,
+    launch: &DshLaunch,
+    handed: &[String],
+    prompt: &str,
+    workdir: &str,
+    input: &Value,
+) -> Result<Vec<String>, String> {
+    let argv_prompt = dsh_argv_prompt(launch.stream_mode, prompt).map_err(|err| err.to_string())?;
+    dsh_serving_checked(bin, launch, handed, argv_prompt, workdir, input)
 }
 
 struct DshServing<'a> {
@@ -368,7 +452,7 @@ pub fn dsh_cold_command(
     extra: &[String],
     workdir: &str,
     overlay: &str,
-    prompt: &str,
+    _prompt: &str,
     input: &Value,
 ) -> Result<Vec<String>, String> {
     dsh_argv(extra, input, false)?;
@@ -378,7 +462,7 @@ pub fn dsh_cold_command(
         stream: None,
         session: None,
     }
-    .served(bin, extra, prompt, workdir, input)
+    .served(bin, extra, DSH_STDIN_PROMPT, workdir, input)
 }
 
 #[cfg(test)]

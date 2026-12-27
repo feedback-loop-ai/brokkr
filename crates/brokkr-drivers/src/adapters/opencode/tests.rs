@@ -14,6 +14,7 @@ macro_rules! record {
 }
 
 mod artifacts;
+mod bound_words;
 mod invocation;
 
 const FLASH: &str = "deepseek/deepseek-flash";
