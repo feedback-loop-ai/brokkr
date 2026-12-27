@@ -1968,3 +1968,17 @@ fn sequence_panel_step_refuses_close_when_dot_git_changes_during_member() {
         .iter()
         .any(|e| e.event_type == EventType::EffectIndeterminate));
 }
+
+#[test]
+fn pin_error_evidence_encodes_primary_commondir() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = brokkr_hands::hands::CanonicalPath::of(dir.path()).unwrap();
+    let evidence = super::pin_error_evidence_value(
+        brokkr_hands::hands::GitPinError::PrimaryCommonDir { path },
+        super::ObservationStage::Arm,
+    );
+    assert_eq!(
+        evidence["cause"]["decision0164"],
+        brokkr_hands::hands::Decision0164Kind::PrimaryCommonDir.name()
+    );
+}

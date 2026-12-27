@@ -150,7 +150,12 @@ mod tests {
             .status()
             .unwrap();
         assert!(status.success());
-        let dot_git = dir.path().join(".git");
-        assert!(!git_ignored(&dot_git, "config").unwrap());
+        let bare = Command::new("git")
+            .args(["config", "core.bare", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(bare.success());
+        assert!(!git_ignored(dir.path(), "config").unwrap());
     }
 }

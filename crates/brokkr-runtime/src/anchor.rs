@@ -526,6 +526,10 @@ mod patch_identity_tests {
         let ok_paths = |_: &str| Ok(Some(vec!["a.rs".to_string()]));
 
         assert_eq!(
+            patch_identity_with(|| Ok(None), ok_base, ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
             patch_identity_with(ok_branch, |_| Ok(None), ok_paths, |_, _| Ok(None)).unwrap(),
             None
         );

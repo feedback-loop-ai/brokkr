@@ -48,6 +48,12 @@ fn refuse_bound_host_content_filters_handles_non_filter_attrs_and_malformed_host
         "#!/bin/sh\nif [ \"$1\" = \"ls-files\" ]; then\n  printf 'a.txt\\0'\nelse\n  cat >/dev/null\n  printf 'a.txt\\0text\\0auto\\0'\nfi\n",
     );
     let unused_host = write_script(dir.path(), "unused.sh", "#!/bin/sh\nexit 1\n");
+    let empty_tree = write_script(dir.path(), "empty_tree.sh", "#!/bin/sh\nexit 0\n");
+    assert!(refuse_bound_host_content_filters_with(
+        || Command::new(&empty_tree),
+        || Command::new(&unused_host),
+    )
+    .is_ok());
     assert!(refuse_bound_host_content_filters_with(
         || Command::new(&non_filter),
         || Command::new(&unused_host),

@@ -243,13 +243,8 @@ fn run_after_stage(
     stage_excluding_scratch(&pins, trust, temp_index.path(), &config.ignore)?;
     after_stage();
     let old_head_ref = old_head.as_deref();
-    unstage_excluded(
-        &pins,
-        trust,
-        temp_index.path(),
-        old_head_ref,
-        &config.ignore,
-    )?;
+    let idx = temp_index.path();
+    unstage_excluded(&pins, trust, idx, old_head_ref, &config.ignore)?;
     if !has_staged_changes(&pins, trust, temp_index.path(), old_head.as_deref())? {
         ensure_index_unlocked(&real_index)?;
         let head = old_head.ok_or_else(|| SnapshotError::UnbornHead {

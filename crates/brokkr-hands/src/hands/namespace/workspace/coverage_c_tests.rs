@@ -146,4 +146,12 @@ fn refuse_store_links_and_alternates_cover_edge_branches() {
     );
     std::fs::write(alt_objects.join("info/alternates"), alt_content).unwrap();
     refuse_alternates_not_shown(vec![alt_objects], &ns, &sealed, &workdir, &[]).unwrap();
+
+    // refuse_commondir_in_primary: non-PrimaryCommonDir error (permission denied on dir).
+    let locked_git = dir.path().join("locked-git");
+    std::fs::create_dir_all(&locked_git).unwrap();
+    std::fs::set_permissions(&locked_git, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let commondir_err = refuse_commondir_in_primary(&locked_git);
+    std::fs::set_permissions(&locked_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(commondir_err.is_err());
 }
