@@ -674,12 +674,12 @@ pub fn guard_listing(pins: &GitPins, trust: GitPinTrust) -> Result<ConfigListing
 }
 
 pub(in crate::hands) fn config_file_enables_worktree_config(config: &Path) -> io::Result<bool> {
-    check_file_with(config, launch_question)
+    check_file_with(config, &launch_question)
 }
 
 fn check_file_with(
     config: &Path,
-    launch: impl Fn(&Invocation<'_>, Limits) -> Ran,
+    launch: &dyn Fn(&Invocation<'_>, Limits) -> Ran,
 ) -> io::Result<bool> {
     use crate::hands::namespace::workspace::GitArmRefusal;
 
@@ -696,7 +696,7 @@ fn check_file_with(
             path: config,
             listing,
         });
-        let report = listing_with(&invocation, Limits::production(), &launch).map_err(|cause| {
+        let report = listing_with(&invocation, Limits::production(), launch).map_err(|cause| {
             io::Error::new(
                 io::ErrorKind::InvalidData,
                 GitArmRefusal::ConfigUnanswered {

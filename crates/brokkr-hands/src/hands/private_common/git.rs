@@ -103,3 +103,14 @@ fn could_not_run(program: &str, args: &[&str], cause: Unanswered) -> StoreError 
 fn owned(args: &[&str]) -> Vec<String> {
     args.iter().map(ToString::to_string).collect()
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn git_bytes_returns_git_failed_on_nonzero_exit() {
+        let err = git_bytes("false", &["--version"]).unwrap_err();
+        assert!(matches!(err, StoreError::GitFailed { .. }));
+    }
+}

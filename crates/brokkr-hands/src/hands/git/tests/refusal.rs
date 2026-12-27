@@ -193,3 +193,72 @@ fn arm_refusal_variants_keep_their_question_and_route_text() {
         "route value template entry symlink names the next step in a new repository is not supported at variable GIT_CONFIG_KEY_0"
     );
 }
+
+#[test]
+fn template_entry_kinds_and_canonical_path_error_fallbacks() {
+    for (entry, expected) in [
+        (TemplateEntry::Symlink, "symlink"),
+        (TemplateEntry::Commondir, "commondir"),
+        (TemplateEntry::Alternates, "objects/info/alternates"),
+        (TemplateEntry::Modules, "modules"),
+        (TemplateEntry::Worktrees, "worktrees"),
+    ] {
+        assert_eq!(entry.to_string(), expected);
+    }
+
+    for (kind, name) in [
+        (Decision0164Kind::PrimaryCommonDir, "primary-commondir"),
+        (
+            Decision0164Kind::WorktreeConfigEnabled,
+            "worktree-config-enabled",
+        ),
+        (Decision0164Kind::UnresolvableEntry, "unresolvable-entry"),
+    ] {
+        assert_eq!(kind.name(), name);
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let location = CanonicalPath::of(dir.path()).unwrap();
+    assert_eq!(
+        ArmRefusal::MissingDestination {
+            path: location.clone(),
+        }
+        .kind(),
+        ArmRefusalKind::Refusal9
+    );
+    assert_eq!(
+        ArmRefusal::Question {
+            repository: location,
+            question: Question::Route(super::super::ask::RouteQuestion::GitDir),
+            cause: Unanswered::Deadline,
+            diagnostic: None,
+        }
+        .kind(),
+        ArmRefusalKind::Refusal10
+    );
+
+    let loop_link = dir.path().join("loop");
+    symlink("loop", &loop_link).unwrap();
+    let looping = loop_link.join("child");
+    assert!(matches!(
+        GitPinError::entry(&looping, EntryCause::WrongKind),
+        GitPinError::Io {
+            errno: Some(libc::ELOOP),
+            ..
+        }
+    ));
+    assert!(matches!(
+        GitPinError::unanswered(&looping, Unanswered::Deadline),
+        GitPinError::Io {
+            errno: Some(libc::ELOOP),
+            ..
+        }
+    ));
+    assert!(matches!(
+        GitPinError::from(SnapshotError::WorktreeConfigEnabled { path: looping }),
+        GitPinError::Io {
+            errno: Some(libc::ELOOP),
+            ..
+        }
+    ));
+}

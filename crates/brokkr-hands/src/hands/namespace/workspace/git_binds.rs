@@ -95,13 +95,9 @@ fn ro_bind_worktree_entries(
     for name in sorted_child_dirs(&scope.host.join(worktrees_rel))? {
         let wt_rel = worktrees_rel.join(&name);
         for leaf in ["commondir", "config.worktree", "gitdir"] {
-            ro_bind_if_exists(
-                namespace,
-                scope,
-                &wt_rel.join(leaf),
-                sealed::Expected::File,
-                state,
-            )?;
+            let leaf_rel = wt_rel.join(leaf);
+            let expected = sealed::Expected::File;
+            ro_bind_if_exists(namespace, scope, &leaf_rel, expected, state)?;
         }
     }
     Ok(())
@@ -133,4 +129,34 @@ pub(super) fn git_direction_mounts(
     }
     ro_bind_worktree_entries(namespace, &scope, &mut state)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn self_bind_parent_chain_skips_empty_rel_and_missing_parent_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = BindScope {
+            host: dir.path().to_path_buf(),
+            shown: dir.path().to_path_buf(),
+            within: dir.path().to_path_buf(),
+            rest_base: PathBuf::new(),
+        };
+        let mut ns = Namespace::open(Profile::Workspace, false);
+        let mut bound = std::collections::BTreeSet::new();
+        let mut extra = Vec::new();
+        self_bind_parent_chain_parts(&mut ns, &scope, Path::new(""), &mut bound, &mut extra);
+        assert!(extra.is_empty());
+
+        self_bind_parent_chain_parts(
+            &mut ns,
+            &scope,
+            Path::new("missing/leaf"),
+            &mut bound,
+            &mut extra,
+        );
+        assert!(extra.is_empty());
+    }
 }

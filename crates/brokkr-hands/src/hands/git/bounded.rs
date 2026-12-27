@@ -106,7 +106,11 @@ pub(super) fn read_answer(pipe: impl Read, bound: usize) -> Result<Vec<u8>, Unan
 }
 
 /// The first line of `pipe`, the rest read and dropped.
-pub(super) fn diagnostic(pipe: impl Read) -> Result<Option<String>, Unanswered> {
+pub(super) fn diagnostic(mut pipe: impl Read) -> Result<Option<String>, Unanswered> {
+    diagnostic_dyn(&mut pipe)
+}
+
+fn diagnostic_dyn(pipe: &mut dyn Read) -> Result<Option<String>, Unanswered> {
     let mut pipe = BufReader::new(pipe);
     let mut line = Vec::new();
     pipe.read_until(b'\n', &mut line)
@@ -129,10 +133,19 @@ impl<T: Send + 'static> Drain<T> {
         stop: mpsc::Sender<()>,
         read: impl FnOnce() -> Result<T, Unanswered> + Send + 'static,
     ) -> Self {
+        Self::start_with(std::thread::Builder::new(), outstanding, stop, read)
+    }
+
+    fn start_with(
+        thread: std::thread::Builder,
+        outstanding: Unsettled,
+        stop: mpsc::Sender<()>,
+        read: impl FnOnce() -> Result<T, Unanswered> + Send + 'static,
+    ) -> Self {
         let (sender, answer) = mpsc::channel();
         let notify = stop.clone();
         let writer = sender.clone();
-        if let Err(error) = std::thread::Builder::new().spawn(move || {
+        if let Err(error) = thread.spawn(move || {
             let result = read();
             if result.is_err() {
                 let _ = notify.send(());
@@ -149,9 +162,11 @@ impl<T: Send + 'static> Drain<T> {
     }
 
     fn finish(self, until: Instant) -> Result<Result<T, Unanswered>, Unanswered> {
-        self.answer
-            .recv_timeout(until.saturating_duration_since(Instant::now()))
-            .map_err(|_| Unanswered::Unsettled(self.outstanding))
+        let timeout = until.saturating_duration_since(Instant::now());
+        match self.answer.recv_timeout(timeout) {
+            Ok(result) => Ok(result),
+            Err(_) => Err(Unanswered::Unsettled(self.outstanding)),
+        }
     }
 }
 
@@ -288,7 +303,7 @@ pub(super) fn question_lock() -> std::sync::MutexGuard<'static, ()> {
     static QUESTION_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     QUESTION_LOCK
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 #[cfg(test)]

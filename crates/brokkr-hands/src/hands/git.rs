@@ -574,14 +574,19 @@ pub(super) fn git_dirs_for(
     boundary: super::HandsBoundary,
 ) -> Result<(Option<PathBuf>, Option<PathBuf>), GitPinError> {
     pins::refuse_irregular_alternates_at(workdir)?;
-    let discovery = |question: &str| {
+    git_dirs_with(|question| {
         let mut cmd = match boundary {
             super::HandsBoundary::Container => scoped_git_command(workdir),
             super::HandsBoundary::Namespace => base_git_command(workdir),
         };
         cmd.args(["rev-parse", "--path-format=absolute", question]);
         git_answer(workdir, &mut cmd)
-    };
+    })
+}
+
+fn git_dirs_with(
+    mut discovery: impl FnMut(&str) -> Result<Option<Vec<u8>>, GitPinError>,
+) -> Result<(Option<PathBuf>, Option<PathBuf>), GitPinError> {
     let Some(git) = discovery("--git-dir")? else {
         return Ok((None, None));
     };
@@ -714,3 +719,18 @@ pub(super) fn parse_git_dirs(git: &[u8], common: &[u8]) -> (Option<PathBuf>, Opt
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_c_tests {
+    use super::*;
+
+    #[test]
+    fn git_dirs_with_returns_none_when_common_dir_question_returns_none() {
+        let result = git_dirs_with(|question| match question {
+            "--git-dir" => Ok(Some(b"/tmp/repo/.git\n".to_vec())),
+            "--git-common-dir" => Ok(None),
+            other => panic!("unexpected question {other}"),
+        });
+        assert_eq!(result, Ok((None, None)));
+    }
+}
