@@ -2,8 +2,9 @@
 //! comparison (#1240).
 
 use super::{
-    assess_harness_versions, compare_harness_version, parse_observed_version, recordable_version,
-    ObservedVersionReader, VersionCompatibility,
+    assess_harness_versions, compare_harness_version, compare_version_floor, is_plain_version,
+    parse_observed_version, recordable_version, ObservedVersionReader, VersionCompatibility,
+    VersionFloor,
 };
 
 #[test]
@@ -422,6 +423,63 @@ fn opencode_v_prefix_applies_only_to_token_after_leading_opencode() {
             parse_observed_version(banner.as_bytes()).as_deref(),
             expected,
             "banner: {banner:?}"
+        );
+    }
+}
+
+#[test]
+fn plain_version_validation_accepts_canonical_triples_and_refuses_others() {
+    for valid in ["0.0.0", "0.177.1", "2.1.336", "10.20.30"] {
+        assert!(is_plain_version(valid), "{valid} should be valid");
+    }
+    let too_long = format!("0.177.{}", "1".repeat(75));
+    for invalid in [
+        "",
+        "0.177",
+        "0.177.1.0",
+        "v0.177.1",
+        "0.177.1-rc.1",
+        "0.177.1+build.1",
+        "00.177.1",
+        "0.0177.1",
+        "0.177.01",
+        "0.177.1 ",
+        &too_long,
+    ] {
+        assert!(!is_plain_version(invalid), "{invalid:?} should be refused");
+    }
+}
+
+#[test]
+fn compare_version_floor_orders_releases_prereleases_and_incomparable_tokens() {
+    let cases = [
+        // Older: major, minor, patch, and prerelease of exact floor
+        ("0.174.0", "0.177.1", VersionFloor::Older),
+        ("0.177.0", "0.177.1", VersionFloor::Older),
+        ("0.177.1-rc.1", "0.177.1", VersionFloor::Older),
+        ("0.166.0", "0.177.1", VersionFloor::Older),
+        ("0.99.99", "1.0.0", VersionFloor::Older),
+        // Meets: exact, build metadata on exact, newer patch/minor/major, numeric > lexicographic
+        ("0.177.1", "0.177.1", VersionFloor::Meets),
+        ("0.177.1+build.4", "0.177.1", VersionFloor::Meets),
+        ("0.177.2-rc.1", "0.177.1", VersionFloor::Meets),
+        ("0.177.3", "0.177.1", VersionFloor::Meets),
+        ("0.178.0", "0.177.1", VersionFloor::Meets),
+        ("0.1000.0", "0.177.1", VersionFloor::Meets),
+        ("1.0.0", "0.177.1", VersionFloor::Meets),
+        // CannotCompare: bad observed or bad floor
+        ("", "0.177.1", VersionFloor::CannotCompare),
+        ("codex-dev", "0.177.1", VersionFloor::CannotCompare),
+        ("0.177", "0.177.1", VersionFloor::CannotCompare),
+        ("0.177.1.0", "0.177.1", VersionFloor::CannotCompare),
+        ("0.174.0", "0.177", VersionFloor::CannotCompare),
+        ("0.174.0", "0.177.1-rc.1", VersionFloor::CannotCompare),
+    ];
+    for (observed, floor, expected) in cases {
+        assert_eq!(
+            compare_version_floor(observed, floor),
+            expected,
+            "observed={observed:?}, floor={floor:?}"
         );
     }
 }

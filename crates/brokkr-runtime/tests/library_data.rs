@@ -1483,3 +1483,75 @@ fn security_review_charters_codify_the_loopback_test_fixture_boundary() {
         crate::loopback_boundary::assert_loopback_fixture_boundary(relative, &flat);
     }
 }
+
+/// Issue #1715: an adapter model entry may declare `min_cli_version` as a
+/// plain `major.minor.patch` floor (leaving the model promoted unless `tier`
+/// says otherwise), and malformed or non-plain values are refused at load.
+#[test]
+fn adapter_model_min_cli_version_loads_valid_floors_and_refuses_malformed_ones() {
+    let dir = tempfile::tempdir().unwrap();
+    let write_codex = |model: serde_json::Value| {
+        let adapter = serde_json::json!({
+            "provider": "codex",
+            "binary": "codex",
+            "driver": ["{brokkr}", "driver", "codex", "--"],
+            "models": {"astra": model, "sol": "gpt-6.2-sol"},
+            "model_flag": "--model",
+            "efforts": ["high"],
+            "effort_flag": "--effort",
+            "tool_permissions": "unsupported",
+            "mcp": "unsupported"
+        });
+        let path = dir.path().join("codex.json");
+        std::fs::write(&path, serde_json::to_vec_pretty(&adapter).unwrap()).unwrap();
+        path
+    };
+
+    write_codex(serde_json::json!({
+        "id": "gpt-6.3-astra",
+        "min_cli_version": "0.177.1",
+        "measured": "2026-12-12"
+    }));
+    let loaded = brokkr_runtime::Adapters::load(dir.path()).unwrap();
+    let codex = loaded.adapter("codex").unwrap();
+    assert_eq!(
+        codex.models.get("astra").map(String::as_str),
+        Some("gpt-6.3-astra")
+    );
+    assert_eq!(
+        codex
+            .model_min_cli_versions
+            .get("astra")
+            .map(String::as_str),
+        Some("0.177.1")
+    );
+    assert!(!codex.model_min_cli_versions.contains_key("sol"));
+    assert!(!codex.provisional.contains("astra"));
+
+    let path = dir.path().join("codex.json").canonicalize().unwrap();
+    let what = format!("adapter 'codex' ({}) 'models.astra'", path.display());
+    for (bad, expected) in [
+        (
+            serde_json::json!({"id": "gpt-6.3-astra", "min_cli_version": null}),
+            format!("{what} needs a non-empty string 'min_cli_version'"),
+        ),
+        (
+            serde_json::json!({"id": "gpt-6.3-astra", "min_cli_version": "0.177"}),
+            format!(
+                "{what} declares min_cli_version '0.177', which must be a plain \
+                 major.minor.patch version (e.g. \"0.177.1\")"
+            ),
+        ),
+        (
+            serde_json::json!({"id": "gpt-6.3-astra", "min_cli_version": "0.177.1-rc.1"}),
+            format!(
+                "{what} declares min_cli_version '0.177.1-rc.1', which must be a plain \
+                 major.minor.patch version (e.g. \"0.177.1\")"
+            ),
+        ),
+    ] {
+        write_codex(bad);
+        let err = brokkr_runtime::Adapters::load(dir.path()).unwrap_err();
+        assert_eq!(err.to_string(), expected);
+    }
+}

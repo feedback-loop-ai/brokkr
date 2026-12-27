@@ -32,6 +32,15 @@ warn     lanetally: binary 'claude-lanetally' not found — seats resolving to t
 ok       boundaries: namespace (bubblewrap 0.11.0) · container · harness · open offered; seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)
 ```
 
+A model entry in `models` may be an object carrying `"id"` alongside an
+optional `"min_cli_version"` (a plain major.minor.patch floor, with an
+optional `"measured"` note; proposed decision 0185). When the installed CLI is
+older than a model's floor — or when its `--version` output cannot be read or
+compared against that floor — `brokkr doctor` emits a warning naming the alias,
+concrete model id, floor and observed reason (for example `warn     codex:
+astra (gpt-6.3-astra) needs CLI 0.177.1 or later (installed 0.174.0)`) without
+failing health.
+
 A binary that is there but refuses its version probe is not reported as
 missing: its line names the path it was found at and how the probe ended,
 with the first line it wrote on standard error, for example `binary

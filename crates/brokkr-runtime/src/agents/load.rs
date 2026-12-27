@@ -736,6 +736,7 @@ fn adapter_from(
     } = adapter::invocation(name, map, strict_problem, what)?;
     let adapter::Served {
         models,
+        model_min_cli_versions,
         provisional,
         judges,
     } = adapter::served(map, what, &driver)?;
@@ -784,6 +785,7 @@ fn adapter_from(
             hint,
             driver,
             models,
+            model_min_cli_versions,
             provisional,
             judges,
             model_flag,

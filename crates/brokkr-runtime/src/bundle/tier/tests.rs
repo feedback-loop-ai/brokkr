@@ -780,7 +780,7 @@ fn the_model_tier_is_a_closed_declaration_inside_the_models_map() {
     );
     assert_eq!(
         refused(json!({"id": "fresh-1", "tier": "provisional", "since": "0075"})),
-        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured")
+        format!("{file} 'models.fresh' has unknown key 'since'; known keys: id, tier, measured, min_cli_version")
     );
     assert_eq!(
         refused(json!(7)),

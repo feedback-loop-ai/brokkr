@@ -449,6 +449,7 @@ pub brokkr_runtime::agents::Adapter::hint: core::option::Option<alloc::string::S
 pub brokkr_runtime::agents::Adapter::judges: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::agents::Adapter::mcp: brokkr_runtime::agents::McpSupport
 pub brokkr_runtime::agents::Adapter::model_flag: core::option::Option<alloc::string::String>
+pub brokkr_runtime::agents::Adapter::model_min_cli_versions: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_runtime::agents::Adapter::models: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_runtime::agents::Adapter::native: brokkr_runtime::capabilities::NativeInventory
 pub brokkr_runtime::agents::Adapter::provider: alloc::string::String
