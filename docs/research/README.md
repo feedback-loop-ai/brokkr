@@ -137,3 +137,13 @@ class.
 | [0030](0030-markdown-is-not-a-firewall.md) | Markdown Is Not a Firewall: four coding agents, one rules file, four boundaries | [arXiv 2611.27112](https://arxiv.org/abs/2611.27112) | 6 | ruled |
 | [0031](0031-does-the-agents-map-match-the-territory.md) | Does the Agent's Map Match the Territory? Architectural Claims in AI Agent Context Files and Their Fit with the Code | [arXiv 2611.29916](https://arxiv.org/abs/2611.29916) | 6 | ruled |
 | [0032](0032-fixed-or-deleted.md) | Fixed or Deleted? External Feedback Lets Cheaper AI Coding Agents Repair Rule Violations | [arXiv 2611.29162](https://arxiv.org/abs/2611.29162) | 6 | ruled |
+| [0033](0033-senior-swe-bench.md) | Senior SWE-bench: Evaluating Coding Agents as Senior Software Engineers | [arXiv 2612.35119](https://arxiv.org/abs/2612.35119) | 6 | proposed |
+| [0034](0034-goodhart-mirage.md) | The Goodhart mirage: how frontier benchmarks distort rankings and inflate optimization gains | [arXiv 2612.39507](https://arxiv.org/abs/2612.39507) | 5 | proposed |
+| [0035](0035-when-better-code-judges-make-worse-decisions.md) | When Better Code Judges Make Worse Decisions: Correlated Errors, Docstring Bias, and Cross-Modal Peer Prediction for Live RL | [Zenodo 24898968](https://zenodo.org/records/24898968) | 6 | proposed |
+| [0036](0036-self-induced-livelock.md) | Self-Induced Livelock in LLM Agent Harnesses | [arXiv 2612.29384](https://arxiv.org/abs/2612.29384) | 6 | proposed |
+| [0037](0037-from-tasks-to-projects.md) | From Tasks to Projects: Long-Horizon Software Engineering Agents | [arXiv 2612.21569](https://arxiv.org/abs/2612.21569) | 5 | proposed |
+| [0038](0038-delegation-is-the-attack-surface.md) | Delegation Is the Attack Surface: Indirect Prompt Injection as Forgery in Coding Agents | [arXiv 2612.26127](https://arxiv.org/abs/2612.26127) | 7 | proposed |
+| [0039](0039-small-models-safer-agents.md) | Small Models, Safer Agents: Adaptive Runtime Supervision for Tool-Using LLMs | [arXiv 2612.30197](https://arxiv.org/abs/2612.30197) | 6 | proposed |
+| [0040](0040-decide-on-a-copy-act-on-behalf.md) | Decide on a Copy, Act on Behalf: What a Process Sandbox Can and Cannot Guarantee for Self-Evolving Agents | [arXiv 2612.20339](https://arxiv.org/abs/2612.20339) | 7 | proposed |
+| [0041](0041-who-was-told-what.md) | Who Was Told What? A Delivery Ledger for Changing Rules in Coding-Agent Work | [Zenodo 25055470](https://zenodo.org/records/25055470) | 6 | proposed |
+| [0042](0042-cost-audit-model-calls-consensus-review.md) | A Cost Audit of Model Calls, Consensus and Review in an Open-Source Agent System | [arXiv 2612.40969](https://arxiv.org/abs/2612.40969) | 6 | proposed |
