@@ -4,7 +4,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::crew::{CrewBindingOrigin, CrewFileKind, CrewManifestRecord};
+use brokkr_core::crew::{CrewBindingOrigin, CrewFileKind, CrewManifestRecord, RecipeIdentity};
 use brokkr_store::Store;
 use serde_json::{json, Value};
 
@@ -260,7 +260,9 @@ fn named_crew_and_explicit_path_both_resolve_and_pin() {
     let unbound = fx.compile("base", None).unwrap();
     assert!(unbound.manifest.get("crew").is_none());
 
-    let by_name_req = CrewRequest::from_cli(Some("fast"), &[]).unwrap().unwrap();
+    let by_name_req = CrewRequest::from_cli(Some("fast"), &[], &[])
+        .unwrap()
+        .unwrap();
     let by_name = fx.compile("base", Some(&by_name_req)).unwrap();
 
     // Base agent charter is preserved while model, effort, and limits change.
@@ -289,7 +291,7 @@ fn named_crew_and_explicit_path_both_resolve_and_pin() {
     );
 
     // Explicit path resolution.
-    let explicit_req = CrewRequest::from_cli(Some(crew_path.to_str().unwrap()), &[])
+    let explicit_req = CrewRequest::from_cli(Some(crew_path.to_str().unwrap()), &[], &[])
         .unwrap()
         .unwrap();
     let by_path = fx.compile("base", Some(&explicit_req)).unwrap();
@@ -303,7 +305,7 @@ fn named_crew_and_explicit_path_both_resolve_and_pin() {
 #[test]
 fn agent_swap_and_inline_to_agent_swap_work_cleanly() {
     let fx = Fixture::new();
-    let req = CrewRequest::from_cli(None, &["implement=alt-worker".to_string()])
+    let req = CrewRequest::from_cli(None, &["implement=alt-worker".to_string()], &[])
         .unwrap()
         .unwrap();
     let bound = fx.compile("base", Some(&req)).unwrap();
@@ -321,6 +323,7 @@ fn agent_swap_and_inline_to_agent_swap_work_cleanly() {
             "implement=agent=worker,models=sonnet,effort=low".to_string(),
             "review:alpha=models=opus,efforts=opus:high".to_string(),
         ],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -361,6 +364,7 @@ fn precedence_is_extends_then_crew_then_seat_with_whole_seat_replacement() {
     let req = CrewRequest::from_cli(
         Some("panel-crew"),
         &["implement=models=sonnet,efforts=sonnet:high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -387,7 +391,7 @@ fn fail_closed_refusals_cover_invalid_crew_files_and_flags() {
 
     // 1. Unknown seat in crew file.
     fx.write_crew("bad-seat", json!({"seats": {"ghost": {"agent": "worker"}}}));
-    let req = CrewRequest::from_cli(Some("bad-seat"), &[])
+    let req = CrewRequest::from_cli(Some("bad-seat"), &[], &[])
         .unwrap()
         .unwrap();
     match fx.compile("base", Some(&req)) {
@@ -402,7 +406,7 @@ fn fail_closed_refusals_cover_invalid_crew_files_and_flags() {
         "bad-key",
         json!({"seats": {"implement": {"agent": "worker"}}, "mystery": true}),
     );
-    let req = CrewRequest::from_cli(Some("bad-key"), &[])
+    let req = CrewRequest::from_cli(Some("bad-key"), &[], &[])
         .unwrap()
         .unwrap();
     match fx.compile("base", Some(&req)) {
@@ -421,7 +425,7 @@ fn fail_closed_refusals_cover_invalid_crew_files_and_flags() {
         r#"{"seats":{"implement":{"agent":"worker"},"implement":{"agent":"alt-worker"}}}"#,
     )
     .unwrap();
-    let req = CrewRequest::from_cli(Some("dup-json"), &[])
+    let req = CrewRequest::from_cli(Some("dup-json"), &[], &[])
         .unwrap()
         .unwrap();
     match fx.compile("base", Some(&req)) {
@@ -432,7 +436,7 @@ fn fail_closed_refusals_cover_invalid_crew_files_and_flags() {
     }
 
     // 4. Missing crew file.
-    let req = CrewRequest::from_cli(Some("does-not-exist"), &[])
+    let req = CrewRequest::from_cli(Some("does-not-exist"), &[], &[])
         .unwrap()
         .unwrap();
     match fx.compile("base", Some(&req)) {
@@ -449,6 +453,7 @@ fn fail_closed_refusals_cover_invalid_crew_files_and_flags() {
             "implement=worker".to_string(),
             "implement=alt-worker".to_string(),
         ],
+        &[],
     ) {
         Err(CrewError::DuplicateSeatFlag { seat }) => assert_eq!(seat, "implement"),
         other => panic!("expected DuplicateSeatFlag, got {other:?}"),
@@ -463,6 +468,7 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
     let non_judge_req = CrewRequest::from_cli(
         None,
         &["review=models=sonnet,efforts=sonnet:high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -480,6 +486,7 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
     let prov_req = CrewRequest::from_cli(
         None,
         &["review=models=flash,efforts=flash:high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -492,6 +499,7 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
     let inline_err = CrewRequest::from_cli(
         None,
         &["implement=models=sonnet,efforts=sonnet:high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -501,7 +509,7 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
     ));
 
     // 9. Panel container seat given agent -> ContainerSite.
-    let container_err = CrewRequest::from_cli(None, &["review=reviewer".to_string()])
+    let container_err = CrewRequest::from_cli(None, &["review=reviewer".to_string()], &[])
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -512,7 +520,7 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
 
     // 10. Panel member given limits -> MemberLimits.
     let member_limits_err =
-        CrewRequest::from_cli(None, &["review:alpha=max_attempts=3".to_string()])
+        CrewRequest::from_cli(None, &["review:alpha=max_attempts=3".to_string()], &[])
             .unwrap()
             .unwrap();
     assert!(matches!(
@@ -533,8 +541,12 @@ fn resume_accepts_matching_crew_and_refuses_crew_drift() {
         json!({"name": "beta", "seats": {"implement": {"models": ["opus"], "efforts": {"opus": "high"}}}}),
     );
 
-    let alpha_req = CrewRequest::from_cli(Some("alpha"), &[]).unwrap().unwrap();
-    let beta_req = CrewRequest::from_cli(Some("beta"), &[]).unwrap().unwrap();
+    let alpha_req = CrewRequest::from_cli(Some("alpha"), &[], &[])
+        .unwrap()
+        .unwrap();
+    let beta_req = CrewRequest::from_cli(Some("beta"), &[], &[])
+        .unwrap()
+        .unwrap();
 
     let bundle_alpha = fx.compile("base", Some(&alpha_req)).unwrap();
     let bundle_beta = fx.compile("base", Some(&beta_req)).unwrap();
@@ -553,14 +565,12 @@ fn resume_accepts_matching_crew_and_refuses_crew_drift() {
         }))
     };
     let expected_base_digest = structural_digest(&bundle_unbound.manifest);
-    assert_eq!(
-        bundle_alpha.manifest["crew"]["base_recipe_digest"],
-        expected_base_digest
-    );
-    assert_eq!(
-        bundle_beta.manifest["crew"]["base_recipe_digest"],
-        expected_base_digest
-    );
+    for bundle in [&bundle_alpha, &bundle_beta] {
+        assert_eq!(
+            bundle.manifest["crew"]["base_recipe_digest"],
+            expected_base_digest
+        );
+    }
     let derived_unbound = fx.compile("derived", None).unwrap();
     let derived_alpha = fx.compile("derived", Some(&alpha_req)).unwrap();
     let expected_derived_digest = structural_digest(&derived_unbound.manifest);
@@ -646,6 +656,7 @@ fn queued_launch_preserves_crew_and_anchors_explicit_paths() {
     let crew_req = CrewRequest::from_cli(
         Some("crews/fast.json"),
         &["review=models=opus,efforts=opus:high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -714,7 +725,7 @@ fn overlays_and_crew_file_edge_cases_cover_efforts_paths_and_empty_request() {
 
     // Models-only overlay clears efforts; efforts-only and uniform-effort overlays
     // keep the base agent's models chain; mismatched effort refuses fail-closed.
-    let models_only = CrewRequest::from_cli(None, &["implement=models=sonnet".to_string()])
+    let models_only = CrewRequest::from_cli(None, &["implement=models=sonnet".to_string()], &[])
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -722,9 +733,10 @@ fn overlays_and_crew_file_edge_cases_cover_efforts_paths_and_empty_request() {
         Err(CompileError::Invalid(ref msg)) if msg.contains("pins none")
     ));
 
-    let efforts_only = CrewRequest::from_cli(None, &["implement=efforts=opus:low".to_string()])
-        .unwrap()
-        .unwrap();
+    let efforts_only =
+        CrewRequest::from_cli(None, &["implement=efforts=opus:low".to_string()], &[])
+            .unwrap()
+            .unwrap();
     let b_efforts = fx.compile("base", Some(&efforts_only)).unwrap();
     assert_eq!(single_candidates(&b_efforts, "implement")[0].model, "opus");
     assert_eq!(
@@ -734,7 +746,7 @@ fn overlays_and_crew_file_edge_cases_cover_efforts_paths_and_empty_request() {
         Some("low")
     );
 
-    let uniform_only = CrewRequest::from_cli(None, &["implement=effort=medium".to_string()])
+    let uniform_only = CrewRequest::from_cli(None, &["implement=effort=medium".to_string()], &[])
         .unwrap()
         .unwrap();
     let b_uniform = fx.compile("base", Some(&uniform_only)).unwrap();
@@ -745,9 +757,10 @@ fn overlays_and_crew_file_edge_cases_cover_efforts_paths_and_empty_request() {
         Some("medium")
     );
 
-    let mismatched = CrewRequest::from_cli(None, &["implement=efforts=sonnet:low".to_string()])
-        .unwrap()
-        .unwrap();
+    let mismatched =
+        CrewRequest::from_cli(None, &["implement=efforts=sonnet:low".to_string()], &[])
+            .unwrap()
+            .unwrap();
     assert!(matches!(
         fx.compile("base", Some(&mismatched)),
         Err(CompileError::Crew(CrewError::UnmatchedEffortModel { ref site, ref model, .. }))
@@ -755,7 +768,7 @@ fn overlays_and_crew_file_edge_cases_cover_efforts_paths_and_empty_request() {
     ));
 
     // CrewError on an extends-composed recipe passes through unwrapped.
-    let unknown_on_derived = CrewRequest::from_cli(None, &["ghost=worker".to_string()])
+    let unknown_on_derived = CrewRequest::from_cli(None, &["ghost=worker".to_string()], &[])
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -777,14 +790,14 @@ fn crew_file_loading_refuses_bad_utf8_directory_empty_and_invalid_names() {
     assert!(matches!(
         fx.compile(
             "base",
-            CrewRequest::from_cli(Some("bad-utf8"), &[])
+            CrewRequest::from_cli(Some("bad-utf8"), &[], &[])
                 .unwrap()
                 .as_ref()
         ),
         Err(CompileError::Crew(CrewError::StrictJson { .. }))
     ));
 
-    let dir_req = CrewRequest::from_cli(Some("./crews"), &[])
+    let dir_req = CrewRequest::from_cli(Some("./crews"), &[], &[])
         .unwrap()
         .unwrap();
     assert!(matches!(
@@ -797,7 +810,7 @@ fn crew_file_loading_refuses_bad_utf8_directory_empty_and_invalid_names() {
     assert!(matches!(
         fx.compile(
             "base",
-            CrewRequest::from_cli(Some("empty-seats"), &[])
+            CrewRequest::from_cli(Some("empty-seats"), &[], &[])
                 .unwrap()
                 .as_ref()
         ),
@@ -809,7 +822,7 @@ fn crew_file_loading_refuses_bad_utf8_directory_empty_and_invalid_names() {
         json!({"name": "other", "seats": {"implement": {"models": ["sonnet"]}}}),
     );
     assert!(matches!(
-        fx.compile("base", CrewRequest::from_cli(Some("wrong-name"), &[]).unwrap().as_ref()),
+        fx.compile("base", CrewRequest::from_cli(Some("wrong-name"), &[], &[]).unwrap().as_ref()),
         Err(CompileError::Crew(CrewError::NameMismatch { ref declared, ref expected, .. }))
             if declared == "other" && expected == "wrong-name"
     ));
@@ -824,7 +837,7 @@ fn crew_file_loading_refuses_bad_utf8_directory_empty_and_invalid_names() {
     )
     .unwrap();
     assert!(matches!(
-        fx.compile("base", CrewRequest::from_cli(Some(bad_decl.to_str().unwrap()), &[]).unwrap().as_ref()),
+        fx.compile("base", CrewRequest::from_cli(Some(bad_decl.to_str().unwrap()), &[], &[]).unwrap().as_ref()),
         Err(CompileError::Crew(CrewError::ParseCrewFile { ref reason, .. }))
             if reason.contains("Bad_Name")
     ));
@@ -845,7 +858,9 @@ fn crew_file_loading_refuses_non_regular_files_without_blocking() {
     let fifo_link = fx.path().join("hang-link.json");
     std::os::unix::fs::symlink(&fifo_path, &fifo_link).unwrap();
     for special in ["./hang.json", "./hang-link.json", "/dev/zero", "/dev/null"] {
-        let req = CrewRequest::from_cli(Some(special), &[]).unwrap().unwrap();
+        let req = CrewRequest::from_cli(Some(special), &[], &[])
+            .unwrap()
+            .unwrap();
         let root = fx.path().to_path_buf();
         let (tx, rx) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
@@ -887,7 +902,7 @@ fn explicit_path_crew_file_accepts_printable_stems_and_refuses_unusable_stems() 
     for bad_name in ["   .json", "bad\tstem.json"] {
         let bad_path = fx.path().join(bad_name);
         std::fs::write(&bad_path, &minimal_crew).unwrap();
-        let req = CrewRequest::from_cli(Some(bad_path.to_str().unwrap()), &[])
+        let req = CrewRequest::from_cli(Some(bad_path.to_str().unwrap()), &[], &[])
             .unwrap()
             .unwrap();
         let err = fx.compile("base", Some(&req)).unwrap_err();
@@ -906,7 +921,7 @@ fn explicit_path_crew_file_accepts_printable_stems_and_refuses_unusable_stems() 
     // and resume.
     let night_shift = fx.path().join("Night_Shift.json");
     std::fs::write(&night_shift, &minimal_crew).unwrap();
-    let rel_req = CrewRequest::from_cli(Some("./Night_Shift.json"), &[])
+    let rel_req = CrewRequest::from_cli(Some("./Night_Shift.json"), &[], &[])
         .unwrap()
         .unwrap();
     let by_rel = fx.compile("base", Some(&rel_req)).unwrap();
@@ -920,7 +935,7 @@ fn explicit_path_crew_file_accepts_printable_stems_and_refuses_unusable_stems() 
     // Leading and trailing whitespace in a filename stem is trimmed in the pinned name and label.
     let padded = fx.path().join(" padded .json");
     std::fs::write(&padded, &minimal_crew).unwrap();
-    let padded_req = CrewRequest::from_cli(Some("./ padded .json"), &[])
+    let padded_req = CrewRequest::from_cli(Some("./ padded .json"), &[], &[])
         .unwrap()
         .unwrap();
     let by_padded = fx.compile("base", Some(&padded_req)).unwrap();
@@ -1016,6 +1031,7 @@ fn nested_site_shapes_support_limits_promotion_and_container_refusals() {
             "implement=max_attempts=5".to_string(),
             "review=timeout_seconds=777".to_string(),
         ],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -1027,7 +1043,7 @@ fn nested_site_shapes_support_limits_promotion_and_container_refusals() {
 
     let assert_container_refusals = |cases: &[(&str, &str)]| {
         for &(flag, expected_shape) in cases {
-            let req = CrewRequest::from_cli(None, &[flag.to_string()])
+            let req = CrewRequest::from_cli(None, &[flag.to_string()], &[])
                 .unwrap()
                 .unwrap();
             let err = fx.compile("complex", Some(&req)).unwrap_err();
@@ -1056,6 +1072,7 @@ fn nested_site_shapes_support_limits_promotion_and_container_refusals() {
             "review:design:m1=member-a".to_string(),
             "review:engine:s2=reviewer".to_string(),
         ],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -1079,9 +1096,10 @@ fn nested_site_shapes_support_limits_promotion_and_container_refusals() {
 
     // Nested inline site refuses models-only without agent; nested containers refuse
     // execution bindings.
-    let inline_err = CrewRequest::from_cli(None, &["review:feature=models=sonnet".to_string()])
-        .unwrap()
-        .unwrap();
+    let inline_err =
+        CrewRequest::from_cli(None, &["review:feature=models=sonnet".to_string()], &[])
+            .unwrap()
+            .unwrap();
     assert!(matches!(
         fx.compile("complex", Some(&inline_err)),
         Err(CompileError::Crew(CrewError::InlineRequiresAgent { ref site }))
@@ -1103,7 +1121,7 @@ fn resume_from_unbound_run_refuses_added_crew() {
         "fast",
         json!({"name": "fast", "seats": {"implement": {"models": ["sonnet"], "efforts": {"sonnet": "low"}}}}),
     );
-    let fast_req = CrewRequest::from_cli(Some("fast"), &[]).unwrap();
+    let fast_req = CrewRequest::from_cli(Some("fast"), &[], &[]).unwrap();
     let bound = fx.compile("base", fast_req.as_ref()).unwrap();
     let db = fx.path().join("unbound-resume.db");
     let engine =
@@ -1120,4 +1138,428 @@ fn resume_from_unbound_run_refuses_added_crew() {
         Err(other) => panic!("expected ManifestMismatch, got {other:?}"),
         Ok(_) => panic!("crew-bound bundle must not resume an unbound run"),
     }
+}
+
+fn write_eval_recipe(fx: &Fixture, agent: &str, models: &[&str], efforts: Value) {
+    std::fs::write(
+        fx.path().join(format!("agents/{agent}.json")),
+        serde_json::to_string_pretty(&json!({
+            "description": "Multi-model eval implementer.",
+            "charter": "charters/work.md",
+            "models": models,
+            "efforts": efforts
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let eval_dir = fx.path().join("recipes/eval-one");
+    std::fs::create_dir_all(&eval_dir).unwrap();
+    std::fs::copy(
+        fx.path().join("recipes/base/policy.json"),
+        eval_dir.join("policy.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        eval_dir.join("bundle.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "eval-one",
+            "description": "Single recipe for model matrix eval.",
+            "policy": "policy.json",
+            "seats": {
+                "implement": {"agent": agent, "results": ["complete", "broken"]},
+                "review": {"class": "gate", "agent": "reviewer", "results": ["clean", "residual"]}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+#[test]
+fn declared_model_override_pins_within_agent_models_inherits_effort_and_refuses_undeclared() {
+    let fx = Fixture::new();
+    write_eval_recipe(
+        &fx,
+        "multi-worker",
+        &["fable", "opus", "sonnet"],
+        json!({"fable": "xhigh", "opus": "high", "sonnet": "low"}),
+    );
+    let unbound = fx.compile("eval-one", None).unwrap();
+    let expected_base = brokkr_core::crew::base_recipe_digest(&unbound.manifest, None);
+
+    let mut bundles = Vec::new();
+    for (model, effort) in [("fable", "xhigh"), ("opus", "high"), ("sonnet", "low")] {
+        let req = CrewRequest::from_cli(None, &[], &[format!("implement={model}")])
+            .unwrap()
+            .unwrap();
+        let bundle = fx.compile("eval-one", Some(&req)).unwrap();
+        let candidates = single_candidates(&bundle, "implement");
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].model, model);
+        assert_eq!(candidates[0].effort.as_deref(), Some(effort));
+
+        let pin: CrewManifestRecord =
+            serde_json::from_value(bundle.manifest["crew"].clone()).unwrap();
+        assert_eq!(pin.base_recipe_digest, expected_base);
+        assert_eq!(pin.label(), format!("implement={model}"));
+        let rec = &pin.bindings["implement"];
+        assert_eq!(rec.origin, CrewBindingOrigin::ModelFlag);
+        assert_eq!(rec.models.as_deref(), Some(&[model.to_string()][..]));
+        assert_eq!(
+            rec.efforts
+                .as_ref()
+                .and_then(|e| e.get(model))
+                .map(String::as_str),
+            Some(effort)
+        );
+        let id_bundle = RecipeIdentity::of_manifest(&bundle.manifest);
+        assert!(id_bundle.same_recipe(&RecipeIdentity::of_manifest(&unbound.manifest)));
+        bundles.push(bundle);
+    }
+
+    for i in 0..bundles.len() {
+        for j in (i + 1)..bundles.len() {
+            assert_ne!(bundles[i].manifest_digest(), bundles[j].manifest_digest());
+            assert!(RecipeIdentity::of_manifest(&bundles[i].manifest)
+                .same_recipe(&RecipeIdentity::of_manifest(&bundles[j].manifest)));
+        }
+    }
+    let other = fx.compile("base", None).unwrap();
+    assert!(!RecipeIdentity::of_manifest(&bundles[0].manifest)
+        .same_recipe(&RecipeIdentity::of_manifest(&other.manifest)));
+
+    let undeclared = CrewRequest::from_cli(None, &[], &["implement=haiku".to_string()])
+        .unwrap()
+        .unwrap();
+    match fx.compile("eval-one", Some(&undeclared)) {
+        Err(CompileError::Crew(CrewError::UndeclaredModelOverride {
+            site,
+            agent,
+            model,
+            declared,
+        })) => {
+            assert_eq!(site, "implement");
+            assert_eq!(agent, "multi-worker");
+            assert_eq!(model, "haiku");
+            assert_eq!(declared, vec!["fable", "opus", "sonnet"]);
+        }
+        other => panic!("expected UndeclaredModelOverride, got {other:?}"),
+    }
+}
+
+#[test]
+fn declared_model_override_keeps_missing_effort_and_enforces_gate_and_site_shapes() {
+    let fx = Fixture::new();
+    write_eval_recipe(
+        &fx,
+        "no-effort-worker",
+        &["opus", "sonnet"],
+        json!({"opus": "high"}),
+    );
+    let missing_effort = CrewRequest::from_cli(None, &[], &["implement=sonnet".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("eval-one", Some(&missing_effort)),
+        Err(CompileError::Invalid(ref msg)) if msg.contains("pins none")
+    ));
+
+    std::fs::write(
+        fx.path().join("agents/provisional-worker.json"),
+        serde_json::to_string_pretty(&json!({
+            "description": "Worker declaring opus and provisional flash.",
+            "charter": "charters/work.md",
+            "models": ["opus", "flash"],
+            "efforts": {"opus": "high", "flash": "low"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        fx.path().join("agents/gate-multi.json"),
+        serde_json::to_string_pretty(&json!({
+            "description": "Gate declaring fable and sonnet.",
+            "charter": "charters/review.md",
+            "models": ["fable", "sonnet"],
+            "efforts": {"fable": "xhigh", "sonnet": "high"}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let checked_dir = fx.path().join("recipes/checked");
+    std::fs::create_dir_all(&checked_dir).unwrap();
+    std::fs::copy(
+        fx.path().join("recipes/base/policy.json"),
+        checked_dir.join("policy.json"),
+    )
+    .unwrap();
+    std::fs::write(
+        checked_dir.join("bundle.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "checked",
+            "description": "Policy check recipe.",
+            "policy": "policy.json",
+            "seats": {
+                "implement": {"agent": "provisional-worker", "results": ["complete", "broken"]},
+                "review": {"class": "gate", "agent": "gate-multi", "results": ["clean", "residual"]}
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let prov = CrewRequest::from_cli(None, &[], &["implement=flash".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("checked", Some(&prov)),
+        Err(CompileError::Provisional(ref err)) if err.to_string().contains("flash")
+    ));
+
+    let non_judge = CrewRequest::from_cli(
+        None,
+        &[],
+        &["implement=opus".to_string(), "review=sonnet".to_string()],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(matches!(
+        fx.compile("checked", Some(&non_judge)),
+        Err(CompileError::Invalid(ref msg)) if msg.contains("judge") || msg.contains("gate")
+    ));
+
+    let inline_req = CrewRequest::from_cli(None, &[], &["implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("panel", Some(&inline_req)),
+        Err(CompileError::Crew(CrewError::InlineRequiresAgent { ref site })) if site == "implement"
+    ));
+    let container_req = CrewRequest::from_cli(None, &[], &["review=fable".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("panel", Some(&container_req)),
+        Err(CompileError::Crew(CrewError::ContainerSite { ref site, shape: "panel" })) if site == "review"
+    ));
+    let unknown_req = CrewRequest::from_cli(None, &[], &["ghost=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("base", Some(&unknown_req)),
+        Err(CompileError::Crew(CrewError::UnknownSeats { ref unknown, .. }))
+            if unknown == &["ghost".to_string()]
+    ));
+}
+
+#[test]
+fn declared_model_override_refuses_crew_conflict_and_allows_disjoint_crew() {
+    let fx = Fixture::new();
+    // Combining --model with a --crew that already binds that seat (e.g. swapping its agent
+    // or pinning limits) refuses fail-closed instead of silently dropping the crew binding.
+    fx.write_crew(
+        "swap",
+        json!({"name": "swap", "seats": {
+            "implement": {
+                "agent": "worker",
+                "models": ["sonnet"],
+                "efforts": {"sonnet": "low"},
+                "limits": {"max_attempts": 2}
+            },
+            "review": {"models": ["fable"], "efforts": {"fable": "high"}}
+        }}),
+    );
+    let conflicting = CrewRequest::from_cli(Some("swap"), &[], &["implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.compile("base", Some(&conflicting)),
+        Err(CompileError::Crew(CrewError::ConflictingModelAndCrew { ref seat }))
+            if seat == "implement"
+    ));
+
+    // Combining --model with a --crew on disjoint seats keeps both cleanly.
+    fx.write_crew(
+        "review-only",
+        json!({"name": "review-only", "seats": {
+            "review": {"models": ["fable"], "efforts": {"fable": "high"}}
+        }}),
+    );
+    let combo = CrewRequest::from_cli(Some("review-only"), &[], &["implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    let combo_bundle = fx.compile("base", Some(&combo)).unwrap();
+    let pin: CrewManifestRecord =
+        serde_json::from_value(combo_bundle.manifest["crew"].clone()).unwrap();
+    assert_eq!(pin.label(), "review-only (+implement)");
+    assert_eq!(
+        pin.bindings["implement"].origin,
+        CrewBindingOrigin::ModelFlag
+    );
+    assert_eq!(pin.bindings["review"].origin, CrewBindingOrigin::CrewFile);
+}
+
+#[test]
+fn declared_model_override_resume_drift_and_queue_round_trip() {
+    let fx = Fixture::new();
+    let model_req = CrewRequest::from_cli(None, &[], &["implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    let started_bundle = fx.compile("base", Some(&model_req)).unwrap();
+    let db = fx.path().join("model-resume.db");
+    let engine = Engine::start(
+        Store::open(&db).unwrap(),
+        started_bundle,
+        "model-resume-feature",
+        None,
+    )
+    .unwrap();
+    let run_id = engine.run_id.clone();
+    drop(engine);
+
+    let same = fx.compile("base", Some(&model_req)).unwrap();
+    assert!(Engine::resume(Store::open(&db).unwrap(), same, &run_id, None).is_ok());
+
+    let unbound = fx.compile("base", None).unwrap();
+    match Engine::resume(Store::open(&db).unwrap(), unbound, &run_id, None) {
+        Err(EngineError::ManifestMismatch { detail, .. }) => {
+            assert!(
+                detail.contains("--crew/--seat/--model") && detail.contains("implement=opus"),
+                "expected model drift detail, got: {detail}"
+            );
+        }
+        Err(other) => panic!("expected ManifestMismatch, got {other:?}"),
+        Ok(_) => panic!("unbound bundle must not resume a model-overridden run"),
+    }
+
+    let seat_instead =
+        CrewRequest::from_cli(None, &["implement=model=opus,effort=high".to_string()], &[])
+            .unwrap()
+            .unwrap();
+    let seat_bundle = fx.compile("base", Some(&seat_instead)).unwrap();
+    assert!(matches!(
+        Engine::resume(Store::open(&db).unwrap(), seat_bundle, &run_id, None),
+        Err(EngineError::ManifestMismatch { .. })
+    ));
+
+    let launch_req = LaunchRequest {
+        workspace: fx.path().to_path_buf(),
+        bundle: BundleSource::Recipe {
+            name: "base".to_string(),
+            recipes_dir: fx.path().join("recipes"),
+        },
+        shelf: None,
+        journal: fx.path().join("forge.db"),
+        repo: None,
+        secrets: None,
+        host_path: OsString::from("/usr/bin"),
+        crew: Some(model_req.clone()),
+    };
+    let new_run = NewRun {
+        feature: "queued-model-override".to_string(),
+        map: RunMap::Unmapped,
+        ..NewRun::default()
+    };
+    let queued = QueuedLaunch::of(&launch_req, &new_run).unwrap();
+    let encoded = queued.encode().unwrap();
+    let decoded = QueuedLaunch::decode(&encoded).unwrap();
+    assert_eq!(decoded.crew, Some(model_req));
+}
+
+#[test]
+fn pin_container_profile_refreshes_crew_base_recipe_digest_for_standalone_and_chain() {
+    use brokkr_hands::hands::ContainerProfile;
+
+    let fx = Fixture::new();
+    write_eval_recipe(
+        &fx,
+        "multi-worker",
+        &["opus", "sonnet"],
+        json!({"opus": "high", "sonnet": "low"}),
+    );
+    let profile_a = ContainerProfile {
+        network_isolated: Some(true),
+        ..Default::default()
+    };
+    let profile_b = ContainerProfile {
+        network_isolated: Some(true),
+        workspace_scratch: Some(true),
+        ..Default::default()
+    };
+
+    let req_opus = CrewRequest::from_cli(None, &[], &["implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    let req_sonnet = CrewRequest::from_cli(None, &[], &["implement=sonnet".to_string()])
+        .unwrap()
+        .unwrap();
+
+    let mut unbound_a = fx.compile("eval-one", None).unwrap();
+    let mut unbound_b = fx.compile("eval-one", None).unwrap();
+    let mut opus_a = fx.compile("eval-one", Some(&req_opus)).unwrap();
+    let mut sonnet_a = fx.compile("eval-one", Some(&req_sonnet)).unwrap();
+    let mut sonnet_b = fx.compile("eval-one", Some(&req_sonnet)).unwrap();
+    let pre_pin_digest = opus_a
+        .crew_record
+        .as_ref()
+        .expect("bound crew_record")
+        .base_recipe_digest
+        .clone();
+
+    unbound_a.pin_container_profile(profile_a.clone());
+    unbound_b.pin_container_profile(profile_b.clone());
+    opus_a.pin_container_profile(profile_a.clone());
+    sonnet_a.pin_container_profile(profile_a.clone());
+    sonnet_b.pin_container_profile(profile_a.clone());
+    sonnet_b.pin_container_profile(profile_b.clone());
+
+    let expected_a = brokkr_core::crew::base_recipe_digest(&unbound_a.manifest, None);
+    assert_ne!(expected_a, pre_pin_digest);
+    assert_eq!(
+        opus_a.crew_record.as_ref().unwrap().base_recipe_digest,
+        expected_a
+    );
+    assert_eq!(opus_a.manifest["crew"]["base_recipe_digest"], expected_a);
+
+    let id_unbound_a = RecipeIdentity::of_manifest(&unbound_a.manifest);
+    let id_unbound_b = RecipeIdentity::of_manifest(&unbound_b.manifest);
+    let id_opus_a = RecipeIdentity::of_manifest(&opus_a.manifest);
+    let id_sonnet_a = RecipeIdentity::of_manifest(&sonnet_a.manifest);
+    let id_sonnet_b = RecipeIdentity::of_manifest(&sonnet_b.manifest);
+
+    assert!(id_opus_a.same_recipe(&id_unbound_a));
+    assert!(id_opus_a.same_recipe(&id_sonnet_a));
+    assert!(!id_opus_a.same_recipe(&id_sonnet_b));
+    assert!(!id_opus_a.same_recipe(&id_unbound_b));
+
+    // Chain bundle refreshes crew.base_recipe_digest including `chain_state.record`.
+    let chain_dir = fx.path().join("recipes/chain-container");
+    std::fs::create_dir_all(&chain_dir).unwrap();
+    std::fs::write(
+        chain_dir.join("bundle.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "chain-container",
+            "stages": [
+                {"id": "first", "recipe": "base"},
+                {"id": "second", "recipe": "base"}
+            ]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let chain_req = CrewRequest::from_cli(None, &[], &["first__implement=opus".to_string()])
+        .unwrap()
+        .unwrap();
+    let mut chain_unbound_a = fx.compile("chain-container", None).unwrap();
+    let mut chain_bound_a = fx.compile("chain-container", Some(&chain_req)).unwrap();
+    let mut chain_bound_b = fx.compile("chain-container", Some(&chain_req)).unwrap();
+    chain_unbound_a.pin_container_profile(profile_a.clone());
+    chain_bound_a.pin_container_profile(profile_a);
+    chain_bound_b.pin_container_profile(profile_b);
+
+    let id_chain_unbound_a = RecipeIdentity::of_manifest(&chain_unbound_a.manifest);
+    let id_chain_bound_a = RecipeIdentity::of_manifest(&chain_bound_a.manifest);
+    let id_chain_bound_b = RecipeIdentity::of_manifest(&chain_bound_b.manifest);
+    assert!(id_chain_bound_a.same_recipe(&id_chain_unbound_a));
+    assert!(!id_chain_bound_a.same_recipe(&id_chain_bound_b));
 }

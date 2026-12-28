@@ -173,9 +173,14 @@ pub(crate) fn doctor(
 /// and decision 0050's sweep of its table on stderr.
 pub(crate) fn compile(
     workspace: &Path,
-    CompileArgs { bundle, crew, seat }: CompileArgs,
+    CompileArgs {
+        bundle,
+        crew,
+        seat,
+        model,
+    }: CompileArgs,
 ) -> Result<ExitCode> {
-    print_compiled_with_crew(workspace, (&bundle, None), crew.as_deref(), &seat)
+    print_compiled_with_crew(workspace, (&bundle, None), crew.as_deref(), &seat, &model)
 }
 
 /// What `library compile` and `library recipes show` both print: the bundle at `leaf`'s
@@ -185,7 +190,7 @@ pub(crate) fn compile(
 /// #697). The workspace is the discovered folder's root, where there is
 /// one.
 fn print_compiled(workspace: &Path, leaf: (&Path, Option<&Path>)) -> Result<ExitCode> {
-    print_compiled_with_crew(workspace, leaf, None, &[])
+    print_compiled_with_crew(workspace, leaf, None, &[], &[])
 }
 
 fn print_compiled_with_crew(
@@ -193,11 +198,12 @@ fn print_compiled_with_crew(
     leaf: (&Path, Option<&Path>),
     crew: Option<&str>,
     seat: &[String],
+    model: &[String],
 ) -> Result<ExitCode> {
     // An old layout is refused as every verb refuses it (ruling 4).
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
-    let crew = super::delivery::parse_crew(&layout, crew, seat)?;
+    let crew = super::delivery::parse_crew(&layout, crew, seat, model)?;
     let workspace = &layout.workspace();
     let world = World::discover(workspace, None)?;
     let bundle =

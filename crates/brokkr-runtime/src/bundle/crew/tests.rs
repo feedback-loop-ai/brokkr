@@ -34,7 +34,7 @@ fn seat_flag_parser_covers_json_kv_limits_and_syntax_refusals() {
     let json_req = CrewRequest::from_cli(
         None,
         &[r#"implement={"models":["sonnet"],"efforts":{"sonnet":"high"},"limits":{"max_attempts":4,"timeout_seconds":900}}"#.to_string()],
-    )
+     &[])
     .unwrap()
     .unwrap();
     let spec = &json_req.seats["implement"];
@@ -44,6 +44,7 @@ fn seat_flag_parser_covers_json_kv_limits_and_syntax_refusals() {
     let kv_req = CrewRequest::from_cli(
         None,
         &["implement=effort=sonnet:low,timeout_seconds=120,max_attempts=3".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -83,14 +84,14 @@ fn seat_flag_parser_covers_json_kv_limits_and_syntax_refusals() {
         ),
     ];
     for (flag, expected) in bad_flags {
-        let err = CrewRequest::from_cli(None, &[flag.to_string()]).unwrap_err();
+        let err = CrewRequest::from_cli(None, &[flag.to_string()], &[]).unwrap_err();
         assert!(
             matches!(&err, CrewError::InvalidSeatFlag { reason, .. } if reason.contains(expected)),
             "flag {flag:?} produced unexpected error: {err:?}"
         );
     }
 
-    let empty_json = CrewRequest::from_cli(None, &["implement={}".to_string()]).unwrap_err();
+    let empty_json = CrewRequest::from_cli(None, &["implement={}".to_string()], &[]).unwrap_err();
     assert!(matches!(
         empty_json,
         CrewError::EmptyBinding { ref site, .. } if site == "implement"
@@ -197,4 +198,103 @@ fn manifest_diff_handles_equal_added_removed_changed_and_malformed_values() {
     let other = json!({"crew": "other-opaque"});
     let changed = manifest_diff(&legacy, &other).expect("diff");
     assert!(changed.contains("legacy-opaque") && changed.contains("other-opaque"));
+}
+
+#[test]
+fn model_flag_parser_covers_valid_duplicates_conflicts_and_syntax_refusals() {
+    let req = CrewRequest::from_cli(
+        None,
+        &[],
+        &[
+            "implement=sonnet".to_string(),
+            "review:security=fable".to_string(),
+        ],
+    )
+    .unwrap()
+    .unwrap();
+    assert!(!req.is_empty());
+    assert_eq!(req.models["implement"], "sonnet");
+    assert_eq!(req.models["review:security"], "fable");
+    assert_eq!(req.anchor(std::path::Path::new("/tmp")).models, req.models);
+
+    let dup = CrewRequest::from_cli(
+        None,
+        &[],
+        &["implement=sonnet".to_string(), "implement=opus".to_string()],
+    )
+    .unwrap_err();
+    assert!(matches!(dup, CrewError::DuplicateModelFlag { ref seat } if seat == "implement"));
+
+    let conflict = CrewRequest::from_cli(
+        None,
+        &["implement=worker".to_string()],
+        &["implement=sonnet".to_string()],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(conflict, CrewError::ConflictingModelAndSeatFlag { ref seat } if seat == "implement")
+    );
+
+    let bad_flags = [
+        ("implement", "expected '<SEAT>=<MODEL>'"),
+        ("=sonnet", "invalid seat address"),
+        (":member=sonnet", "invalid seat address"),
+        ("implement:=sonnet", "invalid seat address"),
+        ("bad seat=sonnet", "invalid seat address"),
+        ("implement=", "does not match"),
+        ("implement=Bad_Model", "does not match"),
+        ("implement=sonnet+opus", "does not match"),
+    ];
+    for (flag, expected) in bad_flags {
+        let err = CrewRequest::from_cli(None, &[], &[flag.to_string()]).unwrap_err();
+        assert!(
+            matches!(&err, CrewError::InvalidModelFlag { reason, .. } if reason.contains(expected)),
+            "flag {flag:?} produced unexpected error: {err:?}"
+        );
+    }
+
+    // Programmatic CrewRequest conflict and invalid fields also refuse fail-closed in ResolvedCrew::load.
+    let prog_conflict = CrewRequest {
+        crew: None,
+        seats: BTreeMap::from([(
+            "implement".to_string(),
+            spec_with(|s| s.agent = Some("worker".into())),
+        )]),
+        models: BTreeMap::from([("implement".to_string(), "sonnet".to_string())]),
+    };
+    let err = super::ResolvedCrew::load(
+        &prog_conflict,
+        std::path::Path::new("."),
+        std::path::Path::new("."),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, CrewError::ConflictingModelAndSeatFlag { ref seat } if seat == "implement")
+    );
+
+    let prog_bad_site = CrewRequest {
+        models: BTreeMap::from([("bad seat".to_string(), "sonnet".to_string())]),
+        ..CrewRequest::default()
+    };
+    assert!(matches!(
+        super::ResolvedCrew::load(
+            &prog_bad_site,
+            std::path::Path::new("."),
+            std::path::Path::new(".")
+        ),
+        Err(CrewError::InvalidModelFlag { .. })
+    ));
+
+    let prog_bad_model = CrewRequest {
+        models: BTreeMap::from([("implement".to_string(), "Bad_Model".to_string())]),
+        ..CrewRequest::default()
+    };
+    assert!(matches!(
+        super::ResolvedCrew::load(
+            &prog_bad_model,
+            std::path::Path::new("."),
+            std::path::Path::new(".")
+        ),
+        Err(CrewError::InvalidModelFlag { .. })
+    ));
 }

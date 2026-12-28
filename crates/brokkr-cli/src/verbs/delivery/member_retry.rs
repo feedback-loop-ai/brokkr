@@ -12,6 +12,9 @@ pub(super) fn validate(command: &str, args: &MemberRetryArgs) -> Result<()> {
         (args.delivery.bundle.is_some(), "--bundle"),
         (args.delivery.recipe.is_some(), "--recipe"),
         (args.delivery.recipes_dir.is_some(), "--recipes-dir"),
+        (args.delivery.crew.is_some(), "--crew"),
+        (!args.delivery.seat.is_empty(), "--seat"),
+        (!args.delivery.model.is_empty(), "--model"),
     ]
     .into_iter()
     .filter_map(|(present, name)| present.then_some(name))
@@ -26,7 +29,7 @@ pub(super) fn validate(command: &str, args: &MemberRetryArgs) -> Result<()> {
 
 pub(super) fn accepted_arguments(command: &str) -> &'static str {
     match command {
-        "retry" => "--run, --reason, --realms, --db and --member, and with --member also --repo, --bundle, --recipe, --recipes-dir and --secrets-file",
+        "retry" => "--run, --reason, --realms, --db and --member, and with --member also --repo, --bundle, --recipe, --recipes-dir, --crew, --seat, --model and --secrets-file",
         "stop" | brokkr_core::ending::CLASSIFY => {
             "--run, --cause, --reason, --by-run, --by-realm, --by-ref, --realms and --db"
         }

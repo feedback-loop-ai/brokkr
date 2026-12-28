@@ -214,6 +214,11 @@ pub(super) struct DeliveryArgs {
     /// comma-separated `key=value` pairs, or JSON object.
     #[arg(long = "seat", value_name = "SEAT=SPEC")]
     pub(super) seat: Vec<String>,
+    /// Per-seat declared-model override (`<SEAT>=<MODEL>`, repeatable): pins
+    /// the seat to one model in its agent's declared `models` chain while
+    /// keeping the run comparable as one recipe.
+    #[arg(long = "model", value_name = "SEAT=MODEL")]
+    pub(super) model: Vec<String>,
 }
 
 #[derive(clap::Args)]
