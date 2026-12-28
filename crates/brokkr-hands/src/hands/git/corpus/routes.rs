@@ -655,7 +655,7 @@ fn registered(f: &mut Fixture, sibling: bool) {
     assert_eq!(f.repo.join(".git/modules").exists(), sibling);
 }
 
-fn converging_base(f: &Fixture) -> (PathBuf, PathBuf) {
+fn converging_base(f: &Fixture) -> std::path::PathBuf {
     f.global("[init]\n templateDir =\n");
     ordinary::module(f, "lib");
     let z = f.root.join("z");
@@ -666,7 +666,7 @@ fn converging_base(f: &Fixture) -> (PathBuf, PathBuf) {
         z.join("b.cfg"),
         format!("[init]\n templateDir = {}\n", dir.display()),
     );
-    (z.join("a.cfg"), z)
+    z.join("a.cfg")
 }
 
 fn finish_converging(f: &Fixture, file: &Path, entry: &Path, cap: usize, overflow: bool) {
@@ -689,7 +689,7 @@ fn finish_converging(f: &Fixture, file: &Path, entry: &Path, cap: usize, overflo
 
 fn converging(f: &Fixture, overflow: bool) {
     // Suppress installation-dependent sample hooks and info/exclude.
-    let (file, _) = converging_base(f);
+    let file = converging_base(f);
     // Both own files are listed. The converging files belong to shared.
     // Every ancestor through F (including /), home, the two global
     // locations (.config absent), the global listing, z and the template
@@ -700,7 +700,7 @@ fn converging(f: &Fixture, overflow: bool) {
 fn converging_late(f: &Fixture, overflow: bool) {
     // The shared reader reaches a.cfg and b.cfg only after the held module
     // has listed both (DD9's late shared reader).
-    let (file, _) = converging_base(f);
+    let file = converging_base(f);
     let home = f.root.join("home");
     write(
         home.join("x.cfg"),

@@ -177,15 +177,17 @@ pub(super) fn snapshot_git_integrity(
     Ok(())
 }
 
+type DotGitHandler = fn(
+    &Path,
+    &Path,
+    &fs::Metadata,
+    &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError>;
+
 fn snapshot_local_dot_git_with(
     workdir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
-    handler: fn(
-        &Path,
-        &Path,
-        &fs::Metadata,
-        &mut BTreeMap<SnapshotKey, EntryDigest>,
-    ) -> Result<(), SnapshotError>,
+    handler: DotGitHandler,
 ) -> Result<(), SnapshotError> {
     let dot_git = workdir.join(".git");
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
