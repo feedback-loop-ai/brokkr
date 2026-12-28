@@ -103,6 +103,13 @@ pub(super) enum Unready {
         #[source]
         cause: brokkr_hands::hands::cpu::CpuBudgetError,
     },
+    /// Git gave no answer of who the seat commits as.
+    #[error("the seat tree for attempt '{attempt}' has no Git identity: {cause}")]
+    Git {
+        attempt: String,
+        #[source]
+        cause: Box<brokkr_hands::hands::GitPinError>,
+    },
 }
 
 /// Result of resolving a seat's [`CpuBudget`](brokkr_hands::hands::cpu::CpuBudget).
@@ -460,7 +467,12 @@ fn unboxed_with_os(
     let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
     let (private_home, private_tmp) = (anchor.path().join(&home), anchor.path().join(&tmp));
     let raw_vars: Vec<(OsString, OsString)> = std::env::vars_os().collect();
-    let identity = brokkr_hands::hands::git_facts(&engine.workdir()).identity;
+    let identity = brokkr_hands::hands::git_facts(&engine.workdir())
+        .map_err(|cause| Unready::Git {
+            attempt: ids.attempt.to_string(),
+            cause: Box::new(cause),
+        })?
+        .identity;
     let (env, env_os) = build_unboxed_env(
         &raw_vars,
         spec,

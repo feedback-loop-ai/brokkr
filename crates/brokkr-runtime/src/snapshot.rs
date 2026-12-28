@@ -10,15 +10,19 @@
 //! nothing here runs and Brokkr's clean-tree refusal (decision 0122) stands
 //! unchanged.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::{OpenOptions, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Command, Output};
 
 use brokkr_core::canonical::sha256_bytes;
+use brokkr_hands::hands::{
+    bounded_output, bounded_output_with_input, classify_content_filters, ConfigListing,
+    ContentFilterCheck, GitPinTrust, GitPins, Unanswered,
+};
 use thiserror::Error;
 
 use crate::bundle::Bundle;
@@ -72,6 +76,12 @@ pub(crate) enum SnapshotError {
     NotRepositoryRoot { path: PathBuf, toplevel: PathBuf },
     #[error("snapshot refused because git content filter '{key}' is configured")]
     ContentFilterConfigured { key: String },
+    #[error("snapshot refused because extensions.worktreeConfig is enabled")]
+    WorktreeConfigEnabled,
+    #[error(transparent)]
+    Pin(#[from] brokkr_hands::hands::GitPinError),
+    #[error("snapshot refused because host git config could not be read: {detail}")]
+    HostConfigUnreadable { detail: String },
     #[error(
         "snapshot refused because git operation state '{state}' is in progress in '{}'",
         git_dir.display()
@@ -85,11 +95,11 @@ pub(crate) enum SnapshotError {
         path.display()
     )]
     UnbornHead { path: PathBuf },
-    #[error("snapshot git `{step}` could not start: {source}")]
-    Spawn {
+    #[error("snapshot git `{step}` gave no answer: {source}")]
+    Unanswered {
         step: &'static str,
         #[source]
-        source: io::Error,
+        source: Unanswered,
     },
     #[error("snapshot git `{step}` failed (exit {code:?}): {stderr}")]
     GitFailed {
@@ -120,52 +130,33 @@ pub(crate) enum SnapshotError {
     },
 }
 
-/// Build a `git` command scoped to `repo` with `-c safe.directory=<repo>`
-/// (and its canonical path when it differs, never a wildcard), with
-/// `-c core.hooksPath=/dev/null`, `-c core.fsmonitor=false`,
-/// `-c core.useBuiltinFSMonitor=false`, and `-c core.useReplaceRefs=false` so
-/// no repository hook, fsmonitor script, or replace ref executes in the host
-/// engine process, and cleared of ambient `GIT_INDEX_FILE`.
-pub(crate) fn git_in_worktree(repo: &Path) -> Command {
-    let mut cmd = Command::new("git");
-    cmd.current_dir(repo);
-    cmd.env_remove("GIT_INDEX_FILE");
-    cmd.arg("-c").arg(safe_directory_arg(repo));
-    if let Ok(canonical) = std::fs::canonicalize(repo) {
-        if canonical != repo {
-            cmd.arg("-c").arg(safe_directory_arg(&canonical));
+impl SnapshotError {
+    /// Why Git gave no answer, where that is what refused.
+    pub(crate) fn unanswered(&self) -> Option<&Unanswered> {
+        match self {
+            Self::Unanswered { source, .. } => Some(source),
+            Self::Pin(error) => pin_unanswered(error),
+            _ => None,
         }
     }
-    apply_git_hardening(&mut cmd);
-    cmd
 }
 
-/// Apply host-side Git hardening flags so repository-configured hooks,
-/// fsmonitor scripts, and replace refs never execute in the engine process
-/// (shared by snapshot and gate-read Git observations; decision 0071 ruling 5).
-pub(crate) fn apply_git_hardening(cmd: &mut Command) {
-    cmd.args([
-        "-c",
-        "core.hooksPath=/dev/null",
-        "-c",
-        "core.fsmonitor=false",
-        "-c",
-        "core.useBuiltinFSMonitor=false",
-        "-c",
-        "core.useReplaceRefs=false",
-    ]);
+/// Why Git gave no answer, where that is what refused the pin.
+pub(crate) fn pin_unanswered(error: &brokkr_hands::hands::GitPinError) -> Option<&Unanswered> {
+    match error {
+        brokkr_hands::hands::GitPinError::Unanswered { cause, .. } => Some(cause),
+        _ => None,
+    }
 }
 
-fn git_with_index(repo: &Path, index: &Path) -> Command {
-    let mut cmd = git_in_worktree(repo);
+fn git_in_worktree_pinned(pins: &GitPins, trust: GitPinTrust) -> Command {
+    brokkr_hands::hands::git_command_for(pins, trust)
+}
+
+fn git_with_index(pins: &GitPins, trust: GitPinTrust, index: &Path) -> Command {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.env("GIT_INDEX_FILE", index);
     cmd
-}
-
-fn safe_directory_arg(path: &Path) -> OsString {
-    let mut arg = OsString::from("safe.directory=");
-    arg.push(path);
-    arg
 }
 
 /// Read the opt-in `verify` snapshot configuration compiled onto `bundle`'s
@@ -178,6 +169,21 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
     })
 }
 
+fn restore_host_git_config_with(cmd: &mut Command, get: impl Fn(&str) -> Option<OsString>) {
+    for key in [
+        "HOME",
+        "XDG_CONFIG_HOME",
+        "GIT_CONFIG_NOSYSTEM",
+        "GIT_CONFIG_SYSTEM",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        cmd.env_remove(key);
+        if let Some(value) = get(key) {
+            cmd.env(key, value);
+        }
+    }
+}
+
 /// Validate that `repo` is a git worktree root with no active disallowed
 /// content filters and no in-progress merge, cherry-pick, revert, or rebase
 /// state (decision 0139, #1571).
@@ -186,11 +192,19 @@ pub(crate) fn verify_snapshot(bundle: &Bundle) -> Option<&SnapshotConfig> {
 /// the pre-attempt gate observation span so `git diff` / `git status` never
 /// execute an untrusted `clean` filter on a modified tracked file.
 pub(crate) fn preflight(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    verify_repository(repo, git_in_worktree(repo))?;
-    refuse_active_content_filters(|| git_in_worktree(repo))?;
-    let git_dir = git_dir_path(repo)?;
+    preflight_pinned(repo).map(|(git_dir, _)| git_dir)
+}
+
+fn preflight_pinned(repo: &Path) -> Result<(PathBuf, GitPins), SnapshotError> {
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust)?;
+    let command = || git_in_worktree_pinned(&pins, trust);
+    verify_repository(repo, command())?;
+    refuse_active_content_filters(command)?;
+    refuse_bound_host_content_filters(&pins, trust)?;
+    let git_dir = git_dir_path(repo, &pins, trust)?;
     refuse_in_progress_operation(&git_dir)?;
-    Ok(git_dir)
+    Ok((git_dir, pins))
 }
 
 /// Stage and commit non-excluded working-tree changes in `repo` using `config`'s
@@ -221,19 +235,22 @@ fn run_after_stage(
     config: &SnapshotConfig,
     after_stage: &mut dyn FnMut(),
 ) -> Result<SnapshotOutcome, SnapshotError> {
-    let git_dir = preflight(repo)?;
+    let (git_dir, pins) = preflight_pinned(repo)?;
+    let trust = GitPinTrust::VerifySnapshot;
     let real_index = git_dir.join("index");
-    let old_head = crate::engine::worktree::git_head_in_snapshot(repo);
+    let old_head = head_in_snapshot(&pins, trust)?;
     let temp_index = TempIndex::from_existing(repo, &real_index)?;
-    stage_excluding_scratch(repo, temp_index.path(), &config.ignore)?;
+    stage_excluding_scratch(&pins, trust, temp_index.path(), &config.ignore)?;
     after_stage();
-    unstage_excluded(repo, temp_index.path(), old_head.as_deref(), &config.ignore)?;
-    if !has_staged_changes(repo, temp_index.path(), old_head.as_deref())? {
+    let old_head_ref = old_head.as_deref();
+    let idx = temp_index.path();
+    unstage_excluded(&pins, trust, idx, old_head_ref, &config.ignore)?;
+    if !has_staged_changes(&pins, trust, temp_index.path(), old_head.as_deref())? {
         ensure_index_unlocked(&real_index)?;
         let head = old_head.ok_or_else(|| SnapshotError::UnbornHead {
             path: repo.to_path_buf(),
         })?;
-        let current_head = crate::engine::worktree::git_head_in_snapshot(repo);
+        let current_head = head_in_snapshot(&pins, trust)?;
         if current_head.as_deref() != Some(head.as_str()) {
             return Err(SnapshotError::HeadMoved {
                 before: head,
@@ -242,9 +259,10 @@ fn run_after_stage(
         }
         return Ok(SnapshotOutcome::Clean { head });
     }
-    let tree = write_tree(repo, temp_index.path())?;
+    let tree = write_tree(&pins, trust, temp_index.path())?;
     let new_head = commit_index_and_head(
-        repo,
+        &pins,
+        trust,
         &git_dir,
         &temp_index,
         &tree,
@@ -255,6 +273,15 @@ fn run_after_stage(
         head: new_head,
         tree,
     })
+}
+
+/// `HEAD`, or none where Git answers that it is unborn or unreadable. No
+/// answer refuses: a commit made on none would drop the history.
+fn head_in_snapshot(pins: &GitPins, trust: GitPinTrust) -> Result<Option<String>, SnapshotError> {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
+    cmd.args(["rev-parse", "HEAD"]);
+    let out = git_output(cmd, "rev-parse")?;
+    Ok((out.status.success()).then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()))
 }
 
 fn temp_index_err(source: io::Error) -> SnapshotError {
@@ -397,7 +424,8 @@ fn write_index_preserving_mtime(
 }
 
 fn commit_index_and_head(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     git_dir: &Path,
     temp_index: &TempIndex,
     tree: &str,
@@ -415,8 +443,8 @@ fn commit_index_and_head(
     let current_perms = current.as_ref().map(|snap| &snap.permissions);
     write_index_preserving_mtime(temp_index.path(), lock_file, current_perms)
         .map_err(temp_index_err)?;
-    let new_head = commit_tree(repo, tree, old_head, config)?;
-    update_head_cas(repo, &new_head, old_head, &config.message)?;
+    let new_head = commit_tree(pins, trust, tree, old_head, config)?;
+    update_head_cas(pins, trust, &new_head, old_head, &config.message)?;
     lock.commit(&real_index).map_err(temp_index_err)?;
     Ok(new_head)
 }
@@ -441,13 +469,6 @@ pub(crate) fn verify_repository(repo: &Path, mut cmd: Command) -> Result<(), Sna
     Ok(())
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum ContentFilterCheck {
-    Clear,
-    Refuse(String),
-    CheckAmbient(BTreeMap<Vec<u8>, Vec<u8>>),
-}
-
 /// Refuse active non-empty `filter.<name>.clean` or `filter.<name>.process`
 /// commands before running any worktree-inspecting Git command so untrusted
 /// content filters never execute in the host engine process and legitimate
@@ -466,7 +487,14 @@ pub(crate) fn refuse_active_content_filters(
     let mut cmd = git();
     cmd.args(["config", "--show-scope", "--null", "--list"]);
     let stdout = git_stdout(cmd, "config")?;
-    match classify_content_filters(&stdout) {
+    let listing =
+        ConfigListing::guard(&stdout).map_err(|shape| SnapshotError::HostConfigUnreadable {
+            detail: shape.to_string(),
+        })?;
+    if listing.refuses_worktree_config() {
+        return Err(SnapshotError::WorktreeConfigEnabled);
+    }
+    match classify_content_filters(&listing) {
         ContentFilterCheck::Clear => Ok(()),
         ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
         ContentFilterCheck::CheckAmbient(ambient) => match bound_ambient_filter(&git, &ambient)? {
@@ -476,55 +504,7 @@ pub(crate) fn refuse_active_content_filters(
     }
 }
 
-fn filter_driver_name(key: &[u8]) -> Option<&[u8]> {
-    let rest = key.strip_prefix(b"filter.")?;
-    rest.strip_suffix(b".clean")
-        .or_else(|| rest.strip_suffix(b".process"))
-}
-
-fn parse_config_record(record: &[u8]) -> (&[u8], bool) {
-    match record.iter().position(|&b| b == b'\n') {
-        Some(pos) => (&record[..pos], !record[pos + 1..].is_empty()),
-        None => (record, true),
-    }
-}
-
-/// Classify effectively active `filter.<name>.{clean,process}` entries from
-/// `git config --show-scope --null --list` output using raw byte keys, honoring
-/// Git's last-value-wins precedence so a later empty `""` override disables an
-/// earlier command.
-fn classify_content_filters(stdout: &[u8]) -> ContentFilterCheck {
-    let mut effective: BTreeMap<Vec<u8>, (bool, bool)> = BTreeMap::new();
-    let fields: Vec<&[u8]> = stdout.split(|&b| b == 0).collect();
-    for &[scope, record] in fields.as_chunks::<2>().0 {
-        let (key, active) = parse_config_record(record);
-        if filter_driver_name(key).is_some() {
-            let ambient = matches!(scope, b"system" | b"global");
-            effective.insert(key.to_vec(), (active, ambient));
-        }
-    }
-    let mut ambient_drivers: BTreeMap<Vec<u8>, Vec<u8>> = BTreeMap::new();
-    for (key, (active, ambient)) in effective {
-        if !active {
-            continue;
-        }
-        let driver = filter_driver_name(&key).expect("filtered above");
-        if !ambient || matches!(driver, b"unspecified" | b"unset" | b"set") {
-            return ContentFilterCheck::Refuse(String::from_utf8_lossy(&key).into_owned());
-        }
-        ambient_drivers.entry(driver.to_vec()).or_insert(key);
-    }
-    if ambient_drivers.is_empty() {
-        ContentFilterCheck::Clear
-    } else {
-        ContentFilterCheck::CheckAmbient(ambient_drivers)
-    }
-}
-
-fn bound_ambient_filter(
-    git: impl Fn() -> Command,
-    ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
-) -> Result<Option<String>, SnapshotError> {
+fn check_attr_filter_output(git: &impl Fn() -> Command) -> Result<Option<Vec<u8>>, SnapshotError> {
     let mut ls = git();
     ls.args([
         "ls-files",
@@ -532,14 +512,39 @@ fn bound_ambient_filter(
         "--cached",
         "--others",
         "--exclude-standard",
+        "--",
+        ":/",
     ]);
     let paths = git_stdout(ls, "ls-files")?;
     if paths.is_empty() {
         return Ok(None);
     }
     let mut check = git();
-    check.args(["check-attr", "--stdin", "-z", "filter"]);
-    let attrs = git_stdout_with_stdin(check, &paths, "check-attr")?;
+    // `-a` emits only attributes explicitly present on a path (including literal
+    // `filter=unset`, `filter=unspecified`, `filter=set`, `filter`, and `-filter`)
+    // while omitting paths with no `filter` attribute at all.
+    check.args(["check-attr", "-a", "--stdin", "-z"]);
+    git_stdout_with_stdin(check, &paths, "check-attr").map(Some)
+}
+
+fn collect_bound_filter_drivers(check_attr_stdout: &[u8]) -> BTreeSet<Vec<u8>> {
+    let fields: Vec<&[u8]> = check_attr_stdout.split(|&b| b == 0).collect();
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|&&[_, attr, _]| attr == b"filter")
+        .map(|&[_, _, value]| value.to_vec())
+        .collect()
+}
+
+fn bound_ambient_filter(
+    git: impl Fn() -> Command,
+    ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
+) -> Result<Option<String>, SnapshotError> {
+    let Some(attrs) = check_attr_filter_output(&git)? else {
+        return Ok(None);
+    };
     Ok(first_bound_ambient_filter(&attrs, ambient_drivers))
 }
 
@@ -548,15 +553,77 @@ fn first_bound_ambient_filter(
     ambient_drivers: &BTreeMap<Vec<u8>, Vec<u8>>,
 ) -> Option<String> {
     let fields: Vec<&[u8]> = check_attr_stdout.split(|&b| b == 0).collect();
-    fields.as_chunks::<3>().0.iter().find_map(|&[_, _, value]| {
-        ambient_drivers
-            .get(value)
-            .map(|key| String::from_utf8_lossy(key).into_owned())
-    })
+    fields
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .find_map(|&[_, attr, value]| {
+            (attr == b"filter")
+                .then(|| ambient_drivers.get(value))
+                .flatten()
+                .map(|key| String::from_utf8_lossy(key).into_owned())
+        })
 }
 
-fn git_dir_path(repo: &Path) -> Result<PathBuf, SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+/// Refuse ambient host-scope content filters (such as runner-wide `git-lfs`,
+/// decision 0139 ruling 1) ONLY when the worktree actually binds a `filter`
+/// attribute to at least one candidate path. Repositories with no bound
+/// `filter` attribute never read host config, so an invalid host config file
+/// cannot decide whether preflight succeeds; when a filter IS bound and host
+/// config is unreadable, fail closed with [`SnapshotError::HostConfigUnreadable`].
+fn refuse_bound_host_content_filters(
+    pins: &GitPins,
+    trust: GitPinTrust,
+) -> Result<(), SnapshotError> {
+    refuse_bound_host_content_filters_with(
+        || git_in_worktree_pinned(pins, trust),
+        || {
+            let mut cmd = git_in_worktree_pinned(pins, trust);
+            restore_host_git_config_with(&mut cmd, |key| std::env::var_os(key));
+            cmd
+        },
+    )
+}
+
+fn refuse_bound_host_content_filters_with(
+    isolated: impl Fn() -> Command,
+    host: impl Fn() -> Command,
+) -> Result<(), SnapshotError> {
+    let Some(attrs) = check_attr_filter_output(&isolated)? else {
+        return Ok(());
+    };
+    let bound = collect_bound_filter_drivers(&attrs);
+    if bound.is_empty() {
+        return Ok(());
+    }
+    let mut cmd = host();
+    cmd.args(["config", "--show-scope", "--null", "--list"]);
+    let out = git_output(cmd, "config")?;
+    if !out.status.success() {
+        return Err(SnapshotError::HostConfigUnreadable {
+            detail: stderr_text(&out),
+        });
+    }
+    let listing =
+        ConfigListing::guard(&out.stdout).map_err(|shape| SnapshotError::HostConfigUnreadable {
+            detail: shape.to_string(),
+        })?;
+    match classify_content_filters(&listing) {
+        ContentFilterCheck::Clear => Ok(()),
+        ContentFilterCheck::Refuse(key) => Err(SnapshotError::ContentFilterConfigured { key }),
+        ContentFilterCheck::CheckAmbient(ambient) => {
+            if let Some(key) = bound.iter().find_map(|driver| ambient.get(driver)) {
+                return Err(SnapshotError::ContentFilterConfigured {
+                    key: String::from_utf8_lossy(key).into_owned(),
+                });
+            }
+            Ok(())
+        }
+    }
+}
+
+fn git_dir_path(repo: &Path, pins: &GitPins, trust: GitPinTrust) -> Result<PathBuf, SnapshotError> {
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args(["rev-parse", "--git-dir"]);
     let stdout = git_stdout(cmd, "rev-parse")?;
     let raw = strip_trailing_lf(&stdout);
@@ -580,11 +647,12 @@ fn strip_trailing_lf(bytes: &[u8]) -> &[u8] {
 }
 
 fn stage_excluding_scratch(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.args(["add", "-A", "--", "."]);
     for pattern in excludes {
         cmd.arg(format!(":(exclude,top){pattern}"));
@@ -604,12 +672,13 @@ fn stage_excluding_scratch(
 /// unborn `HEAD` so staged-then-edited scratch files unstage from the private
 /// index without touching working-tree files.
 fn unstage_excluded(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     old_head: Option<&str>,
     excludes: &[String],
 ) -> Result<(), SnapshotError> {
-    let mut diff_cmd = git_with_index(repo, index);
+    let mut diff_cmd = git_with_index(pins, trust, index);
     diff_cmd.args([
         "diff",
         "--cached",
@@ -632,7 +701,7 @@ fn unstage_excluded(
     if staged_excluded.is_empty() {
         return Ok(());
     }
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.arg("--literal-pathspecs");
     let step = if let Some(head_oid) = old_head {
         cmd.args(["reset", "-q", head_oid, "--"]);
@@ -646,11 +715,12 @@ fn unstage_excluded(
 }
 
 fn has_staged_changes(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     index: &Path,
     old_head: Option<&str>,
 ) -> Result<bool, SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.args([
         "diff",
         "--cached",
@@ -673,20 +743,21 @@ fn has_staged_changes(
     }
 }
 
-fn write_tree(repo: &Path, index: &Path) -> Result<String, SnapshotError> {
-    let mut cmd = git_with_index(repo, index);
+fn write_tree(pins: &GitPins, trust: GitPinTrust, index: &Path) -> Result<String, SnapshotError> {
+    let mut cmd = git_with_index(pins, trust, index);
     cmd.arg("write-tree");
     let stdout = git_stdout(cmd, "write-tree")?;
     Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
 fn commit_tree(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     tree: &str,
     parent: Option<&str>,
     config: &SnapshotConfig,
 ) -> Result<String, SnapshotError> {
-    let mut cmd = git_in_worktree(repo);
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args([
         "-c",
         &format!("user.name={}", config.author_name),
@@ -712,13 +783,14 @@ fn commit_tree(
 }
 
 fn update_head_cas(
-    repo: &Path,
+    pins: &GitPins,
+    trust: GitPinTrust,
     new_head: &str,
     old_head: Option<&str>,
     message: &str,
 ) -> Result<(), SnapshotError> {
     let summary = message.split('\n').next().unwrap_or("");
-    let mut cmd = git_in_worktree(repo);
+    let mut cmd = git_in_worktree_pinned(pins, trust);
     cmd.args([
         "update-ref",
         "-m",
@@ -730,8 +802,8 @@ fn update_head_cas(
     run_git_command(cmd, "update-ref")
 }
 
-fn map_spawn(result: io::Result<Output>, step: &'static str) -> Result<Output, SnapshotError> {
-    result.map_err(|source| SnapshotError::Spawn { step, source })
+fn unanswered(step: &'static str) -> impl FnOnce(Unanswered) -> SnapshotError {
+    move |source| SnapshotError::Unanswered { step, source }
 }
 
 fn checked_stdout(out: Output, step: &'static str) -> Result<Vec<u8>, SnapshotError> {
@@ -746,34 +818,20 @@ fn checked_stdout(out: Output, step: &'static str) -> Result<Vec<u8>, SnapshotEr
 }
 
 fn git_output(mut cmd: Command, step: &'static str) -> Result<Output, SnapshotError> {
-    map_spawn(cmd.output(), step)
+    bounded_output(&mut cmd).map_err(unanswered(step))
 }
 
 fn git_stdout(cmd: Command, step: &'static str) -> Result<Vec<u8>, SnapshotError> {
     checked_stdout(git_output(cmd, step)?, step)
 }
 
-pub(crate) fn run_with_stdin(mut cmd: Command, input: &[u8]) -> io::Result<Output> {
-    let mut child = cmd
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-    let mut stdin = child.stdin.take().expect("stdin piped");
-    std::thread::scope(|scope| {
-        scope.spawn(move || {
-            let _ = stdin.write_all(input);
-        });
-        child.wait_with_output()
-    })
-}
-
 fn git_stdout_with_stdin(
-    cmd: Command,
+    mut cmd: Command,
     input: &[u8],
     step: &'static str,
 ) -> Result<Vec<u8>, SnapshotError> {
-    checked_stdout(map_spawn(run_with_stdin(cmd, input), step)?, step)
+    let out = bounded_output_with_input(&mut cmd, input).map_err(unanswered(step))?;
+    checked_stdout(out, step)
 }
 
 fn run_git_command(cmd: Command, step: &'static str) -> Result<(), SnapshotError> {
@@ -786,3 +844,6 @@ fn stderr_text(out: &Output) -> String {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(test)]
+mod filter_coverage_tests;

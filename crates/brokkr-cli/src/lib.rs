@@ -1288,3 +1288,16 @@ mod cli_reference_tests;
 mod opened_tests;
 #[cfg(test)]
 mod tests;
+
+// Shared git test fixtures (kept apart from the main test modules for clarity).
+#[cfg(test)]
+#[path = "../../../tests/support/git_signed_fixture.rs"]
+mod git_signed_fixture;
+
+#[cfg(test)]
+#[path = "../../../tests/support/git_pin_fixture.rs"]
+mod git_pin_fixture;
+
+#[cfg(test)]
+#[path = "../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod git_lazy_fetch_fixture;

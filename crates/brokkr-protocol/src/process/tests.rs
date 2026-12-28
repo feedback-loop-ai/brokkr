@@ -3,7 +3,9 @@ use rustix::process::Pid;
 use serde_json::json;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::process::Child;
 
+mod asking;
 mod attempt_correlation;
 mod direction;
 mod refusal_tests;
@@ -1325,6 +1327,8 @@ fn role() {
         "stampless-engine" => stampless_engine(&dir),
         "spared-engine" => spared_engine(&dir),
         "detach" => detach_and_record(&dir),
+        "answering" => asking::asking(&dir, true),
+        "asking" => asking::asking(&dir, false),
         _ => {}
     }
 }
@@ -1585,7 +1589,7 @@ fn engine(seats: &Seats, role: &str) -> Command {
 /// grandchild. It is registered as one of this process's attempts: in a
 /// group of its own and this process's child, it would otherwise read, to
 /// another test's attempt, as an orphan this process adopted.
-fn engine_in_its_own_group(seats: &Seats, role: &str) -> (Child, Attempt, [i32; 2]) {
+fn engine_in_its_own_group(seats: &Seats, role: &str) -> (Spawned, Attempt, [i32; 2]) {
     let (engine, registered) = Attempt::spawn(&mut engine(seats, role), Host::REAL).unwrap();
     let tree = seats.pids("seat");
     std::thread::sleep(Duration::from_millis(500));
@@ -1868,7 +1872,7 @@ fn a_launch_left_a_zombie_while_the_tracker_reads_keeps_its_exit_code() {
     // The tracker reads every 100ms while an attempt is live, and reaps
     // every zombie of the engine outside its group but a live leader.
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(launched.end(), Ok(Some(7)));
+    assert_eq!(launched.end().unwrap().code(), Some(7));
 }
 
 #[test]

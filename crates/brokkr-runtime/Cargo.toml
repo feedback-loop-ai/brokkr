@@ -64,11 +64,13 @@ serde_json = { workspace = true, features = ["raw_value"] }
 # the incremental digest. The locked package brokkr-core and brokkr-protocol
 # already take: a new edge, not a new package or version.
 sha2 = { workspace = true }
+sha1dc = "0.1.5"
 thiserror = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
 
 [dev-dependencies]
+brokkr-hands = { workspace = true, features = ["test-support"] }
 brokkr-store = { workspace = true, features = ["test-support"] }
 # The engine runs no driver's code (decision 0129 ruling 8): its tests read
 # the drivers' launches and serve them, so this edge is development-only,

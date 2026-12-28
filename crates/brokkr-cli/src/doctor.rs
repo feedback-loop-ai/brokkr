@@ -118,8 +118,9 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     // which its run state's root stands under (#1091 ar14, W2).
     let home = crate::hands::home();
     let placed = crate::hands::placed("doctor", workdir, &home);
-    let (session, artifacts) = placed.map_err(|e| unbuilt(e.to_string()))?;
-    let reach = seal(spec, &home, workdir, &git_facts(workdir), None);
+    let (session, artifacts) = placed.map_err(unbuilt_err)?;
+    let git = git_facts(workdir).map_err(unbuilt_err)?;
+    let reach = seal(spec, &home, workdir, &git, None);
     let (root, at) = (&artifacts, &session);
     match execute(spec, workdir, root, &reach, at, &command, PROBE_TIMEOUT) {
         Ok(executed) => box_answer(&executed),
@@ -130,6 +131,10 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
 /// The reason a box never stood, in the words the report prints.
 fn unbuilt(error: String) -> String {
     format!("the box could not be built: {error}")
+}
+
+fn unbuilt_err(error: impl std::fmt::Display) -> String {
+    unbuilt(error.to_string())
 }
 
 /// Read one probe run inside the box. Only two outcomes say anything

@@ -6,11 +6,11 @@
 //! ceiling (decision 0103 slice 4c2b); no behaviour changed.
 
 use brokkr_core::chain::StageIndex;
-use brokkr_core::findings::bind_journaled;
+use brokkr_core::findings::WordRefusal;
 use brokkr_protocol::AttemptOutcome;
 use serde_json::Value;
 
-use super::super::{DriverRun, Unproven};
+use super::super::{verdict::bind_word, DriverRun, Unproven};
 use crate::bundle::{DialectExecution, Invocation, SeatClass, SequenceStep, StepBody};
 
 /// Whether a dialect step's argv or state names `{change}`.
@@ -22,21 +22,40 @@ pub(crate) fn needs_change(execution: &DialectExecution) -> bool {
         .any(|token| token.contains("{change}"))
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum StepVocabularyProblem<'a> {
+    #[error("has no 'result' string")]
+    MissingWord,
+    #[error("reported '{word}', outside its declared results {allowed:?}")]
+    UndeclaredWord {
+        word: &'a str,
+        allowed: &'a [String],
+    },
+    #[error("reported a word that was refused: {0}")]
+    Binding(#[source] WordRefusal),
+}
+
 /// What is wrong with a step's result against its own vocabulary, if
 /// anything, and then, at a gate step or a panel step's engine-written
 /// aggregate, against its word's binding to its findings and to the
 /// residual pair its seat compiles (decision 0109 ruling 2). A refused
 /// word is the step's failure; it is never rewritten.
-pub(super) fn vocabulary_problem(step: &SequenceStep, result: &Value) -> Option<String> {
+pub(super) fn vocabulary_problem<'a>(
+    step: &'a SequenceStep,
+    result: &'a Value,
+    gate_read: bool,
+) -> Option<StepVocabularyProblem<'a>> {
     match result.get("result").and_then(Value::as_str) {
-        None => Some("has no 'result' string".to_string()),
-        Some(word) if !step.results.iter().any(|allowed| allowed == word) => Some(format!(
-            "reported '{word}', outside its declared results {:?}",
-            step.results
-        )),
+        None => Some(StepVocabularyProblem::MissingWord),
+        Some(word) if !step.results.iter().any(|allowed| allowed == word) => {
+            Some(StepVocabularyProblem::UndeclaredWord {
+                word,
+                allowed: &step.results,
+            })
+        }
         Some(word) if binds_its_word(step) => (result.as_object())
-            .and_then(|result| bind_journaled(result, word, step.residual).err())
-            .map(|refusal| format!("reported a word that was refused: {refusal}")),
+            .and_then(|result| bind_word(result, word, step.residual, gate_read).err())
+            .map(StepVocabularyProblem::Binding),
         Some(_) => None,
     }
 }
@@ -117,3 +136,7 @@ pub(crate) fn dialect_step_replay_facts(run: &DriverRun, label: &str) -> (Vec<St
         }
     }
 }
+
+#[cfg(test)]
+#[path = "step_facts_tests.rs"]
+mod tests;

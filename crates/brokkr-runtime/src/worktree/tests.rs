@@ -14,10 +14,40 @@ use tempfile::{tempdir, tempdir_in, TempDir};
 use super::git::{local_branch_exists_with, resolve_base_commit_with, GitOutput};
 use super::{
     check_branch_available, check_branch_available_with, default_worktree_base,
-    default_worktree_root, probe_fs_kind, resolve_base_commit, resolve_worktree_root,
-    resolve_worktree_root_with, validate_worktree_root, validate_worktree_root_with,
-    worktree_path_for, BaseCommitError, FsKind, WorktreeBranchError, WorktreeRootRefusal,
+    default_worktree_root, probe_fs_kind, refuse_active_content_filters, resolve_base_commit,
+    resolve_worktree_root, resolve_worktree_root_with, validate_worktree_root,
+    validate_worktree_root_with, worktree_path_for, BaseCommitError, ContentFilterError, FsKind,
+    WorktreeBranchError, WorktreeRootRefusal,
 };
+use brokkr_hands::hands::{GitPinTrust, GitPins, HandsBoundary};
+
+/// Commission 1088b16 item 3: when the preflight cannot read repository
+/// config, ContentFilterError::Unreadable keeps Git's own words naming the
+/// file and line instead of a fixed sentence.
+#[test]
+fn content_filter_preflight_keeps_gits_config_error_words() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("bad-config");
+    std::fs::create_dir(&repo).unwrap();
+    assert!(Command::new("git")
+        .current_dir(&repo)
+        .args(["init", "-q"])
+        .status()
+        .unwrap()
+        .success());
+    let mut config = std::fs::read_to_string(repo.join(".git/config")).unwrap();
+    config.push_str("\n[broken\n");
+    std::fs::write(repo.join(".git/config"), config).unwrap();
+
+    let error = refuse_active_content_filters(&repo, HandsBoundary::Namespace).unwrap_err();
+    let ContentFilterError::Unreadable { detail } = error else {
+        panic!("expected Unreadable, got {error:?}");
+    };
+    assert!(
+        detail.contains("bad config line") && detail.contains("config"),
+        "Git's own config error words must survive: {detail}"
+    );
+}
 
 fn persistent_tempdir() -> TempDir {
     let manifest = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -50,6 +80,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
         .arg("-C")
         .arg(dir)
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .expect("git must run");
@@ -593,4 +624,56 @@ fn unborn_orphan_branch_in_non_empty_repo_refuses_default_branch_missing() {
         stub_err,
         BaseCommitError::DefaultBranchMissing { ref branch, .. } if branch == "main"
     ));
+}
+
+/// A repository the pins refuse is no repository without a commit either: the
+/// base refuses with the pins' cause, unasked. Mutation: `printed` answering
+/// `Ok(None)` for a refusal.
+#[test]
+fn a_refused_repository_gives_no_base_commit() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_alternates, stalled};
+    let dir = tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    init_git_repo(&repo, "main");
+    let alternates = stall_alternates(&repo);
+    let refusal = GitPins::resolve(&repo, GitPinTrust::Namespace).unwrap_err();
+    assert!(refusal
+        .to_string()
+        .contains(&alternates.display().to_string()));
+    for (explicit, declared) in [(None, Some("main")), (None, None), (Some("main"), None)] {
+        let (base, waited) = stalled(|| resolve_base_commit(&repo, explicit, declared));
+        let told = format!(
+            "failed to invoke git in '{}' to resolve base revision: {refusal}",
+            repo.display()
+        );
+        assert_eq!((base.unwrap_err().to_string(), waited), (told, 0));
+    }
+}
+
+/// A repository that stalls is neither no repository nor one without the
+/// branch: it refuses after one wait. Mutation: `printed` answering
+/// `Ok(None)` for every error.
+#[test]
+fn a_stalled_repository_gives_no_base_commit_and_is_waited_on_once() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_branch, stall_included_config, stalled};
+    let stalls: [fn(&Path); 2] = [|repo| drop(stall_included_config(repo)), stall_branch];
+    for stall in stalls {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        init_git_repo(&repo, "main");
+        stall(&repo);
+        for (explicit, declared) in [(None, Some("main")), (None, None), (Some("main"), None)] {
+            let (base, waited) = stalled(|| resolve_base_commit(&repo, explicit, declared));
+            let error = base.unwrap_err();
+            assert!(matches!(error, BaseCommitError::GitIo { .. }), "{error}");
+            let told = error.to_string();
+            assert!(
+                told.ends_with("git question reached its deadline"),
+                "{told}"
+            );
+            assert_eq!(waited, 1, "{explicit:?} {declared:?}");
+        }
+    }
 }

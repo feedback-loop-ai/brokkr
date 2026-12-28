@@ -19,9 +19,13 @@ pub(in crate::engine) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
         Seat {
             gate: crate::bundle::GateAssessment::ContainsWork(crate::bundle::WorkSite::seat()),
             results: vec!["complete".into()],
+            // An attempt's bound is also its admission's, within the
+            // engine's 30-second startup deadline; a two-second fixture
+            // bound let admission expire under full-suite parallel load
+            // before any scripted driver ran (#1319, #1088).
             limits: Limits {
                 max_attempts: 2,
-                timeout_seconds: 2,
+                timeout_seconds: 30,
             },
             inputs: vec!["fixes_applied".into()],
             secrets: Vec::new(),

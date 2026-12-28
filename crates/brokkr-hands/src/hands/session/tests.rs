@@ -1847,7 +1847,8 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
     };
     assert_eq!(workdir, &work);
     assert!(
-        detail.starts_with("git rev-parse answered exit status: 128: "),
+        detail.starts_with("git repository pin refused at ")
+            && detail.contains("malformed or unreadable .git gitfile"),
         "{detail}"
     );
     assert!(!other.path().exists(), "nothing is made");
@@ -1986,4 +1987,58 @@ fn a_session_replaced_before_its_cleanup_leaves_the_replacement() {
     assert_eq!(cause.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
     assert!(matches!(made.removed(), Ok(Some(_))));
     assert!(!made.path().exists());
+}
+
+/// Where the test below, started again by itself, makes a session as a
+/// signal ends it: `before` its making or `during`.
+const STOPPED: &str = "BROKKR_TEST_STOPPED_SESSION";
+
+fn stopped(tmp: &Path) {
+    fn pause(millis: u64) {
+        std::thread::sleep(std::time::Duration::from_millis(millis));
+    }
+    let ends = |signal| {
+        // Long enough to make a session in, were one made after the end.
+        pause(500);
+        signal
+    };
+    let termination = Termination::observed(ends).unwrap();
+    let stop = |when: &str| {
+        if tmp.ends_with(when) {
+            signal_hook::low_level::raise(SIGTERM).unwrap();
+            pause(200);
+        }
+    };
+    stop("before");
+    let making = || {
+        let made = Session::create_in(tmp, "serve", flock, create_lock);
+        stop("during");
+        made
+    };
+    let _made = termination.session(making).unwrap();
+    pause(60_000);
+}
+
+/// #1088: a server's signal leaves no session tree for the next start's
+/// reaper, whether it comes while the session is made or just before.
+/// Mutation: the session's making not held, or the end's hold given up
+/// before the exit.
+#[test]
+fn a_signal_as_a_session_is_made_leaves_no_tree() {
+    if let Some(tmp) = std::env::var_os(STOPPED) {
+        return stopped(Path::new(&tmp));
+    }
+    let root = tempfile::tempdir().unwrap();
+    for when in ["before", "during"] {
+        let tmp = root.path().join(when);
+        std::fs::create_dir(&tmp).unwrap();
+        let test = "hands::session::tests::a_signal_as_a_session_is_made_leaves_no_tree";
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(STOPPED, &tmp)
+            .output()
+            .unwrap();
+        assert_eq!(ended.status.code(), Some(SIGTERM), "{when}: {ended:?}");
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "{when}");
+    }
 }

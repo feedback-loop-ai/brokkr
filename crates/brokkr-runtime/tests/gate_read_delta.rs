@@ -12,6 +12,8 @@ use brokkr_store::Store;
 use brokkr_view::{AnalyticsHearth, AnalyticsRun, Query, Range};
 use serde_json::{json, Value};
 
+use crate::in_own_home::own_home;
+
 #[path = "support/gate_read_repo.rs"]
 mod repo_fixture;
 use repo_fixture::{canonical_tempdir, git, submodule_heads};
@@ -34,6 +36,9 @@ import json, os, subprocess, sys
 def send(obj):
     sys.stdout.write(json.dumps(obj) + "\n")
     sys.stdout.flush()
+
+def about_app(severity="low", line=1, finding_id="bug-1"):
+    return {{"id": finding_id, "file": "src/app.rs", "line": line, "summary": "check me", "severity": severity, "security": False}}
 
 def succeeded(word, notes, findings=None):
     result = {{"result": word, "inputs": {{}}, "notes": notes}}
@@ -202,6 +207,7 @@ fn compile_bundle(root: &Path, bundle_dir: &Path) -> Result<Bundle, CompileError
 }
 
 fn start_and_drive(root: &Path, repo: &Path, bundle: Bundle, db: &str, feature: &str) -> Engine {
+    crate::own_home::required();
     let store = Store::open(&root.join(db)).unwrap();
     let mut engine = Engine::start(store, bundle, feature, Some(repo.to_path_buf())).unwrap();
     engine.drive().unwrap();
@@ -224,6 +230,7 @@ fn assert_full_read(visit: &Value, trigger: &str) {
 
 #[test]
 fn end_to_end_delta_reads_cover_full_delta_empty_protected_path_rebase_and_analytics() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let review_log = case.log_dir.join("review_visits.jsonl");
@@ -288,7 +295,7 @@ fn verify_e2e_journal_and_views(
     state: &brokkr_core::fold::RunState,
 ) {
     let schema_json: Value = serde_json::from_slice(
-        &std::fs::read(root.join("contracts/gate-read.v1.schema.json")).unwrap(),
+        &std::fs::read(root.join("contracts/gate-read.v2.schema.json")).unwrap(),
     )
     .unwrap();
     let validator = jsonschema::draft7::new(&schema_json).unwrap();
@@ -409,6 +416,7 @@ fn verify_e2e_analytics(
 
 #[test]
 fn multi_stage_chain_scopes_prior_reviewed_head_per_stage_gate_phase() {
+    own_home!();
     let dir = canonical_tempdir();
     let repo = dir.path().join("repo");
     let root_dir = dir.path().join("recipes");
@@ -569,7 +577,7 @@ phase = inp["phase"]
 same_phase = sum(1 for v in visits if v["phase"] == phase)
 record_visit({"phase": phase})
 word = "changes_requested" if (phase == "plan__spec_review" and same_phase == 0) else "clean"
-succeeded(word, phase, [])
+succeeded(word, phase, [about_app()] if word == "changes_requested" else [])
 "#,
     );
     let imp_counter = dir.join("chain_impl_cnt.txt");
@@ -631,7 +639,7 @@ if visit_num < 5:
             "file": "src/app.rs",
             "line": 1,
             "summary": "missing check",
-            "severity": "high",
+            "severity": "low",
             "security": False
         }]
     }
@@ -689,6 +697,7 @@ struct SeedDeltaFixture {
 
 impl SeedDeltaFixture {
     fn resume(&self, db_name: &str) -> Engine {
+        crate::own_home::required();
         let mut resumed_store = Store::open(&self._dir.path().join(db_name)).unwrap();
         resumed_store
             .import_run(
@@ -757,7 +766,7 @@ if {deduplicates} and visit_num == 2:
     sys.stdin.readline()
     sys.exit(0)
 word = "residual" if visit_num == 1 else "clean"
-succeeded(word, f"v{{visit_num}}", [])
+succeeded(word, f"v{{visit_num}}", [about_app()] if visit_num == 1 else [])
 "#,
             deduplicates = u8::from(deduplicates),
         ),
@@ -825,6 +834,7 @@ if n == 2:
 
 #[test]
 fn dispatch_refuses_stale_delta_when_head_moves_after_effect_requested() {
+    own_home!();
     let fx = seed_run_through_delta_request();
     let _ = std::fs::remove_dir_all(fx.repo.join(".forge/gate-reads"));
     std::fs::remove_file(&fx.review_log).unwrap();
@@ -863,6 +873,7 @@ fn dispatch_refuses_stale_delta_when_head_moves_after_effect_requested() {
 
 #[test]
 fn dispatch_fails_closed_when_gate_reads_path_is_regular_file() {
+    own_home!();
     let fx = seed_run_through_delta_request();
     let gate_reads = fx.repo.join(".forge/gate-reads");
     let _ = std::fs::remove_dir_all(&gate_reads);
@@ -888,6 +899,7 @@ fn dispatch_fails_closed_when_gate_reads_path_is_regular_file() {
 
 #[test]
 fn dirty_worktree_with_unchanged_head_triggers_full_worktree_dirty_end_to_end() {
+    own_home!();
     let case = GateReadWorkspace::new();
     std::fs::create_dir_all(case.repo.join("contracts")).unwrap();
     std::fs::write(case.repo.join("contracts/protected.json"), "{\"v\":1}\n").unwrap();
@@ -905,7 +917,7 @@ fn dirty_worktree_with_unchanged_head_triggers_full_worktree_dirty_end_to_end() 
         r#"
 record_visit({"visit": visit_num})
 word = "residual" if visit_num == 1 else "clean"
-succeeded(word, "ok", [])
+succeeded(word, "ok", [about_app()] if visit_num == 1 else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("dirty_imp.txt");
@@ -1000,7 +1012,7 @@ fn run_two_visit_gate_read(
         r#"
 record_visit({"visit": visit_num, "patch": read_patch(gate_read), "input": inp})
 word = "residual" if visit_num == 1 else "clean"
-findings = [{"id": "bug-1", "file": "src/app.rs", "line": 1, "summary": "check me", "severity": "high", "security": False}] if visit_num == 1 else []
+findings = [about_app()] if visit_num == 1 else []
 succeeded(word, f"v{visit_num}", findings)
 "#,
     );
@@ -1042,6 +1054,7 @@ if n == 2:
 
 #[test]
 fn git_mv_out_of_contracts_triggers_full_delta_touches_end_to_end() {
+    own_home!();
     let visits = run_two_visit_gate_read(
         |repo| {
             std::fs::create_dir_all(repo.join("contracts")).unwrap();
@@ -1064,6 +1077,7 @@ fn git_mv_out_of_contracts_triggers_full_delta_touches_end_to_end() {
 
 #[test]
 fn spoofing_or_fast_forwarding_main_ref_never_hides_delta_end_to_end() {
+    own_home!();
     // (a) Moving refs/heads/main to E (touching contracts/x.json) must STILL trigger delta_touches.
     let visits_spoof = run_two_visit_gate_read(
         |_| {},
@@ -1098,6 +1112,7 @@ fn spoofing_or_fast_forwarding_main_ref_never_hides_delta_end_to_end() {
 
 #[test]
 fn literal_pathspec_names_over_100_files_and_rendered_prompt_end_to_end() {
+    own_home!();
     let visits_tricky = run_two_visit_gate_read(
         |_| {},
         None,
@@ -1151,7 +1166,7 @@ fn literal_pathspec_names_over_100_files_and_rendered_prompt_end_to_end() {
         "{delta_prompt}"
     );
     assert!(
-        delta_prompt.contains("bug-1 [high] src/app.rs:1: check me"),
+        delta_prompt.contains("Standing findings (0): none"),
         "{delta_prompt}"
     );
     assert!(
@@ -1197,6 +1212,7 @@ fn resume_seed_expect_indeterminate(fx: &SeedDeltaFixture, db_name: &str) -> Str
 
 #[test]
 fn prior_visit_dirty_worktree_forces_full_worktree_dirty_on_clean_return_visit() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let review_log = case.log_dir.join("prior_dirty_visits.jsonl");
@@ -1207,7 +1223,7 @@ fn prior_visit_dirty_worktree_forces_full_worktree_dirty_on_clean_return_visit()
         r#"
 record_visit({"visit": visit_num})
 word = "residual" if visit_num < 3 else "clean"
-succeeded(word, f"v{visit_num}", [])
+succeeded(word, f"v{visit_num}", [about_app()] if visit_num < 3 else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("prior_dirty_imp.txt");
@@ -1252,6 +1268,7 @@ elif n == 3:
 
 #[test]
 fn oversized_diff_and_gitattributes_minus_diff_force_full_end_to_end() {
+    own_home!();
     // (a) Diff > 256 KiB triggers full(delta_bytes_gt) instead of truncated delta.
     let visits_big = run_two_visit_gate_read(
         |_| {},
@@ -1282,6 +1299,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_end_to_end() {
 
 #[test]
 fn assume_unchanged_and_submodule_gitlink_enforced_end_to_end() {
+    own_home!();
     // (a) assume-unchanged hides edit from `git status`, but visit 2 forces full(worktree_dirty).
     let visits_assumed = run_two_visit_gate_read(
         |_| {},
@@ -1328,6 +1346,7 @@ fn assume_unchanged_and_submodule_gitlink_enforced_end_to_end() {
 /// glob names still reads whole, because no patch carries a submodule's text.
 #[test]
 fn gitlink_change_outside_delta_touches_forces_full_delta_incomplete_end_to_end() {
+    own_home!();
     let sub_dir = canonical_tempdir();
     let sub = sub_dir.path();
     git(sub, &["init", "-q"]);
@@ -1358,6 +1377,7 @@ fn gitlink_change_outside_delta_touches_forces_full_delta_incomplete_end_to_end(
 
 #[test]
 fn dispatch_refuses_dirty_worktree_and_symlink_patch_path_on_resume() {
+    own_home!();
     // (a) Dirtying the worktree between effect/requested and resume fails closed with WorktreeDirty.
     let fx_dirty = seed_run_through_delta_request();
     let _ = std::fs::remove_dir_all(fx_dirty.repo.join(".forge/gate-reads"));
@@ -1442,6 +1462,7 @@ fn write_seq_snapshot_bundle(
 
 #[test]
 fn all_gate_sequence_and_snapshot_verify_deliver_delta_end_to_end() {
+    own_home!();
     let case = GateReadWorkspace::new();
 
     let seq_log = case.log_dir.join("seq_visits.jsonl");
@@ -1452,7 +1473,7 @@ fn all_gate_sequence_and_snapshot_verify_deliver_delta_end_to_end() {
         r#"
 record_visit({"seat": inp.get("seat")})
 word = "fail" if len(visits) < 2 else "pass"
-succeeded(word, "step", [])
+succeeded(word, "step", [about_app()] if word == "fail" else [])
 "#,
     );
     let imp_cnt = case.log_dir.join("seq_imp.txt");
@@ -1486,6 +1507,7 @@ if n == 2:
 
 #[test]
 fn deduplicated_gate_retry_publishes_fresh_delta_without_overwriting_prior_patch() {
+    own_home!();
     use brokkr_runtime::engine::{
         apply_fenced_operator_command, CommandWord, FencedCommand, FencedCommandOutcome,
     };
@@ -1558,4 +1580,269 @@ fn deduplicated_gate_retry_publishes_fresh_delta_without_overwriting_prior_patch
         .unwrap()
         .contains("+fn main() { /* commit C */ }"));
     assert_eq!(std::fs::read_to_string(prior_path).unwrap(), prior_patch);
+}
+
+#[test]
+fn a_clean_prior_with_no_findings_reads_whole_on_return() {
+    own_home!();
+    let case = GateReadWorkspace::new();
+    let review_log = case.log_dir.join("clean_prior.jsonl");
+    let review_driver = case.bundle_dir.join("clean_prior.py");
+    write_review_driver(
+        &review_driver,
+        &review_log,
+        r#"
+record_visit({"visit": visit_num})
+succeeded("residual" if visit_num == 1 else "clean", "no keyed findings")
+"#,
+    );
+    let work_driver = case.bundle_dir.join("work.py");
+    write_python_driver(&work_driver, "succeeded('done', 'ok')");
+    write_e2e_bundle(
+        case.dir.path(),
+        &case.bundle_dir,
+        &review_driver,
+        &work_driver,
+    );
+
+    let engine = case.drive(case.compile_bundle(), "clean.db", "clean prior");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let visits = read_visits(&review_log, false);
+    assert_eq!(visits.len(), 2);
+    assert_full_read(&visits[1], "clean_prior");
+}
+
+#[test]
+fn a_typed_security_agent_refuses_delta_and_an_overlay_cannot_clear_it() {
+    let case = GateReadWorkspace::new();
+    let driver = case.bundle_dir.join("test.py");
+    write_python_driver(&driver, "succeeded('clean', 'ok')");
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &driver, &driver);
+    let agents = case.dir.path().join("agents");
+    let agent = agents.join("e2e-rev.json");
+    let plain = std::fs::read(&agent).unwrap();
+    let mut definition: Value = serde_json::from_slice(&plain).unwrap();
+    definition["security"] = json!(true);
+    let write = |path: &Path, value: &Value| std::fs::write(path, value.to_string()).unwrap();
+    write(&agents.join("security-office.json"), &definition);
+    for declaration in [definition, json!({"extends": "security-office"})] {
+        write(&agent, &declaration);
+        assert!(matches!(
+            compile_bundle(case.dir.path(), &case.bundle_dir),
+            Err(CompileError::GateRead(GateReadCompileError::SecurityClassSeat {
+                phase, reason: "agent declares 'security: true'"
+            })) if phase == "correctness"
+        ));
+    }
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": false}),
+    );
+    let refusal = brokkr_runtime::agents::Library::load(&agents).unwrap_err();
+    assert!(
+        matches!(refusal, brokkr_runtime::agents::LibraryError::Invalid(text)
+        if text.ends_with("cannot unset its base agent's 'security' office"))
+    );
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": null}),
+    );
+    assert!(matches!(brokkr_runtime::agents::Library::load(&agents),
+        Err(brokkr_runtime::agents::LibraryError::Invalid(text)) if text.ends_with("'security' must be a boolean")));
+    let mut base: Value = serde_json::from_slice(&plain).unwrap();
+    base["security"] = json!(false);
+    write(&agents.join("security-office.json"), &base);
+    write(
+        &agent,
+        &json!({"extends": "security-office", "security": true}),
+    );
+    assert!(matches!(
+        compile_bundle(case.dir.path(), &case.bundle_dir),
+        Err(CompileError::GateRead(
+            GateReadCompileError::SecurityClassSeat { .. }
+        ))
+    ));
+}
+
+#[test]
+fn hunk_carry_translates_and_survives_until_a_read_covers_it() {
+    own_home!();
+    let case = GateReadWorkspace::new();
+    let path = "src/app.rs";
+    let lines = (1..=50)
+        .map(|line| format!("line {line}\n"))
+        .collect::<String>();
+    repo_fixture::commit_file(&case.repo, path, &lines, "long file");
+    repo_fixture::commit_file(&case.repo, "src/delete.rs", "one\n", "deletable file");
+    let log = case.log_dir.join("carry.jsonl");
+    let review = case.bundle_dir.join("carry.py");
+    write_review_driver(
+        &review,
+        &log,
+        r#"
+record_visit({"visit": visit_num})
+findings = []
+if visit_num == 1:
+    deleted = {**about_app(finding_id="deleted"), "file": "src/delete.rs"}
+    findings = [about_app(line=3, finding_id="context"), about_app(line=10, finding_id="shifted"),
+                deleted, about_app(line=51, finding_id="unplaceable")]
+succeeded("clean" if visit_num == 4 else "residual", "visit", findings)
+"#,
+    );
+    let work = case.bundle_dir.join("carry_work.py");
+    write_implement_driver(
+        &work,
+        &case.log_dir.join("count"),
+        r#"
+path = os.path.join(wd, "src/app.rs")
+with open(path) as src:
+    lines = src.readlines()
+if n in (2, 3, 4):
+    if n == 2:
+        lines = [f"prefix {i}\n" for i in range(20)] + lines
+        run_git("rm", "src/delete.rs", quiet=True)
+    else:
+        lines[9 if n == 3 else 30] = f"changed on work visit {n}\n"
+    with open(path, "w") as src:
+        src.writelines(lines)
+    run_git("add", "src/app.rs")
+    run_git("commit", "-q", "-m", "change")
+"#,
+        r#""ok""#,
+    );
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &review, &work);
+    let engine = case.drive(case.compile_bundle(), "carry.db", "carry");
+    assert_hunk_carry(&engine, &log);
+}
+
+fn assert_hunk_carry(engine: &Engine, log: &Path) {
+    let visits = read_visits(log, false);
+    assert_eq!(visits.len(), 4);
+    let rejudged = |at: usize| {
+        visits[at]["gate_read"]["standing_findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|finding| finding["id"].as_str().unwrap())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(rejudged(1), ["context", "deleted"]);
+    assert_eq!(rejudged(2), [] as [&str; 0]);
+    assert_eq!(rejudged(3), ["shifted"]);
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let verdicts = events
+        .iter()
+        .filter(|event| event.event_type == EventType::EffectSucceeded)
+        .map(|event| &event.payload["result"])
+        .filter(|result| result["notes"] == "visit")
+        .collect::<Vec<_>>();
+    for verdict in &verdicts[1..3] {
+        assert_eq!(verdict["follow_ups"][0]["id"], "shifted");
+        assert_eq!(verdict["follow_ups"][0]["line"], 30);
+        assert_eq!(verdict["follow_ups"][1]["id"], "unplaceable");
+        assert!(verdict["follow_ups"][1].get("line").is_none());
+    }
+    assert_eq!(verdicts[3]["follow_ups"].as_array().unwrap().len(), 1);
+    assert_eq!(verdicts[3]["follow_ups"][0]["id"], "unplaceable");
+}
+
+#[test]
+fn non_adopting_gate_keeps_the_legacy_request_and_verdict_bytes() {
+    own_home!();
+    let case = GateReadWorkspace::new();
+    let review = case.bundle_dir.join("whole.py");
+    write_python_driver(&review, "succeeded('clean', 'whole')");
+    let work = case.bundle_dir.join("work.py");
+    write_python_driver(&work, "succeeded('done', 'ok')");
+    write_e2e_bundle(case.dir.path(), &case.bundle_dir, &review, &work);
+    let path = case.bundle_dir.join("bundle.json");
+    let mut recipe: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    recipe["seats"]["correctness"]
+        .as_object_mut()
+        .unwrap()
+        .remove("gate_read");
+    std::fs::write(path, recipe.to_string()).unwrap();
+
+    let engine = case.drive(case.compile_bundle(), "whole.db", "whole");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Completed);
+    let request = events
+        .iter()
+        .find(|event| {
+            event.event_type == EventType::EffectRequested
+                && event.payload["phase"] == "correctness"
+        })
+        .unwrap();
+    let result = events
+        .iter()
+        .find(|event| {
+            event.event_type == EventType::EffectSucceeded
+                && event.payload["effect_id"] == request.payload["effect_id"]
+        })
+        .unwrap();
+    let mut request = request.payload.clone();
+    for field in ["effect_id", "idempotency_key", "input_digest"] {
+        assert!(request[field].is_string());
+        request[field] = json!("<dynamic>");
+    }
+    assert_eq!(brokkr_core::canonical::to_bytes(&request),
+        br#"{"effect_id":"<dynamic>","idempotency_key":"<dynamic>","input_digest":"<dynamic>","phase":"correctness","seat":"correctness"}"#);
+    let mut verdict = result.payload["result"].clone();
+    let head = git(&case.repo, &["rev-parse", "HEAD"]);
+    let head_digest = brokkr_core::canonical::sha256_bytes(head.as_bytes());
+    assert_eq!(verdict["checked_head"], head);
+    assert_eq!(verdict["covered"]["head_digest"], head_digest);
+    verdict["checked_head"] = json!("<head>");
+    verdict["covered"]["head_digest"] = json!("<digest>");
+    assert_eq!(brokkr_core::canonical::to_bytes(&verdict),
+        br#"{"checked_head":"<head>","covered":{"dirty":true,"head_digest":"<digest>","kind":"head"},"inputs":{},"notes":"whole","result":"clean"}"#);
+}
+
+#[test]
+fn opted_sequence_refuses_understated_findings_before_the_next_gate() {
+    own_home!();
+    let case = GateReadWorkspace::new();
+    let log = case.log_dir.join("understated.jsonl");
+    let step = case.bundle_dir.join("step.py");
+    write_review_driver(
+        &step,
+        &log,
+        r#"
+record_visit({"seat": inp.get("seat")})
+if visit_num == 1:
+    send_result({"result": "fail", "inputs": {"max_residual_severity": "low"},
+                 "findings": [about_app("high")]})
+else:
+    send_result({"result": "pass", "inputs": {"max_residual_severity": "none"}})
+"#,
+    );
+    let imp = case.bundle_dir.join("imp.py");
+    write_implement_driver(&imp, &case.log_dir.join("count"), "pass", r#""ok""#);
+    write_seq_snapshot_bundle(case.dir.path(), &case.bundle_dir, &step, &imp);
+    let descriptor = case.bundle_dir.join("bundle.json");
+    let mut bundle: Value = serde_json::from_slice(&std::fs::read(&descriptor).unwrap()).unwrap();
+    bundle["seats"]["verify"]["inputs"] = json!(["max_residual_severity"]);
+    std::fs::write(descriptor, bundle.to_string()).unwrap();
+
+    let engine = case.drive(case.compile_bundle(), "understated.db", "understated step");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(
+        fold(&events).unwrap().run.status(),
+        Status::AwaitingOperator
+    );
+    assert_eq!(read_visits(&log, true).len(), 1);
+    let failure = events
+        .iter()
+        .find(|event| event.event_type == EventType::EffectIndeterminate)
+        .unwrap_or_else(|| panic!("missing refusal in {events:?}"));
+    assert_eq!(
+        failure.payload["reason"],
+        "sequence step 'lint': reported a word that was refused: declared max_residual_severity \
+         'low' is below blocking finding severity 'high' (decision 0109 ruling 5); site \
+         'verify:lint' reach is not proven to be its worktree (seat has no boxed hands in the \
+         pinned manifest), so automatic retry is refused to avoid repeating external side effects; \
+         driver stderr: empty",
+    );
 }

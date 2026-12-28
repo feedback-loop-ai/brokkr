@@ -90,6 +90,27 @@ fn unboxed_scratch_without_engine_home_has_no_root_to_record() {
     assert_eq!(engine.store.seat_trees(&engine.run_id).unwrap().len(), 0);
 }
 
+/// A repository Git gives no answer of names no committer, and a seat is not
+/// run as nobody: its tree is refused with that cause, after one wait.
+/// Mutation: the unanswered identity taken for an empty one.
+#[test]
+fn an_unanswered_identity_refuses_the_seat_tree() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_included_config, stalled};
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.site_composer.network_prefix = Some(false);
+    let workdir = engine.workdir();
+    crate::engine::tests::git_commit(&workdir, "base");
+    stall_included_config(&workdir);
+    let (refused, waited) = stalled(|| unboxed(&mut engine, ids(), &HandsSpec::default()));
+    let told = format!(
+        "the seat tree for attempt '{ATTEMPT}' has no Git identity: git gave no answer at '{}': \
+         git question reached its deadline",
+        workdir.canonicalize().unwrap().display()
+    );
+    assert_eq!((refused.unwrap_err().to_string(), waited), (told, 1));
+}
+
 #[test]
 fn the_row_lands_before_the_tree() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));

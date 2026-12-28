@@ -8489,7 +8489,7 @@ pub(super) fn real_linked_worktree() -> (tempfile::TempDir, PathBuf, GitFacts) {
         ],
     );
 
-    let facts = crate::hands::git_facts(&worktree);
+    let facts = crate::hands::git_facts(&worktree).unwrap();
     (dir, worktree, facts)
 }
 
@@ -8585,7 +8585,7 @@ fn a_real_linked_worktree_builds_the_runner_row_or_refuses_without_bubblewrap() 
     let alias = dir.path().join("alias");
     std::fs::create_dir_all(&alias).unwrap();
     std::os::unix::fs::symlink(worktree.join(".git"), alias.join(".git")).unwrap();
-    let alias_facts = crate::hands::git_facts(&alias);
+    let alias_facts = crate::hands::git_facts(&alias).unwrap();
     assert_eq!(
         std::fs::canonicalize(alias_facts.common_dir.clone().unwrap()).unwrap(),
         std::fs::canonicalize(facts.common_dir.clone().unwrap()).unwrap(),
@@ -8652,7 +8652,7 @@ fn the_dsh_driver_promotes_the_seats_branch_out_of_the_private_store() {
     );
     git(&main, &["branch", "sibling"]);
     let base = git(&main, &["rev-parse", "HEAD"]);
-    let git_dir = crate::hands::git_facts(&worktree).git_dir.unwrap();
+    let git_dir = crate::hands::git_facts(&worktree).unwrap().git_dir.unwrap();
 
     // The fake dsh does what the runner's mount does: it points the
     // worktree's `commondir` at the private store the row names, commits,

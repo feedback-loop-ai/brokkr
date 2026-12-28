@@ -1243,10 +1243,11 @@ pub fn brokkr_protocol::process::Evidence::of(&[u8]) -> Self
 impl core::fmt::Display for brokkr_protocol::process::Evidence
 pub fn brokkr_protocol::process::Evidence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_protocol::process::Launched
-pub brokkr_protocol::process::Launched::child: std::process::Child
+pub brokkr_protocol::process::Launched::child: brokkr_protocol::process::spawned::Spawned
 impl brokkr_protocol::process::Launched
-pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
+pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<std::process::ExitStatus, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
+pub fn brokkr_protocol::process::Launched::question(&mut std::process::Command) -> core::io::error::Result<Self>
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
 pub struct brokkr_protocol::process::MonoInstant(_)
 impl brokkr_protocol::process::MonoInstant
@@ -1256,6 +1257,7 @@ pub fn brokkr_protocol::process::MonoInstant::now() -> Self
 pub fn brokkr_protocol::process::MonoInstant::saturating_add(self, core::time::Duration) -> Self
 pub fn brokkr_protocol::process::MonoInstant::saturating_duration_since(&self, Self) -> core::time::Duration
 pub fn brokkr_protocol::process::MonoInstant::saturating_sub(self, core::time::Duration) -> Self
+pub fn brokkr_protocol::process::stop_and_exit(impl core::ops::function::FnOnce() -> i32) -> never
 pub fn brokkr_protocol::process::tree_settled() -> bool
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody

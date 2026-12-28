@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{bounded_output, git_command_for, GitPinTrust, GitPins, HandsBoundary};
 
 use super::{SkipError, GIT};
 
@@ -58,31 +58,38 @@ pub(crate) fn git_ignored_under(
     if dir.is_dir() && !stands_in_git(dir) {
         return Ok(false);
     }
-    // Run git in the bundle, as the house's other git calls do. A bundle
-    // whose directory cannot be entered is a spawn failure, refused by
-    // name rather than read as "nothing is ignored".
+    // Run git in the bundle, as the house's other git calls do, with the
+    // shared pinned invocation. A bundle whose directory cannot be entered is
+    // a spawn failure, refused by name rather than read as "nothing is
+    // ignored"; a refused repository pin refuses the same way.
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(dir, trust)?;
+    // A resolved repository with no worktree toplevel (Git's own metadata
+    // directory or a bare repository) stands outside any work tree: pin as a
+    // bundle outside a work tree without asking `check-ignore`. Asking
+    // `rev-parse --is-inside-work-tree` through pinned `--git-dir` +
+    // `GIT_COMMON_DIR` would report `true` even inside `.git/`.
+    if pins.is_repository() && pins.toplevel().is_none() {
+        return Ok(false);
+    }
     let run = |args: &[&str]| -> Result<std::process::Output, SkipError> {
-        git_command_for(dir, boundary)
-            .args(args)
-            .output()
+        bounded_output(git_command_for(&pins, trust).args(args))
+            .map_err(std::io::Error::from)
             .map_err(|error| SkipError::Git {
                 bundle: dir.to_path_buf(),
+                kind: Some(error.kind()),
                 detail: error.to_string(),
             })
     };
     // Git's own test for the question. A repository git cannot read is a
-    // refusal by name carrying git's stderr: only a successful `false`
-    // answer says the bundle is inside no work tree (a bare repository or
-    // git's own metadata), which pins as it always did.
+    // refusal by name carrying git's stderr.
     let inside = run(&["rev-parse", "--is-inside-work-tree"])?;
     if !inside.status.success() {
         return Err(SkipError::Git {
             bundle: dir.to_path_buf(),
             detail: git_refusal(&inside, "rev-parse"),
+            kind: None,
         });
-    }
-    if String::from_utf8_lossy(&inside.stdout).trim() != "true" {
-        return Ok(false);
     }
     // Git reads a bare relative operand as a pathspec, and `--` ends
     // options without making it literal: a `:`-leading name is pathspec
@@ -115,6 +122,7 @@ fn check_ignore(
         _ => Err(SkipError::Git {
             bundle: dir.to_path_buf(),
             detail: git_refusal(&checked, "check-ignore"),
+            kind: None,
         }),
     }
 }
@@ -128,5 +136,29 @@ pub(super) fn git_refusal(output: &std::process::Output, verb: &str) -> String {
         format!("git {verb} answered {}", output.status)
     } else {
         format!("git {verb} answered {}: {stderr}", output.status)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn git_ignored_returns_false_outside_work_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let status = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let bare = Command::new("git")
+            .args(["config", "core.bare", "true"])
+            .current_dir(dir.path())
+            .status()
+            .unwrap();
+        assert!(bare.success());
+        assert!(!git_ignored(&dir.path().join(".git"), "config").unwrap());
     }
 }

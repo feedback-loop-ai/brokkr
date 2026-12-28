@@ -173,7 +173,13 @@ impl Scratch {
         ];
         spellings.retain(|spelling| !spelling.is_empty());
         spellings.sort_by_key(|spelling| std::cmp::Reverse(spelling.len()));
-        let sealed = seal(&HandsSpec::default(), &home, &repo, &git_facts(&repo), None);
+        let sealed = seal(
+            &HandsSpec::default(),
+            &home,
+            &repo,
+            &git_facts(&repo)?,
+            None,
+        );
         Ok(Scratch {
             _root: root,
             home,
@@ -518,7 +524,10 @@ fn wait(launched: Launched, deadline: Duration) -> Result<Option<i32>, ProbeErro
     while !launched.exited() && started.elapsed() < deadline {
         std::thread::sleep(POLL);
     }
-    launched.end().map_err(ProbeError::Unended)
+    launched
+        .end()
+        .map(|status| status.code())
+        .map_err(ProbeError::Unended)
 }
 
 /// Every transcript under `root` and its bytes, decompressed where it is

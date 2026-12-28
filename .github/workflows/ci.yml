@@ -268,6 +268,36 @@ jobs:
           cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self
           cargo run --locked -p brokkr-cli -- library compile --bundle recipes/verify
 
+  # Git's direction routes: the Linux census (7.4) and the paired round-19
+  # census and boundary baseline (7.7), in fresh archives of d089a694b3 with
+  # their own Cargo target directories. The Linux engine machines also run the
+  # in-box and candidate census in the full workspace suite; this job produces
+  # the paired baseline evidence those results are compared against.
+  direction-boundaries:
+    name: direction routes (Linux census and round-19 baseline)
+    needs: classify
+    if: github.event_name != 'push' && needs.classify.outputs.lane != 'docs'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: 1.98.0
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - name: bubblewrap and strace for the direction measurements
+        uses: ./.github/actions/setup-bubblewrap
+        with:
+          cache-build: 'true'
+      - name: candidate census and paired round-19 census and boundary baseline
+        run: bash scripts/direction-ci.sh
+        env:
+          BROKKR_REQUIRE_BOUNDARY_EVIDENCE: '1'
+          BROKKR_REQUIRE_PIDNS: '1'
+
   # The check main requires for the Linux suite: its verdict over the Linux
   # machines above, or over the docs lane on a docs change (#1295). It runs
   # whatever they ended with, `always()`, because a skipped job reports

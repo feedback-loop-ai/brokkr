@@ -11,7 +11,9 @@ use serde_json::{json, Value};
 
 use crate::bundle::{Bundle, GateAssessment};
 use crate::engine::tests::git_commit;
-use crate::engine::worktree::{git_candidate, GitCandidate};
+use crate::engine::tests::git_helpers::git_candidate;
+use crate::engine::tests::own_engine;
+use crate::engine::worktree::GitCandidate;
 use crate::engine::{git_head, Engine};
 use crate::snapshot::tests::git_ok;
 use crate::snapshot::{DEFAULT_AUTHOR_EMAIL, DEFAULT_AUTHOR_NAME};
@@ -81,7 +83,7 @@ fn decision_for(engine: &Engine, from_phase: &str) -> Value {
 
 /// Minimal `forge-driver/v1` shell script that runs `body` before reporting
 /// `result_word`.
-fn driver_script(body: &str, result_word: &str) -> String {
+pub(in crate::engine) fn driver_script(body: &str, result_word: &str) -> String {
     format!(
         r#"
 read -r hello
@@ -99,7 +101,11 @@ read -r done
 
 /// Compile a real bundle (`verify` -> `review` -> `ship` -> `done`) with
 /// optional `snapshot` declaration on `verify`.
-fn compile_verify_bundle(bundle_dir: &Path, verify_body: &str, snapshot: Option<Value>) -> Bundle {
+pub(in crate::engine) fn compile_verify_bundle(
+    bundle_dir: &Path,
+    verify_body: &str,
+    snapshot: Option<Value>,
+) -> Bundle {
     std::fs::write(bundle_dir.join("role.md"), "# role\n").unwrap();
     std::fs::write(
         bundle_dir.join("policy.json"),
@@ -157,7 +163,7 @@ fn compile_verify_bundle(bundle_dir: &Path, verify_body: &str, snapshot: Option<
     compiled
 }
 
-fn start_engine(bundle: Bundle, db: &Path, repo: &Path) -> Engine {
+pub(in crate::engine) fn start_engine(bundle: Bundle, db: &Path, repo: &Path) -> Engine {
     let store = Store::open(db).unwrap();
     Engine::start(
         store,
@@ -186,6 +192,7 @@ fn decisions(engine: &Engine) -> Vec<Value> {
 
 #[test]
 fn dirty_tree_refusal_remains_intact_when_snapshot_is_omitted() {
+    own_engine!();
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
     std::fs::write(repo.join("uncommitted.txt"), "dirty work\n").unwrap();
 
@@ -202,6 +209,7 @@ fn dirty_tree_refusal_remains_intact_when_snapshot_is_omitted() {
 
 #[test]
 fn opt_in_snapshot_commits_cleanly_isolates_tmpdir_and_binds_head_through_ship() {
+    own_engine!();
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
     let tmp_log = dir.path().join("verify-tmpdir.log");
     std::fs::write(repo.join("base.txt"), "updated\n").unwrap();
@@ -277,6 +285,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
 
 #[test]
 fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
+    own_engine!();
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
     let GitCandidate::Present {
         tree: base_tree, ..
@@ -298,6 +307,7 @@ fn opt_in_snapshot_is_idempotent_noop_when_tree_is_already_clean() {
 
 #[test]
 fn transient_tmpdir_files_never_enter_git_tree_while_worktree_leaks_still_park() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let bundle_dir = dir.path().join("bundle-clean");
     let repo = dir.path().join("repo-clean");
@@ -354,6 +364,7 @@ printf '%s\n' "$TMPDIR" > '{log}'
 
 #[test]
 fn snapshot_failure_on_non_git_workdir_fails_attempt_before_running_verify_driver() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let bundle_dir = dir.path().join("bundle");
     let non_repo = dir.path().join("not-a-repo");
@@ -403,19 +414,20 @@ fn head_reads_scope_safe_directory_only_when_snapshot_opted_in() {
     assert!(matches!(
         plain_engine.heads,
         crate::engine::heads::HeadReads::Git {
-            safe_directory: false
+            trust: crate::engine::worktree::GitTrust::Ownership
         }
     ));
     assert!(matches!(
         opted_engine.heads,
         crate::engine::heads::HeadReads::Git {
-            safe_directory: true
+            trust: crate::engine::worktree::GitTrust::VerifySnapshot
         }
     ));
 }
 
 #[test]
 fn snapshot_preflight_refuses_filter_and_merge_before_arming_span_and_lock_in_stage() {
+    own_engine!();
     // 1. Active clean filter on a tracked file whose byte length stays equal
     //    must be refused in `start_dispatch` BEFORE `arm_observation` runs `git diff`.
     let dir = tempfile::tempdir().unwrap();
@@ -576,6 +588,7 @@ fn seed_verify_delta(
         changed_files: vec!["changed.txt".into()],
         changed_files_total: 1,
         standing_findings: Vec::new(),
+        carried_findings: Vec::new(),
     };
     let request = GateReadRequest::new(plan, &events, "verify-effect", state.seq + 1);
     let input = engine
@@ -658,21 +671,25 @@ fn dirty_at_verify_arm(arm: VerifyArm) {
 
 #[test]
 fn gate_read_effect_patch_preparation_refuses_worktree_dirtied_while_arming() {
+    own_engine!();
     dirty_at_verify_arm(VerifyArm::Effect);
 }
 
 #[test]
 fn gate_read_post_snapshot_rearm_refuses_worktree_dirtied_while_rearming() {
+    own_engine!();
     dirty_at_verify_arm(VerifyArm::PostSnapshot);
 }
 
 #[test]
 fn gate_read_sequence_refuses_the_next_step_when_the_tree_becomes_dirty() {
+    own_engine!();
     dirty_at_verify_arm(VerifyArm::SecondStep);
 }
 
 #[test]
 fn gate_read_full_fallback_also_preflights_the_armed_tree_diff() {
+    own_engine!();
     let (dir, bundle_dir, repo, _) = new_committed_fixture();
     std::fs::write(repo.join(".gitattributes"), "base.txt filter=record\n").unwrap();
     git_ok(&repo, &["add", ".gitattributes"]);
@@ -705,6 +722,7 @@ fn gate_read_full_fallback_also_preflights_the_armed_tree_diff() {
 
 #[test]
 fn gate_read_container_guard_observes_the_tree_after_patch_publication() {
+    own_engine!();
     let (dir, bundle_dir, repo, base) = new_committed_fixture();
     let changed = git_commit(&repo, "changed");
     let bundle = compile_verify_bundle(&bundle_dir, "", None);
@@ -742,6 +760,7 @@ fn gate_read_container_guard_observes_the_tree_after_patch_publication() {
 /// `ship` without spuriously failing `StoreError::Moved`.
 #[test]
 fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_completes() {
+    own_engine!();
     let (dir, bundle_dir, repo, base_head) = new_committed_fixture();
     // Canonical, so the secrets store's configured path leads to itself
     // where the temporary directory is reached through a link (macOS `/var`).

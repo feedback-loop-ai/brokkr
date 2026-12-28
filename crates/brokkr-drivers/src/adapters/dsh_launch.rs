@@ -668,19 +668,20 @@ fn probe_command(
 }
 
 /// The Git facts and optional scoped environment for a dsh child.
-pub(super) fn git_context(workdir: &str, input: &Value) -> (GitFacts, Option<String>) {
-    use crate::hands::{git_facts_for, HandsBoundary};
+pub(super) fn git_context(
+    workdir: &str,
+    input: &Value,
+) -> Result<(GitFacts, Option<String>), GitPinError> {
+    use crate::hands::{environment::seat_git_environment_for, git_facts_for, HandsBoundary};
     if workdir.is_empty() {
-        return (GitFacts::default(), None);
+        return Ok((GitFacts::default(), None));
     }
     let path = Path::new(workdir);
-    match mcp::sealed_container(input) {
-        Some(_) => (
-            git_facts_for(path, HandsBoundary::Container),
-            Some(crate::hands::environment::seat_git_environment_for(path).1),
-        ),
-        None => (git_facts_for(path, HandsBoundary::Namespace), None),
-    }
+    let Some(_) = mcp::sealed_container(input) else {
+        return Ok((git_facts_for(path, HandsBoundary::Namespace)?, None));
+    };
+    let facts = git_facts_for(path, HandsBoundary::Container)?;
+    Ok((facts, Some(seat_git_environment_for(path).1)))
 }
 
 /// Spawn one dsh child with the given stdout disposition, draining its

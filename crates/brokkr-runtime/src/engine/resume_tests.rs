@@ -8,7 +8,7 @@
 use super::effect_replay::tests::{
     assert_unboxed_parked_reason, run_retrying_parked, worktree_bundle,
 };
-use super::tests::{step_body, templated};
+use super::tests::{own_engine, step_body, templated};
 use super::*;
 use crate::agents::{Candidate, HarnessHands};
 use crate::bundle::{Limits, Seat};
@@ -16,6 +16,19 @@ use brokkr_core::{fold::Status, policy::Machine};
 use brokkr_protocol::{Body, Message};
 use std::collections::BTreeMap;
 mod journal;
+
+/// The scratch directory of a test that drives an engine, given only once
+/// the test plays alone. Every launch in one process waits for the same
+/// attempt registry, which reads the process table under its lock, so beside
+/// the suite's other engines an admission here could spend the whole startup
+/// deadline waiting for them (#1088).
+macro_rules! own_tempdir {
+    () => {{
+        own_engine!();
+        tempfile::tempdir().unwrap()
+    }};
+}
+
 fn with_clean_review_and_route(
     dir: &std::path::Path,
     layer: &std::path::Path,
@@ -257,9 +270,12 @@ fn gate_seat(body: SeatBody, results: &[&str], max_attempts: u64, gate: bool) ->
             crate::bundle::GateAssessment::ContainsWork(crate::bundle::WorkSite::seat())
         },
         results: results.iter().map(|r| r.to_string()).collect(),
+        // The engine's 30-second startup deadline, as the shared fixture
+        // gives (#1319, #1088): a ten-second bound let admission expire
+        // under full-suite parallel load before any driver ran.
         limits: Limits {
             max_attempts,
-            timeout_seconds: 10,
+            timeout_seconds: 30,
         },
         inputs: Vec::new(),
         secrets: Vec::new(),
@@ -436,7 +452,7 @@ pub(in crate::engine) fn offers(received: &[Value]) -> Vec<Option<String>> {
 /// never an older one, and never on the attempt that opened the first.
 #[test]
 fn a_retry_and_a_re_entry_both_resume_the_thread_the_seat_last_held() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let mut seats = BTreeMap::new();
     seats.insert(
         "work".into(),
@@ -506,7 +522,7 @@ fn a_retry_and_a_re_entry_both_resume_the_thread_the_seat_last_held() {
 /// ours, so the suppression is proved on the wire, not argued.
 #[test]
 fn a_chain_fallback_is_handed_no_session_at_all() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let candidate = |model: &str, command: Vec<String>| {
         templated(Candidate {
             agent: "implementer".into(),
@@ -637,7 +653,7 @@ fn a_journal_that_moved_is_offered_nothing_and_one_that_stayed_still_is() {
         offers(&received(dir, "work"))
     };
 
-    let stayed = tempfile::tempdir().unwrap();
+    let stayed = own_tempdir!();
     assert_eq!(
         parked(stayed.path(), false),
         [None, Some("work-1".into())],
@@ -685,7 +701,7 @@ fn panel_machine() -> Machine {
 /// names, and they spawned cold however warm their own history was.
 #[test]
 fn every_work_topology_is_offered_its_own_session_and_no_other() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let mut seats = BTreeMap::new();
     // A seat-level work panel: two members, each with its own history.
     seats.insert(
@@ -751,7 +767,7 @@ fn every_work_topology_is_offered_its_own_session_and_no_other() {
 /// and no model launch at all.
 #[test]
 fn a_sequence_offers_its_work_steps_and_members_and_nothing_to_a_validator() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let author = uncompiled_sequence_step! {
         name: "author".into(),
         class: SeatClass::Work,
@@ -839,7 +855,7 @@ fn no_gate_topology_is_ever_offered_a_session() {
     ] {
         // Each case gets its own directory so each driver's log is its
         // own, and the shims are built against that directory.
-        let dir = tempfile::tempdir().unwrap();
+        let dir = own_tempdir!();
         let body = match case {
             "single gate" => single(
                 model_driver(dir.path(), "single", &["pass", "pass"]),
@@ -943,7 +959,7 @@ fn no_gate_topology_is_ever_offered_a_session() {
 /// predecessor would have.
 #[test]
 fn a_fresh_process_derives_the_same_offers_from_the_same_journal() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     std::fs::create_dir_all(dir.path().join("work")).unwrap();
     let mut seats = BTreeMap::new();
     seats.insert(
@@ -1787,7 +1803,7 @@ fn route_binding(dir: &Path, tag: &str) -> Value {
 /// with no offer.
 #[test]
 fn a_valid_route_overlay_binds_at_the_single_site() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let layer = dir.path().join("work").join("recipe");
     let bytes = b"route: one\n";
     std::fs::create_dir_all(&layer).unwrap();
@@ -1831,7 +1847,7 @@ fn a_valid_route_overlay_binds_at_the_single_site() {
 /// member's own composed argv.
 #[test]
 fn a_valid_route_overlay_binds_at_the_panel_member() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let layer = dir.path().join("work").join("recipe");
     let bytes = b"route: panel\n";
     std::fs::create_dir_all(&layer).unwrap();
@@ -1884,7 +1900,7 @@ fn a_valid_route_overlay_binds_at_the_panel_member() {
 /// the remaining-shape case below.
 #[test]
 fn a_non_binding_route_overlay_withholds_the_member_at_both_call_sites() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let work = root.join("work");
     let layer = work.join("recipe");
@@ -1983,7 +1999,7 @@ fn a_non_binding_route_overlay_withholds_the_member_at_both_call_sites() {
 /// a missing context and never a start failure.
 #[test]
 fn a_non_binding_route_overlay_withholds_the_member_at_the_single_site() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let layer = root.join("work").join("recipe");
     let member_bytes = b"route: member\n";
@@ -2050,7 +2066,7 @@ fn every_remaining_non_binding_shape_is_withheld_at_the_single_site() {
     ];
     let mut bound = Vec::new();
     for (shape, spelled) in shapes {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = own_tempdir!();
         let root = dir.path().canonicalize().unwrap();
         let work = root.join("work");
         let layer = work.join("recipe");
@@ -2161,7 +2177,7 @@ fn escaping_member_layer(root: &Path) -> (std::path::PathBuf, Value) {
 #[cfg(unix)]
 #[test]
 fn an_escaping_symlink_member_is_withheld_at_the_single_site() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let (layer, files) = escaping_member_layer(&root);
 
@@ -2208,7 +2224,7 @@ fn an_escaping_symlink_member_is_withheld_at_the_single_site() {
 #[cfg(unix)]
 #[test]
 fn an_escaping_symlink_member_is_withheld_at_the_panel_member() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let (layer, files) = escaping_member_layer(&root);
     let member_digest = files["route.yml"].clone();
@@ -2265,7 +2281,7 @@ fn an_escaping_symlink_member_is_withheld_at_the_panel_member() {
 /// Driven at the single site here and at the panel member below.
 #[test]
 fn a_changed_route_overlay_member_carries_the_manifest_digest() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let layer = dir.path().join("work").join("recipe");
     std::fs::create_dir_all(&layer).unwrap();
     let compiled = b"route: before\n";
@@ -2316,7 +2332,7 @@ fn a_changed_route_overlay_member_carries_the_manifest_digest() {
 /// `assert_ne!` compares against what the engine would have hashed.
 #[test]
 fn a_changed_route_overlay_member_carries_the_manifest_digest_at_the_panel_member() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let layer = root.join("work").join("recipe");
     std::fs::create_dir_all(&layer).unwrap();
@@ -2367,7 +2383,7 @@ fn a_changed_route_overlay_member_carries_the_manifest_digest_at_the_panel_membe
 /// lose it.
 #[test]
 fn a_valid_route_overlay_binds_on_an_offered_start_too() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let layer = dir.path().join("work").join("recipe");
     let bytes = b"route: offered\n";
     std::fs::create_dir_all(&layer).unwrap();
@@ -2426,7 +2442,7 @@ fn a_valid_route_overlay_binds_on_an_offered_start_too() {
 /// the manifest's recorded digest.
 #[test]
 fn a_valid_route_overlay_binds_on_an_offered_panel_member_start_too() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let layer = root.join("work").join("recipe");
     let bytes = b"route: offered panel\n";
@@ -2670,7 +2686,7 @@ fn assert_offered_launch_row_retained(
 /// confirmed `root_session` and `transcript`.
 #[test]
 fn an_offered_dsh_start_carries_the_recorded_home_at_the_single_site() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let home = root.join("dsh-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -2779,7 +2795,7 @@ fn an_offered_dsh_start_carries_the_recorded_home_at_the_single_site() {
 /// bound route, its launch row and the whole journal.
 #[test]
 fn an_offered_dsh_start_carries_the_recorded_home_at_the_panel_member() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let home = root.join("dsh-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -2961,7 +2977,7 @@ fn dsh_tap_script(root: &Path, home: &Path, bin: &Path, this: &str, path: Option
 fn the_real_dsh_driver_journals_no_route_byte_and_no_carrier() {
     serve_dsh_when_spawned();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let home = root.join("dsh-home");
     std::fs::create_dir_all(&home).unwrap();
@@ -3303,7 +3319,7 @@ fn dsh_assessment_measuring(measured: &str) -> crate::agents::ResumeAssessment {
 fn the_real_dsh_driver_journals_no_route_byte_on_the_gated_shapes() {
     serve_dsh_when_spawned();
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let root = dir.path().canonicalize().unwrap();
     let (layer, digest) = marked_route_layer(&root);
     let child = root.join("dsh-child.sh");
@@ -3743,7 +3759,7 @@ fn an_inline_codex_work_seat_carries_the_shipped_assessment_into_its_start() {
         "the composition half: the shipped inline Codex seat carries the preserved assessment"
     );
 
-    let dir = tempfile::tempdir().unwrap();
+    let dir = own_tempdir!();
     let mut seats = BTreeMap::new();
     seats.insert(
         "implement".into(),
@@ -3836,6 +3852,7 @@ fn dsh_assessment_declaring(wrapper: Option<&str>) -> crate::agents::ResumeAsses
 /// which is how "omission remains valid" is visible rather than assumed.
 #[test]
 fn a_declared_wrapper_digest_reaches_the_private_start_context() {
+    own_engine!();
     let root = workspace_root();
     let digest = "a".repeat(64);
 
@@ -3909,7 +3926,7 @@ fn a_declared_wrapper_digest_reaches_the_private_start_context() {
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn an_edited_inline_resume_declaration_moves_identity_and_refuses_the_old_root() {
     let root = workspace_root();
-    let scratch = tempfile::tempdir().unwrap();
+    let scratch = own_tempdir!();
     let adapters = scratch.path().join("adapters");
     copy_tree(&root.join("adapters"), &adapters);
 

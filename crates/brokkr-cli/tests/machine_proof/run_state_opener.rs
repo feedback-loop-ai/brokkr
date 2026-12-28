@@ -122,6 +122,323 @@ fn calls() -> Vec<(String, String, &'static str)> {
     found
 }
 
+/// Calls added as direction routes and their tests landed, each with its
+/// reason; the same exactness rule holds them as the arrays above.
+const ADDED: &[(&str, &str, &str, &str)] = &[
+    (
+        "brokkr-hands/src/hands/git/config_record/discovery.rs",
+        "process_node",
+        "File::open(",
+        "a configuration file opened while recording direction routes, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/config_record/discovery.rs",
+        "resolve_spelling",
+        "File::open(",
+        "a configuration file opened while recording direction routes, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "budget_inputs_count_real_entries_and_declared_missing_locations",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "budget_inputs_count_real_entries_and_declared_missing_locations",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "budget_inputs_count_real_entries_and_declared_missing_locations",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "discovery_names",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "fill_admin",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "flood",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "init",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "init",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "link",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "new",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternate_chain",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternate_chain",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_alternates",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_loose_objects",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "stall_loose_objects",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/mod.rs",
+        "write",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/operations.rs",
+        "verify_commit_kind",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/ordinary.rs",
+        "hooks",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/ordinary.rs",
+        "large_store",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/ordinary.rs",
+        "plan",
+        "read_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/ordinary.rs",
+        "shared",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/ordinary.rs",
+        "shared",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "bare",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "bare",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "build",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "entry",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "entry",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "main_worktree",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "main_worktree",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "special",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "template",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/refused.rs",
+        "template",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "build",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "build_misc_route",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "build_worktree_route",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "build_worktree_route",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "component",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "converging_base",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "directories",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "environment",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "environment",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "environment",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "external",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "held",
+        "create_dir(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/corpus/routes.rs",
+        "nested",
+        "create_dir_all(",
+        "test-support corpus fixture code, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/direction.rs",
+        "prune_candidates",
+        "read_dir(",
+        "a direction-bearing file or directory observed, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/direction/close.rs",
+        "worktree_admins",
+        "read_dir(",
+        "the common directory's worktree administration listed at close, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/direction/observe.rs",
+        "sorted_children",
+        "read_dir(",
+        "a pinned Git or common direction directory listed, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/direction/record.rs",
+        "open_regular_meta",
+        "OpenOptions",
+        "a direction regular file opened to digest it, never a run state's folder",
+    ),
+    (
+        "brokkr-hands/src/hands/git/route.rs",
+        "open_file_meta",
+        "OpenOptions",
+        "a direction route file opened with O_NOFOLLOW, never a run state's folder",
+    ),
+];
+
 /// The opener, protocol hands/session/opener.rs: the one code that opens a
 /// run state's anchor and every component from its repository's root down
 /// to it, following no link.
@@ -166,11 +483,16 @@ const DEFINED: &str = "its own definition: no call";
 const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-hands/src/broker/ledger.rs", "open", "openat(", "the broker's ledger file, in the attempt's protected directory below the coordination root: no run state's folder"),
     ("brokkr-hands/src/broker/ledger/retention.rs", "staged", "openat(", "a retained response's stage, beside its ledger below the coordination root: no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "empty_git_home_in", "DirBuilder", "owner-only 0500 empty `/tmp/brokkr-git-home-<uid>` dir for isolated engine Git `HOME`/`XDG_CONFIG_HOME`: no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
+    ("brokkr-hands/src/hands/git.rs", "is_usable_empty_git_home", "read_dir(", "owner-only 0500 `/tmp/brokkr-git-home-<uid>` dir, verified empty before use as isolated engine Git `HOME`/`XDG_CONFIG_HOME`: no run state's folder"),
+    ("brokkr-hands/src/hands/git/pins.rs", "open_git_entry", "OpenOptions", "the checkout's physical `.git` entry opened once with `O_NONBLOCK` and `O_NOFOLLOW` to classify and read it before any engine Git read: no run state's folder"),
     ("brokkr-hands/src/hands/namespace/identity.rs", "generate", "openat(", "a server box's identity file, made in the identity tree's held descriptor: a file, not a folder"),
     ("brokkr-hands/src/hands/namespace/sources.rs", "handle", "openat(", "a sealed mount source re-observed in its held parent: what a box mounts, which the masks keep from every run state's roots"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "readable", "fs::open(", "a regular file reopened through its own path handle: not a folder"),
     ("brokkr-hands/src/hands/namespace/sources/host.rs", "root", "fs::open(", "the host's `/`, every observation's start: no run state's folder"),
+    ("brokkr-hands/src/hands/namespace/workspace/git_binds.rs", "sorted_child_dirs", "read_dir(", "lists `worktrees/` and `modules/` inside the sealed Git common directory to bind direction-bearing metadata read-only: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "copy_dir_fd_checked", "create_dir_all(", "a subdirectory of a private Git store staged under TMPDIR: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "copy_file_at_nofollow", "openat(", "a source file opened with `O_NOFOLLOW | O_NONBLOCK` beneath an `O_NOFOLLOW`-verified Git directory fd during private store staging: no run state's folder"),
     ("brokkr-hands/src/hands/private_common/fs_ops.rs", "ensure_dir_at", "mkdirat(", "a subdirectory (`objects`, `objects/info`) created inside the `O_NOFOLLOW`-verified private Git store fd during reclaim: no run state's folder"),
@@ -479,7 +801,7 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-runtime/src/engine/heads/tree.rs",
-        "read_private",
+        "copy_index",
         "OpenOptions",
         "temporary copy of the private Git worktree index under TMPDIR for gate tree reads: no run state's folder",
     ),
@@ -491,7 +813,6 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
     ("brokkr-runtime/src/engine/broker/fold.rs", "expected", "Dir::read_from(", "an attempt's directory below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/historical.rs", "verified_with", "read_dir(", "a historical attempt's digests below the coordination root, listed: no run state's folder"),
     ("brokkr-runtime/src/engine/broker/inventory.rs", "listed", "Dir::read_from(", "the protected inventory below the coordination root, listed: no run state's folder"),
-    ("brokkr-runtime/src/engine/worktree.rs", "has_local_git", "read_dir(", "operated repository's `<repo>/.git` dir, peeked for non-emptiness to bound Git upward discovery (#1570): no run state's folder"),
     ("brokkr-runtime/src/places.rs", "library", "read_dir(", "a library's `recipes`, listed to choose its layout: no run state's folder"),
     ("brokkr-runtime/src/sweep.rs", "dispatched_keyed_roots_in", "read_dir(", "a dispatched-runs container (`<journal>/runs` or `<state>/brokkr/runs`), listed to derive keyed session roots: no run state's folder"),
 ];
@@ -524,7 +845,7 @@ const CLI: &[(&str, &str, &str, &str)] = &[
 /// this fails naming that file and `run_state`.
 #[test]
 fn no_production_code_but_the_opener_opens_a_run_states_folder() {
-    let inventory = [PROTOCOL, RUNTIME, CLI].concat();
+    let inventory = [PROTOCOL, RUNTIME, CLI, ADDED].concat();
     let mut listed: Vec<(String, String, &str)> = (inventory.iter())
         .map(|(file, function, primitive, _)| (file.to_string(), function.to_string(), *primitive))
         .collect();

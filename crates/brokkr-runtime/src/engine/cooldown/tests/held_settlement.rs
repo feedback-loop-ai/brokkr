@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 use super::held_deadline::SAMPLE;
 use super::held_route::{
     deadline_of, held_to, hold_end_of, legs, probing, slicing, unended_holds, Legs, Shared,
+    HELD_TIMEOUT_SECONDS,
 };
 use super::*;
 
@@ -174,24 +175,25 @@ fn a_probe_that_answers_and_lingers_through_its_grace_holds_its_route_until_it_i
     );
 }
 
-/// The arm gap: a pause of 2.2 real seconds at the probe's own sample, the
-/// engine's clock unmoved (not at the fork's read, which runs under the
+/// The arm gap: a real pause at the probe's own sample, 0.2 seconds longer
+/// than the seat's timeout, the engine's clock unmoved (not at the fork's read, which runs under the
 /// process-wide registry lock every other attempt needs), so the fork
 /// finds the deadline ahead on the engine's clock while the watchdog's kill
-/// target, two monotonic seconds after the probe began, has already
-/// passed. The fork reads the monotonic target too (the return of fix round
+/// target, that timeout on the monotonic clock after the probe began, has
+/// already passed. The fork reads the monotonic target too (the return of fix round
 /// 0106b1r12), so the driver is never spawned: the probe parks late, no
 /// process of it ran, and its empty tree ends its hold.
 ///
 /// That the kill target passed before the fork is asserted, not assumed
-/// (fix round 0106b1r12, S5): the target is two monotonic seconds after
-/// the probe began, which is before the sample's read begins, and the fork
+/// (fix round 0106b1r12, S5): the target is the seat's timeout after the
+/// probe began, which is before the sample's read begins, and the fork
 /// follows the sample's read; so a pause at that read longer than the
-/// seat's two-second timeout puts the target behind the fork.
+/// seat's timeout puts the target behind the fork.
 #[test]
 fn a_probe_whose_kill_target_passed_before_the_fork_is_never_spawned() {
     own_engine!();
     let (dir, mut engine, now, probe_at, gates) = probing(Probed::Hang);
+    let timeout = Duration::from_secs(HELD_TIMEOUT_SECONDS);
     let (journal, reads) = (engine.store.path().to_path_buf(), AtomicUsize::new(0));
     let (shared, stalled) = (Arc::clone(&now), Arc::new(Mutex::new(None)));
     let stall = Arc::clone(&stalled);
@@ -200,7 +202,7 @@ fn a_probe_whose_kill_target_passed_before_the_fork_is_never_spawned() {
             let held = unended_holds(&journal) == 1;
             if held && reads.fetch_add(1, Ordering::SeqCst) + 1 == SAMPLE {
                 let begun = Instant::now();
-                std::thread::sleep(Duration::from_millis(2_200));
+                std::thread::sleep(timeout + Duration::from_millis(200));
                 *stall.lock().unwrap() = Some(begun.elapsed());
             }
             *shared.lock().unwrap()
@@ -213,7 +215,7 @@ fn a_probe_whose_kill_target_passed_before_the_fork_is_never_spawned() {
         .unwrap()
         .expect("the sample's read was never taken");
     assert!(
-        stalled > Duration::from_secs(2),
+        stalled > timeout,
         "the kill target had not passed by the fork: the sample's read stalled {stalled:?}"
     );
     let reason = park_reason(&engine);
@@ -240,7 +242,9 @@ fn a_probe_whose_clock_moves_in_flight_by(step: time::Duration) {
     held_then_ended(&engine, (&gates, at), watch.join().unwrap(), probe_at);
     let reason = park_reason(&engine);
     assert!(
-        reason.contains("attempt exceeded its 2s deadline and was killed"),
+        reason.contains(&format!(
+            "attempt exceeded its {HELD_TIMEOUT_SECONDS}s deadline and was killed"
+        )),
         "{reason}"
     );
 }

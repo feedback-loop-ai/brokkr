@@ -927,10 +927,19 @@ fn provisioning_leaves_the_driver_only_what_it_did_not_spend() {
         observing(bootstrap, request, deadline)
     };
     let began = ago(4);
+    let measured = Instant::now();
     assert!(fixture.launch("a-left", (began, &mut bound), Ok(fixture.host()), &survey));
+    let finished = Instant::now();
     assert_eq!(deadlines.into_inner(), [began + whole]);
-    let unspent = Duration::from_secs(5)..=Duration::from_secs(6);
-    assert!(unspent.contains(&bound), "{bound:?}");
+    // The bound left is the whole less the real time elapsed from `began`
+    // to the call's own read inside `[measured, finished]`, however slow
+    // the host, so a bound left whole or spent fails outside the interval.
+    let most = whole.saturating_sub(measured.saturating_duration_since(began));
+    let least = whole.saturating_sub(finished.saturating_duration_since(began));
+    assert!(
+        least <= bound && bound <= most && bound < whole,
+        "{bound:?} not within {least:?}..={most:?}"
+    );
     let mut spent = whole;
     let host = Ok(fixture.host());
     assert!(!fixture.launch("a-spent", (ago(10), &mut spent), host, &observing));
@@ -988,7 +997,7 @@ fn the_sealed_reach_names_each_hands_root_where_the_hands_box_binds_it() {
     let command = ["true".to_string()];
     let artifacts = fixture.root.join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let observed = brokkr_hands::hands::git_facts(&workdir);
+    let observed = brokkr_hands::hands::git_facts(&workdir).unwrap();
     let boxed = brokkr_hands::hands::seal(&spec, &home, &workdir, &observed, None);
     // The launch that holds the box's handles (U8k), `echo` standing in
     // for bubblewrap: what it prints is the argv bubblewrap would read.

@@ -712,7 +712,7 @@ fn codex_seats_on_linux(present: &[&str], named: Option<Cli>) {
                 panic!("{seat} is a single seat")
             };
             let hands = compiled.hands.get(seat);
-            let facts = brokkr_hands::hands::git_facts(&repo);
+            let facts = brokkr_hands::hands::git_facts(&repo).unwrap();
             let seal = |spec| brokkr_hands::hands::seal(spec, &home, &repo, &facts, None);
             let sealed = hands.map(seal);
             let boxed = (&engine, root.path(), sealed.as_ref());

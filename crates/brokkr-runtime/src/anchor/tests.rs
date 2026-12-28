@@ -354,20 +354,27 @@ fn a_vouched_head_is_one_full_recorded_object_id_or_nothing() {
 }
 
 #[test]
-fn git_spawn_and_run_errors_name_the_boundary() {
+fn a_git_that_never_starts_is_no_answer_and_a_failure_is_one() {
     let missing = Path::new("/forge/definitely/missing/repository");
-    assert!(matches!(
-        git(missing, &["hash-object", "-t", "tree", "--stdin"], Some("")),
-        Err(AnchorError::Git { verb: "spawn", .. })
-    ));
-    assert!(matches!(
-        git(missing, &["status"], None),
-        Err(AnchorError::Git { verb: "run", .. })
-    ));
-    assert!(matches!(
-        git_io::<()>(Err(std::io::Error::other("wait failed")), "wait"),
-        Err(AnchorError::Git { verb: "wait", .. })
-    ));
+    let never = |asked| {
+        matches!(
+            asked,
+            Err(AnchorError::Unanswered(Unanswered::NotStarted(
+                std::io::ErrorKind::NotFound
+            )))
+        )
+    };
+    let hash = ["hash-object", "-t", "tree", "--stdin"];
+    assert!(never(git(missing, &hash, Some(""))));
+    assert!(never(git(missing, &["status"], None)));
+    let unasked = answered(git(missing, &["status"], None)).unwrap_err();
+    assert_eq!(
+        unasked.to_string(),
+        "git gave no answer: git could not start: entity not found"
+    );
+    let dir = repo();
+    let absent = ["rev-parse", "--verify", "-q", "refs/heads/absent"];
+    assert_eq!(answered(git(dir.path(), &absent, None)).unwrap(), None);
 }
 
 #[test]
@@ -468,4 +475,477 @@ fn parse_message_accepts_known_versions_and_refuses_unknown_or_incomplete() {
         verify(&store, dir.path(), "run"),
         Err(AnchorError::Mismatch(_))
     ));
+}
+
+#[test]
+fn verify_supports_explicit_bare_repo_and_refuses_planted_non_bare_gitdir() {
+    let dir = repo();
+    let store = empty_store(dir.path(), "run");
+    let first = anchor(&store, dir.path(), "run").unwrap();
+
+    // 1. A genuine bare clone (`git init --bare`) verifies under safe.bareRepository=explicit.
+    let bare = tempfile::tempdir().unwrap();
+    let status = std::process::Command::new("git")
+        .args(["clone", "--bare", "--quiet"])
+        .arg(dir.path())
+        .arg(bare.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let fetch = std::process::Command::new("git")
+        .arg("--git-dir")
+        .arg(bare.path())
+        .args(["fetch", "--quiet"])
+        .arg(dir.path())
+        .arg("refs/forge/run:refs/forge/run")
+        .status()
+        .unwrap();
+    assert!(fetch.success());
+    let bare_report = verify(&store, bare.path(), "run").unwrap();
+    assert_eq!(bare_report["verdict"], "anchored");
+    assert_eq!(bare_report["tip"], first);
+    assert_eq!(bare_report["chain_length"], 1);
+
+    // 2. A planted non-bare gitdir (`core.bare=false`, `core.worktree=<dir>`) is
+    //    never treated as an explicit bare repository, nor is a directory inside it.
+    let planted = dir.path().join("packages");
+    let planted_app = planted.join("app");
+    std::fs::create_dir_all(planted.join("refs/forge")).unwrap();
+    std::fs::create_dir_all(planted.join("objects/info")).unwrap();
+    std::fs::create_dir_all(&planted_app).unwrap();
+    std::fs::write(planted.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(planted.join("refs/forge/run"), format!("{first}\n")).unwrap();
+    std::fs::write(
+        planted.join("objects/info/alternates"),
+        format!("{}\n", dir.path().join(".git/objects").display()),
+    )
+    .unwrap();
+    std::fs::write(
+        planted.join("config"),
+        format!(
+            "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = {}\n",
+            dir.path().display()
+        ),
+    )
+    .unwrap();
+    assert!(is_explicit_bare_repo(&planted, HandsBoundary::Namespace)
+        .unwrap()
+        .is_none());
+    assert!(
+        is_explicit_bare_repo(&planted_app, HandsBoundary::Namespace)
+            .unwrap()
+            .is_none()
+    );
+    // Subdirectory inside a real bare repository is never treated as the bare repo itself.
+    let bare_sub = bare.path().join("objects");
+    assert!(is_explicit_bare_repo(&bare_sub, HandsBoundary::Namespace)
+        .unwrap()
+        .is_none());
+    assert!(matches!(
+        verify(&store, &planted, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+    assert!(matches!(
+        verify(&store, &planted_app, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+
+    // 3. Nonexistent and empty non-git directories are refused cleanly.
+    let empty = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        verify(&store, empty.path(), "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+    let absent = empty.path().join("does-not-exist");
+    assert!(matches!(
+        verify(&store, &absent, "run"),
+        Err(AnchorError::NoAnchor(ref id)) if id == "run"
+    ));
+}
+
+#[test]
+fn verify_reports_git_errors_for_dangling_and_broken_anchor_chains() {
+    // 1. An anchor ref pointing to a missing object fails `log` with AnchorError::Git.
+    let dangling_repo = repo();
+    let dangling_store = empty_store(dangling_repo.path(), "run");
+    let ref_dir = dangling_repo.path().join(".git/refs/forge");
+    std::fs::create_dir_all(&ref_dir).unwrap();
+    std::fs::write(
+        ref_dir.join("run"),
+        "1111111111111111111111111111111111111111\n",
+    )
+    .unwrap();
+    assert!(matches!(
+        verify(&dangling_store, dangling_repo.path(), "run"),
+        Err(AnchorError::Git {
+            verb: "command",
+            ..
+        })
+    ));
+
+    // 2. A chained anchor whose parent loose object is missing fails `rev-list` with AnchorError::Git.
+    let dir = repo();
+    let mut store = empty_store(dir.path(), "run");
+    let first = anchor(&store, dir.path(), "run").unwrap();
+    store
+        .append_next(
+            "run",
+            EventType::PhaseEntered,
+            json!({"phase": "review"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let _second = anchor(&store, dir.path(), "run").unwrap();
+    let parent_obj = dir
+        .path()
+        .join(".git/objects")
+        .join(&first[..2])
+        .join(&first[2..]);
+    std::fs::remove_file(&parent_obj).unwrap();
+    assert!(matches!(
+        verify(&store, dir.path(), "run"),
+        Err(AnchorError::Git {
+            verb: "command",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn verify_handles_relative_bare_repo_path_and_preserves_namespace_ownership_refusal() {
+    const REL_BARE_DB: &str = "BROKKR_TEST_ANCHOR_REL_BARE_DB";
+    const REL_BARE_NAME: &str = "BROKKR_TEST_ANCHOR_REL_BARE_NAME";
+    const FOREIGN_BARE_DIR: &str = "BROKKR_TEST_ANCHOR_FOREIGN_BARE_DIR";
+
+    if let (Some(db), Some(rel_name)) = (
+        std::env::var_os(REL_BARE_DB),
+        std::env::var_os(REL_BARE_NAME),
+    ) {
+        let store = Store::open(Path::new(&db)).unwrap();
+        let rel_path = Path::new(&rel_name);
+        assert!(rel_path.is_relative());
+        let report = verify(&store, rel_path, "run").unwrap();
+        assert_eq!(report["verdict"], "anchored");
+        return;
+    }
+    if let (Some(db), Some(bare_dir)) = (
+        std::env::var_os(REL_BARE_DB),
+        std::env::var_os(FOREIGN_BARE_DIR),
+    ) {
+        let store = Store::open(Path::new(&db)).unwrap();
+        let bare = Path::new(&bare_dir);
+        assert!(
+            is_explicit_bare_repo(bare, HandsBoundary::Namespace)
+                .unwrap()
+                .is_none(),
+            "foreign-owned bare repo must refuse implicit ownership probe under Namespace"
+        );
+        assert!(
+            is_explicit_bare_repo(bare, HandsBoundary::Container)
+                .unwrap()
+                .is_some(),
+            "Container boundary scopes safe.directory to the explicit bare repo"
+        );
+        assert!(matches!(
+            verify(&store, bare, "run"),
+            Err(AnchorError::NoAnchor(ref id)) if id == "run"
+        ));
+        return;
+    }
+
+    let dir = repo();
+    let db_path = dir.path().join("forge.db");
+    let store = empty_store(dir.path(), "run");
+    let tip = anchor(&store, dir.path(), "run").unwrap();
+
+    let parent = tempfile::tempdir().unwrap();
+    let bare = parent.path().join("backup.git");
+    let init = std::process::Command::new("git")
+        .args(["init", "--bare", "-q"])
+        .arg(&bare)
+        .status()
+        .unwrap();
+    assert!(init.success());
+    let fetch = std::process::Command::new("git")
+        .current_dir(&bare)
+        .args(["fetch", "-q"])
+        .arg(dir.path())
+        .arg("refs/forge/run:refs/forge/run")
+        .status()
+        .unwrap();
+    assert!(fetch.success());
+
+    let test_name = concat!(
+        module_path!(),
+        "::verify_handles_relative_bare_repo_path_and_preserves_namespace_ownership_refusal"
+    )
+    .strip_prefix("brokkr_runtime::")
+    .unwrap();
+
+    // 1. Relative `--repo backup.git` verifies cleanly instead of returning NoAnchor.
+    let rel_out = std::process::Command::new(std::env::current_exe().unwrap())
+        .current_dir(parent.path())
+        .args(["--exact", test_name, "--nocapture"])
+        .env(REL_BARE_DB, &db_path)
+        .env(REL_BARE_NAME, "backup.git")
+        .output()
+        .unwrap();
+    assert!(
+        rel_out.status.success(),
+        "relative bare repo verify failed: {}\n{}",
+        String::from_utf8_lossy(&rel_out.stdout),
+        String::from_utf8_lossy(&rel_out.stderr)
+    );
+
+    // 2. Foreign-owned bare repo under Namespace mode preserves ownership refusal.
+    let bin_dir = tempfile::tempdir().unwrap();
+    let foreign_path = crate::engine::worktree::tests::foreign_owner_git_path(bin_dir.path());
+    let foreign_out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", test_name, "--nocapture"])
+        .env("PATH", foreign_path)
+        .env(REL_BARE_DB, &db_path)
+        .env(FOREIGN_BARE_DIR, &bare)
+        .output()
+        .unwrap();
+    assert!(
+        foreign_out.status.success(),
+        "foreign bare repo ownership test failed: {}\n{}",
+        String::from_utf8_lossy(&foreign_out.stdout),
+        String::from_utf8_lossy(&foreign_out.stderr)
+    );
+    assert_eq!(verify(&store, &bare, "run").unwrap()["tip"], tip);
+}
+
+#[test]
+fn anchor_commit_tree_uses_global_identity_and_falls_back_when_absent() {
+    const MODE: &str = "BROKKR_TEST_ANCHOR_ID_MODE";
+    const REPO_ENV: &str = "BROKKR_TEST_ANCHOR_ID_REPO";
+    const DB_ENV: &str = "BROKKR_TEST_ANCHOR_ID_DB";
+
+    if let Some(mode) = std::env::var_os(MODE) {
+        let repo_path = PathBuf::from(std::env::var_os(REPO_ENV).unwrap());
+        let store = Store::open(&PathBuf::from(std::env::var_os(DB_ENV).unwrap())).unwrap();
+        let sha = anchor(&store, &repo_path, "run").unwrap();
+        let author = git(
+            &repo_path,
+            &["show", "-s", "--format=%an <%ae>", &sha],
+            None,
+        )
+        .unwrap();
+        if mode == "global" {
+            assert_eq!(author, "Global Operator <global@example.test>");
+        } else {
+            assert_eq!(author, "Brokkr Anchor <brokkr-anchor@local>");
+        }
+        return;
+    }
+
+    let test_name = concat!(
+        module_path!(),
+        "::anchor_commit_tree_uses_global_identity_and_falls_back_when_absent"
+    )
+    .strip_prefix("brokkr_runtime::")
+    .unwrap();
+
+    for (mode, global_body) in [
+        (
+            "global",
+            "[user]\n\tname = Global Operator\n\temail = global@example.test\n",
+        ),
+        ("fallback", ""),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let repo_dir = dir.path().join("repo");
+        std::fs::create_dir(&repo_dir).unwrap();
+        let init = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .arg(&repo_dir)
+            .status()
+            .unwrap();
+        assert!(init.success());
+        // Require explicit config-only identity with NO local user.name/user.email.
+        let cfg = std::process::Command::new("git")
+            .current_dir(&repo_dir)
+            .args(["config", "--local", "user.useConfigOnly", "true"])
+            .status()
+            .unwrap();
+        assert!(cfg.success());
+
+        let db_path = dir.path().join("forge.db");
+        let _store = empty_store(dir.path(), "run");
+
+        let global_cfg = dir.path().join("global.gitconfig");
+        std::fs::write(&global_cfg, global_body).unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test_name, "--nocapture"])
+            .env(MODE, mode)
+            .env(REPO_ENV, &repo_dir)
+            .env(DB_ENV, &db_path)
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg)
+            .env_remove("GIT_CONFIG_SYSTEM")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "anchor identity mode={mode} failed: {}\n{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// Commission 1088b13 finding 1 and 1088b15 item 2: the production
+/// `anchor::verify` reader must never take direction from a seat-written
+/// `.git/commondir`. With the chief's adversarial layout, it refuses with a
+/// typed reason (the primary git dir carries `commondir`) and never invokes
+/// the redirected `gpg.program`, whose marker script must stay absent.
+#[test]
+fn verify_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = crate::git_pin_fixture::plant(dir.path());
+    let store = empty_store(dir.path(), "run");
+    // Anchor the run while the repository is still unpoisoned, then plant
+    // the seat-written commondir that redirects config and refs.
+    let commondir = fx.repo.join(".git/commondir");
+    std::fs::remove_file(&commondir).unwrap();
+    anchor(&store, &fx.repo, "run").unwrap();
+    std::fs::write(&commondir, "evil\n").unwrap();
+    let outcome = verify(&store, &fx.repo, "run");
+    assert!(
+        !fx.marker.exists(),
+        "verify must never run the redirected gpg.program"
+    );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
+    assert!(
+        matches!(
+            &outcome,
+            Err(AnchorError::Pin(GitPinError::PrimaryCommonDir { path }))
+                if path.as_path() == expected
+        ),
+        "expected typed commondir pin refusal, got {outcome:?}"
+    );
+    // Keep-refs, which ask through the same helper, keep the typed refusal.
+    let kept = crate::keep_refs::list(&fx.repo).unwrap_err();
+    assert!(
+        matches!(
+            &kept,
+            crate::keep_refs::KeepRefsError::Pin(GitPinError::PrimaryCommonDir { path })
+                if path.as_path() == expected
+        ),
+        "expected typed pin error from keep-refs, got {kept:?}"
+    );
+}
+
+/// Commission 1088b14 finding 1 and 1088b15 item 2: a partial clone whose
+/// promised object is missing must never run its repository-configured
+/// transport from production `anchor::verify`'s `log -1 --format=%B`; the
+/// read fails cleanly and leaves no marker.
+#[test]
+fn verify_never_lazy_fetches_through_repository_transport() {
+    for (name, variant) in [
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let store = empty_store(dir.path(), "run");
+        let reference = fx.repo.join(".git/refs/forge/run");
+        std::fs::create_dir_all(reference.parent().unwrap()).unwrap();
+        std::fs::write(&reference, format!("{}\n", fx.deleted_commit)).unwrap();
+        let outcome = verify(&store, &fx.repo, "run");
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: verify must never run the promised transport"
+        );
+        assert!(
+            matches!(
+                &outcome,
+                Err(AnchorError::Git {
+                    verb: "command",
+                    ..
+                })
+            ),
+            "{variant:?}: expected typed git failure, got {outcome:?}"
+        );
+    }
+}
+
+fn unanswered<T: std::fmt::Debug>((answer, waited): (Result<T, AnchorError>, usize), waits: usize) {
+    let error = answer.unwrap_err();
+    assert!(
+        matches!(
+            error,
+            AnchorError::Unanswered(Unanswered::Deadline)
+                | AnchorError::Pin(GitPinError::Unanswered {
+                    cause: Unanswered::Deadline,
+                    ..
+                })
+        ),
+        "{error}"
+    );
+    assert_eq!(waited, waits);
+}
+
+/// A bare repository the pins refuse is not one without an anchor: `verify`
+/// refuses with their cause. Mutation: `is_explicit_bare_repo` keeping only
+/// an unanswered Git's refusal.
+#[test]
+fn a_refused_bare_repository_is_not_called_unanchored() {
+    let dir = repo();
+    let store = empty_store(dir.path(), "run");
+    anchor(&store, dir.path(), "run").unwrap();
+    let bare = dir.path().join("bare.git");
+    let cloned = std::process::Command::new("git")
+        .args(["clone", "-q", "--bare"])
+        .args([dir.path(), &bare])
+        .status()
+        .unwrap();
+    assert!(cloned.success());
+    let alternates = bare.join("objects/info/alternates");
+    let _ = std::fs::remove_file(&alternates);
+    brokkr_hands::hands::corpus::fifo(&alternates, 0o600);
+    let refused = verify(&store, &bare, "run").unwrap_err();
+    assert!(matches!(refused, AnchorError::Pin(_)), "{refused}");
+    let alternates = alternates.canonicalize().unwrap();
+    let told = refused.to_string();
+    assert!(told.contains(&alternates.display().to_string()), "{told}");
+}
+
+/// A repository that stalls takes no anchor, keeps one it has from being
+/// called absent or forged, and is waited on once. Mutation: `answered`
+/// reading an unanswered question as no answer.
+#[test]
+fn a_stalled_repository_refuses_the_anchor_after_one_wait() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{
+        stall_alternate_chain, stall_branch, stall_included_config, stalled,
+    };
+    let anchored = |stall: fn(&Path)| {
+        let dir = repo();
+        let store = empty_store(dir.path(), "run");
+        anchor(&store, dir.path(), "run").unwrap();
+        stall(dir.path());
+        (dir, store)
+    };
+    let stalls: [fn(&Path); 2] = [
+        |repo| drop(stall_included_config(repo)),
+        stall_alternate_chain,
+    ];
+    for stall in stalls {
+        let (dir, store) = anchored(stall);
+        unanswered(stalled(|| anchor(&store, dir.path(), "run")), 1);
+        unanswered(stalled(|| verify(&store, dir.path(), "run")), 1);
+    }
+
+    let dir = repo();
+    let head = crate::engine::tests::git_commit(dir.path(), "base");
+    let trust = GitPinTrust::Namespace;
+    let pins = GitPins::resolve(dir.path(), trust).unwrap();
+    stall_branch(dir.path());
+    unanswered(stalled(|| patch_identity(&pins, trust, &head)), 1);
 }

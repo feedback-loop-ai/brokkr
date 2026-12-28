@@ -12,11 +12,14 @@
 //! rebuild it; it raises the cost of forgery and makes honest corruption
 //! visible (the signing service stays deferred, decision 0008).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brokkr_core::decision::ReviewedHeads;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{
+    bounded_output, bounded_output_with_input, git_command_for, GitPinError, GitPinTrust, GitPins,
+    HandsBoundary, Unanswered,
+};
 use brokkr_store::Store;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -34,6 +37,11 @@ const KNOWN_ANCHORS: [&str; 3] = [
 pub enum AnchorError {
     #[error("git {verb} failed: {detail}")]
     Git { verb: &'static str, detail: String },
+    /// Git never started, or stalled: what it was asked is unknown.
+    #[error("git gave no answer: {0}")]
+    Unanswered(#[from] Unanswered),
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
     #[error(transparent)]
     Store(#[from] brokkr_store::StoreError),
     #[error("anchor mismatch: {0}")]
@@ -42,63 +50,80 @@ pub enum AnchorError {
     NoAnchor(String),
 }
 
-fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, AnchorError> {
-    match result {
-        Ok(value) => Ok(value),
-        Err(error) => Err(AnchorError::Git {
-            verb,
-            detail: error.to_string(),
-        }),
+/// `asked`'s answer, or none where Git answered with a failure: a ref or an
+/// object it does not hold. A Git that gave no answer refuses, and nothing
+/// after it is asked.
+fn answered<T>(asked: Result<T, AnchorError>) -> Result<Option<T>, AnchorError> {
+    match asked {
+        Err(AnchorError::Git { .. }) => Ok(None),
+        asked => asked.map(Some),
     }
 }
 
 /// Run git and return its stdout trimmed: a sha, a ref name, a message.
 fn git_under(
-    repo: &Path,
-    boundary: HandsBoundary,
+    pins: &GitPins,
+    trust: GitPinTrust,
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<String, AnchorError> {
-    git_raw(repo, boundary, args, stdin).map(|out| out.trim().to_string())
+    git_raw(pins, trust, args, stdin).map(|out| out.trim().to_string())
+}
+
+const FALLBACK_ANCHOR_AUTHOR_NAME: &str = "Brokkr Anchor";
+const FALLBACK_ANCHOR_AUTHOR_EMAIL: &str = "brokkr-anchor@local";
+
+/// Ask `command` one question, `stdin` on its input, for the plumbing
+/// helpers `anchor` and `keep_refs` share.
+pub(crate) fn ask_git(
+    command: &mut std::process::Command,
+    stdin: Option<&str>,
+) -> Result<std::process::Output, Unanswered> {
+    match stdin {
+        Some(input) => bounded_output_with_input(command, input.as_bytes()),
+        None => bounded_output(command),
+    }
 }
 
 /// Run git and return its stdout byte for byte. A diff fed to `patch-id
 /// --verbatim` must keep its final newline and any trailing space, or the
 /// id here and the id the gate computes from a pipe disagree.
-/// Spawn `git` in `repo` under `boundary` with piped stdin, stdout, and stderr
-/// for plumbing helpers shared across `anchor` and `keep_refs`.
-pub(crate) fn spawn_piped_git(
-    repo: &Path,
-    boundary: HandsBoundary,
-    args: &[&str],
-) -> std::io::Result<std::process::Child> {
-    git_command_for(repo, boundary)
-        .args(args)
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-}
-
 fn git_raw(
-    repo: &Path,
-    boundary: HandsBoundary,
+    pins: &GitPins,
+    trust: GitPinTrust,
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<String, AnchorError> {
-    use std::io::Write;
-    let out = if let Some(input) = stdin {
-        let mut child = git_io(spawn_piped_git(repo, boundary, args), "spawn")?;
-        let write = child
-            .stdin
-            .take()
-            .expect("piped")
-            .write_all(input.as_bytes());
-        git_io(write, "write")?;
-        git_io(child.wait_with_output(), "wait")?
-    } else {
-        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
-    };
+    let out = ask_git(git_command_for(pins, trust).args(args), stdin)?;
+    finish_git_output(args, out)
+}
+
+fn anchor_commit_identity(
+    repo: &Path,
+    boundary: HandsBoundary,
+) -> Result<Vec<(String, String)>, GitPinError> {
+    let mut env = brokkr_hands::hands::git_facts_for(repo, boundary)?.identity;
+    if !env.iter().any(|(k, _)| k == "GIT_AUTHOR_NAME") {
+        env.push(("GIT_AUTHOR_NAME".into(), FALLBACK_ANCHOR_AUTHOR_NAME.into()));
+        env.push((
+            "GIT_COMMITTER_NAME".into(),
+            FALLBACK_ANCHOR_AUTHOR_NAME.into(),
+        ));
+    }
+    if !env.iter().any(|(k, _)| k == "GIT_AUTHOR_EMAIL") {
+        env.push((
+            "GIT_AUTHOR_EMAIL".into(),
+            FALLBACK_ANCHOR_AUTHOR_EMAIL.into(),
+        ));
+        env.push((
+            "GIT_COMMITTER_EMAIL".into(),
+            FALLBACK_ANCHOR_AUTHOR_EMAIL.into(),
+        ));
+    }
+    Ok(env)
+}
+
+fn finish_git_output(args: &[&str], out: std::process::Output) -> Result<String, AnchorError> {
     if !out.status.success() {
         return Err(AnchorError::Git {
             verb: "command",
@@ -106,6 +131,36 @@ fn git_raw(
         });
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Canonical path when `repo` itself (never an ancestor) is an explicit bare
+/// Git repository (`core.bare = true`, no local `.git` entry) that passes Git's
+/// `safe.directory` ownership check for `boundary`. Allows `verify` to inspect
+/// restored bare repositories (decision 0141) — including relative `--repo`
+/// paths — under `safe.bareRepository=explicit` while preserving namespace
+/// ownership refusals (decision 0162 ruling 4) and refusing implicit ancestor
+/// discovery or planted `core.bare=false` directories (decision 0164).
+/// A repository the pin refuses, or Git gave no answer of, refuses with that
+/// cause and is asked nothing more.
+fn is_explicit_bare_repo(
+    repo: &Path,
+    boundary: HandsBoundary,
+) -> Result<Option<PathBuf>, GitPinError> {
+    if brokkr_hands::hands::has_local_git(repo) {
+        return Ok(None);
+    }
+    let pins = GitPins::resolve_explicit_bare(repo, GitPinTrust::from(boundary))?;
+    let canonical = |path: &Path| std::fs::canonicalize(path).ok();
+    let git_dir = pins.and_then(|pins| canonical(pins.git_dir()?));
+    Ok(git_dir.filter(|git_dir| canonical(repo).as_ref() == Some(git_dir)))
+}
+
+fn verify_git_pinned(
+    pins: &GitPins,
+    trust: GitPinTrust,
+    args: &[&str],
+) -> Result<String, AnchorError> {
+    git_under(pins, trust, args, None)
 }
 
 fn ref_name(run_id: &str) -> String {
@@ -131,28 +186,19 @@ fn vouched_head(events: &[EventEnvelope]) -> Option<String> {
 /// remote's HEAD when the repository names one, else a local `main`,
 /// else a local `master`. A repository with none of them has no branch
 /// to measure against, and says so with `None`.
-fn default_branch_under(repo: &Path, boundary: HandsBoundary) -> Option<String> {
-    git_under(
-        repo,
-        boundary,
-        &["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"],
-        None,
-    )
-    .ok()
-    .or_else(|| {
-        ["main", "master"]
-            .into_iter()
-            .find(|name| {
-                git_under(
-                    repo,
-                    boundary,
-                    &["rev-parse", "--verify", "-q", &format!("refs/heads/{name}")],
-                    None,
-                )
-                .is_ok()
-            })
-            .map(str::to_string)
-    })
+fn default_branch_under(pins: &GitPins, trust: GitPinTrust) -> Result<Option<String>, AnchorError> {
+    let remote = ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"];
+    if let Some(named) = answered(git_under(pins, trust, &remote, None))? {
+        return Ok(Some(named));
+    }
+    for name in ["main", "master"] {
+        let local = format!("refs/heads/{name}");
+        let args = ["rev-parse", "--verify", "-q", &local];
+        if answered(git_under(pins, trust, &args, None))?.is_some() {
+            return Ok(Some(name.to_string()));
+        }
+    }
+    Ok(None)
 }
 
 /// What the slice changed, per file (decision 0038 ruling 1): the
@@ -195,29 +241,85 @@ pub(crate) fn changed_paths_under(
     to: &str,
     boundary: HandsBoundary,
 ) -> Option<Vec<String>> {
-    let mut list = PATCH_DIFF.to_vec();
-    list.extend(["--name-only", from, to]);
-    let listed = git_under(repo, boundary, &list, None).ok()?;
-    Some(listed.lines().map(str::to_string).collect())
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust).ok()?;
+    changed_paths_pinned(&pins, trust, from, to).ok().flatten()
 }
 
+fn changed_paths_pinned(
+    pins: &GitPins,
+    trust: GitPinTrust,
+    from: &str,
+    to: &str,
+) -> Result<Option<Vec<String>>, AnchorError> {
+    let mut list = PATCH_DIFF.to_vec();
+    list.extend(["--name-only", from, to]);
+    let listed = answered(git_under(pins, trust, &list, None))?;
+    Ok(listed.map(|listed| listed.lines().map(str::to_string).collect()))
+}
+
+type PatchIdentity = (String, Map<String, Value>);
+
 fn patch_identity(
-    repo: &Path,
-    boundary: HandsBoundary,
+    pins: &GitPins,
+    trust: GitPinTrust,
     head: &str,
-) -> Option<(String, Map<String, Value>)> {
-    let branch = default_branch_under(repo, boundary)?;
-    let base = git_under(repo, boundary, &["merge-base", &branch, head], None).ok()?;
+) -> Result<Option<PatchIdentity>, AnchorError> {
+    patch_identity_with(
+        || default_branch_under(pins, trust),
+        |branch| answered(git_under(pins, trust, &["merge-base", branch, head], None)),
+        |base| changed_paths_pinned(pins, trust, base, head),
+        |base, path| answered(patch_id(pins, trust, [base, head], path)),
+    )
+}
+
+fn patch_identity_with(
+    default_branch: impl FnOnce() -> Result<Option<String>, AnchorError>,
+    merge_base: impl FnOnce(&str) -> Result<Option<String>, AnchorError>,
+    changed_paths: impl FnOnce(&str) -> Result<Option<Vec<String>>, AnchorError>,
+    mut patch_id_for: impl FnMut(&str, &str) -> Result<Option<String>, AnchorError>,
+) -> Result<Option<PatchIdentity>, AnchorError> {
+    let Some(branch) = default_branch()? else {
+        return Ok(None);
+    };
+    let Some(base) = merge_base(&branch)? else {
+        return Ok(None);
+    };
+    let Some(paths) = changed_paths(&base)? else {
+        return Ok(None);
+    };
     let mut patch = Map::new();
-    for path in changed_paths_under(repo, &base, head, boundary)? {
-        let mut one = PATCH_DIFF.to_vec();
-        one.extend(["-p", &base, head, "--", &path]);
-        let diff = git_raw(repo, boundary, &one, None).ok()?;
-        let id = git_under(repo, boundary, &["patch-id", "--verbatim"], Some(&diff)).ok()?;
-        let id = id.split_whitespace().next()?.to_string();
-        patch.insert(path, Value::String(id));
+    for path in paths {
+        let Some(id) = patch_id_for(&base, &path)? else {
+            return Ok(None);
+        };
+        let Some(id) = id.split_whitespace().next() else {
+            return Ok(None);
+        };
+        patch.insert(path, Value::String(id.to_string()));
     }
-    Some((base, patch))
+    Ok(Some((base, patch)))
+}
+
+/// What `patch-id` prints of `path`'s diff between the two commits.
+fn patch_id(
+    pins: &GitPins,
+    trust: GitPinTrust,
+    [base, head]: [&str; 2],
+    path: &str,
+) -> Result<String, AnchorError> {
+    let mut one = PATCH_DIFF.to_vec();
+    one.extend([
+        "--no-ext-diff",
+        "--no-textconv",
+        "-p",
+        base,
+        head,
+        "--",
+        path,
+    ]);
+    let diff = git_raw(pins, trust, &one, None)?;
+    git_under(pins, trust, &["patch-id", "--verbatim"], Some(&diff))
 }
 
 /// Append an anchor commit for the run's current journal head. Chains to
@@ -250,27 +352,25 @@ fn anchor_verified(
     run_id: &str,
     boundary: HandsBoundary,
 ) -> Result<String, AnchorError> {
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust)?;
     let repo_head = vouched_head(events);
     let reference = ref_name(run_id);
-    let parent = git_under(
-        repo,
-        boundary,
-        &["rev-parse", "--verify", "--quiet", &reference],
-        None,
-    )
-    .ok();
+    let tip = ["rev-parse", "--verify", "--quiet", &reference];
+    let parent = answered(git_under(&pins, trust, &tip, None))?;
     let blob = git_under(
-        repo,
-        boundary,
+        &pins,
+        trust,
         &["hash-object", "-w", "--stdin"],
         Some(journal),
     )?;
     let tree_entry = format!("100644 blob {blob}\t{run_id}.ndjson\n");
-    let tree = git_under(repo, boundary, &["mktree"], Some(&tree_entry))?;
-    let (base, patch) = match repo_head
-        .as_deref()
-        .and_then(|head| patch_identity(repo, boundary, head))
-    {
+    let tree = git_under(&pins, trust, &["mktree"], Some(&tree_entry))?;
+    let identified = match repo_head.as_deref() {
+        Some(head) => patch_identity(&pins, trust, head)?,
+        None => None,
+    };
+    let (base, patch) = match identified {
         Some((base, patch)) => (Value::String(base), Value::Object(patch)),
         None => (Value::Null, Value::Null),
     };
@@ -288,8 +388,13 @@ fn anchor_verified(
     if let Some(parent_sha) = parent.as_deref() {
         args.extend(["-p", parent_sha]);
     }
-    let sha = git_under(repo, boundary, &args, Some(&message))?;
-    git_under(repo, boundary, &["update-ref", &reference, &sha], None)?;
+    let mut commit = git_command_for(&pins, trust);
+    commit
+        .args(&args)
+        .envs(anchor_commit_identity(repo, boundary)?);
+    let out = ask_git(&mut commit, Some(&message))?;
+    let sha = finish_git_output(&args, out)?.trim().to_string();
+    git_under(&pins, trust, &["update-ref", &reference, &sha], None)?;
     Ok(sha)
 }
 
@@ -356,15 +461,21 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
         HandsBoundary::Namespace,
         crate::container::manifest_boundary,
     );
+    let trust = GitPinTrust::from(boundary);
+    let pins = match is_explicit_bare_repo(repo, boundary)? {
+        Some(git_dir) => GitPins::from_dirs(repo, None, &git_dir, &git_dir),
+        None => GitPins::resolve(repo, trust)?,
+    };
     let reference = ref_name(run_id);
-    let tip = git_under(
-        repo,
-        boundary,
-        &["rev-parse", "--verify", "--quiet", &reference],
-        None,
-    )
-    .map_err(|_| AnchorError::NoAnchor(run_id.to_string()))?;
-    let message = git_under(repo, boundary, &["log", "-1", "--format=%B", &tip], None)?;
+    let tip = ["rev-parse", "--verify", "--quiet", &reference];
+    let tip = match verify_git_pinned(&pins, trust, &tip) {
+        // No repository stands there to start Git in, or it holds no such ref.
+        Err(AnchorError::Git { .. } | AnchorError::Unanswered(Unanswered::NotStarted(_))) => {
+            return Err(AnchorError::NoAnchor(run_id.to_string()));
+        }
+        tip => tip?,
+    };
+    let message = verify_git_pinned(&pins, trust, &["log", "-1", "--format=%B", &tip])?;
     let recorded = parse_raw_message(&message)?;
     let (seq, head_hash) = store.head_hash(run_id)?;
     if recorded.run_id != run_id || recorded.seq != seq || recorded.journal_head_hash != head_hash {
@@ -375,7 +486,7 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
             recorded.run_id, recorded.seq, recorded.journal_head_hash, run_id
         )));
     }
-    let chain_length = git_under(repo, boundary, &["rev-list", "--count", &tip], None)?;
+    let chain_length = verify_git_pinned(&pins, trust, &["rev-list", "--count", &tip])?;
     Ok(json!({
         "ref": reference,
         "tip": tip,
@@ -392,12 +503,50 @@ pub fn verify(store: &Store, repo: &Path, run_id: &str) -> Result<Value, AnchorE
 
 #[cfg(test)]
 fn git(repo: &Path, args: &[&str], stdin: Option<&str>) -> Result<String, AnchorError> {
-    git_under(repo, HandsBoundary::Namespace, args, stdin)
+    let trust = GitPinTrust::from(HandsBoundary::Namespace);
+    let pins = GitPins::resolve(repo, trust)?;
+    git_under(&pins, trust, args, stdin)
 }
 
 #[cfg(test)]
 fn default_branch(repo: &Path) -> Option<String> {
-    default_branch_under(repo, HandsBoundary::Namespace)
+    let trust = GitPinTrust::from(HandsBoundary::Namespace);
+    let pins = GitPins::resolve(repo, trust).ok()?;
+    default_branch_under(&pins, trust).unwrap()
+}
+
+#[cfg(test)]
+mod patch_identity_tests {
+    use super::*;
+
+    #[test]
+    fn patch_identity_with_returns_none_at_each_missing_step() {
+        let ok_branch = || Ok(Some("main".to_string()));
+        let ok_base = |_: &str| Ok(Some("a".repeat(40)));
+        let ok_paths = |_: &str| Ok(Some(vec!["a.rs".to_string()]));
+
+        assert_eq!(
+            patch_identity_with(|| Ok(None), ok_base, ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, |_| Ok(None), ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, |_| Ok(None), |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, ok_paths, |_, _| Ok(None)).unwrap(),
+            None
+        );
+        assert_eq!(
+            patch_identity_with(ok_branch, ok_base, ok_paths, |_, _| Ok(Some("   ".into())))
+                .unwrap(),
+            None
+        );
+    }
 }
 
 #[cfg(test)]

@@ -12,7 +12,7 @@ use brokkr_store::{SeatRecordError, StoreError};
 use super::super::panel::Stamped;
 use brokkr_hands::hands::HandsBoundary;
 
-use super::super::worktree::{git_head_under, read_tree_under, TreeReading};
+use super::super::worktree::{git_head_pinned, read_tree_pinned, PinnedCheckout, TreeReading};
 use super::super::{is_commit_id, Engine, EngineError};
 use crate::bundle::MemberFindings;
 
@@ -52,11 +52,15 @@ impl TryFrom<String> for Head {
 impl Head {
     #[cfg(test)]
     pub(crate) fn observe(repo: &Path) -> Option<Self> {
-        Self::observe_under(repo, HandsBoundary::Namespace)
+        Self::observe_pinned(repo, HandsBoundary::Namespace, None)
     }
 
-    pub(crate) fn observe_under(repo: &Path, boundary: HandsBoundary) -> Option<Self> {
-        git_head_under(repo, boundary).and_then(|head| head.try_into().ok())
+    pub(super) fn observe_pinned(
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) -> Option<Self> {
+        git_head_pinned(repo, boundary, pinned).and_then(|head| head.try_into().ok())
     }
 }
 
@@ -122,15 +126,34 @@ fn heads_absent(head: &Ends<Option<Head>>) -> bool {
     head.at_start.is_none() && head.at_end.is_none()
 }
 
+/// One end's tree and head. A tree Git gave no answer for holds no carry,
+/// so its head is not asked for.
+pub(super) fn read_end(
+    repo: &Path,
+    boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
+) -> (TreeReading, Option<Head>) {
+    let tree = read_tree_pinned(repo, boundary, pinned);
+    let head = (tree != TreeReading::Unrun)
+        .then(|| Head::observe_pinned(repo, boundary, pinned))
+        .flatten();
+    (tree, head)
+}
+
 impl PanelSpan {
     #[cfg(test)]
     pub(crate) fn open(repo: &Path) -> Self {
-        Self::open_under(repo, HandsBoundary::Namespace)
+        Self::open_under(repo, HandsBoundary::Namespace, None)
     }
 
-    pub(crate) fn open_under(repo: &Path, boundary: HandsBoundary) -> Self {
-        let tree = read_tree_under(repo, boundary);
-        let head = Head::observe_under(repo, boundary);
+    /// Open a panel span over the active span's checkout pin; `None` is the
+    /// explicit no-repository case (design DD11).
+    pub(crate) fn open_under(
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) -> Self {
+        let (tree, head) = read_end(repo, boundary, pinned);
         Self {
             tree: Ends {
                 at_start: tree,
@@ -143,9 +166,15 @@ impl PanelSpan {
         }
     }
 
-    pub(crate) fn close_under(&mut self, repo: &Path, boundary: HandsBoundary) {
-        self.tree.at_end = read_tree_under(repo, boundary);
-        self.head.at_end = Head::observe_under(repo, boundary);
+    /// Close the panel span over the active checkout pin borrowed again at
+    /// close, with the same explicit no-repository case.
+    pub(crate) fn close_under(
+        &mut self,
+        repo: &Path,
+        boundary: HandsBoundary,
+        pinned: Option<&PinnedCheckout>,
+    ) {
+        (self.tree.at_end, self.head.at_end) = read_end(repo, boundary, pinned);
     }
 
     pub(crate) fn holds(&self, admitted: &Head) -> bool {

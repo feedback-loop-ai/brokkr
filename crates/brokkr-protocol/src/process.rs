@@ -19,7 +19,7 @@
 //! `Cleanup` beside the outcome and parks.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, OnceLock};
@@ -36,11 +36,14 @@ use crate::{
     PreSessionRefusal, Probe, PROTO,
 };
 mod attempts;
+mod before;
 mod deadline;
 mod env;
 mod evidence;
 mod launched;
 mod limits;
+#[cfg(target_os = "linux")]
+mod mark;
 mod outcome;
 mod own_engine;
 mod queue;
@@ -61,12 +64,13 @@ pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
 use outcome::{out_of_turn, reached, refuse_foreign, unread, write_message};
 #[cfg(all(target_os = "linux", feature = "test-support"))]
-pub(crate) use {attempts::detach, table::child_states};
+pub(crate) use {attempts::detach, table::child_states, table::snapshots};
 // A test seam, hidden from documentation and outside the supported
 // surface: the probe's tests and the runtime engine's play a test whose
 // launches must see no other test's orphan through this one helper.
 #[doc(hidden)]
 pub use own_engine::{in_its_own_engine, in_its_own_engine_relaying_stderr};
+use spawned::Spawned;
 pub use tree::Unsettled;
 use tree::{Bounds, Host};
 
@@ -85,6 +89,15 @@ pub fn tree_settled() -> bool {
     {
         false
     }
+}
+
+/// The end of a process that answers its own stop signals and asks Git
+/// questions: every question still running is ended with its tree, as the
+/// engine's stop ends its attempts, no other starts, and then `last` runs
+/// and gives the exit status. One not proven over is said on stderr, and
+/// exits with the engine's status for that, once `last` ran.
+pub fn stop_and_exit(last: impl FnOnce() -> i32) -> ! {
+    attempts::stop_and_exit(Host::REAL, last)
 }
 
 #[derive(Debug, Error)]
@@ -177,7 +190,7 @@ struct FinishParts {
 
 pub struct DriverProcess {
     /// The leader of the attempt's process group; reaped only by `finish`.
-    child: Child,
+    child: Spawned,
     /// The attempt among the engine's live ones (`attempts`).
     attempt: Attempt,
     stdin: Box<dyn Write + Send>,
@@ -364,7 +377,7 @@ impl DriverProcess {
             limits.stderr_bytes,
         );
         let timed_out = Arc::new(AtomicBool::new(false));
-        let watched = (&child, attempt.key(), host);
+        let watched = (&*child, attempt.key(), host);
         let watchdog = deadline.map(|deadline| deadline.watch(&timed_out, watched));
         Ok(DriverProcess {
             child,

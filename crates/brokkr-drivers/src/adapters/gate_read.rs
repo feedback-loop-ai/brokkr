@@ -36,6 +36,7 @@ pub(super) fn section(input: &Value) -> Result<String, StartRefusal> {
             changed_files_truncated,
             patch_summary_path,
             standing_findings,
+            ..
         } => render_delta(
             &since_head,
             &current_head,

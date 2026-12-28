@@ -852,6 +852,10 @@ cat stream.ndjson
 
 #[test]
 fn muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal() {
+    // Another test's fork holds a copy of the lock until its exec.
+    if !crate::process::in_its_own_engine("drivers::muse::tests::muse_driver_execute_delivers_masked_answer_secret_env_and_typed_400_refusal") {
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let fake = stage_muse_fixture(root);

@@ -205,7 +205,15 @@ fn compile_seat(
         None => unhired,
     };
     let gate = sequence_gate.unwrap_or_else(|| body.assess());
-    let gate_read = super::gate_read::parse_seat_gate_read(phase, raw, &gate, &results, &body)?;
+    let security = |name: &str| {
+        compiler
+            .agents
+            .library()
+            .and_then(|library| library.agent(name))
+            .is_some_and(|agent| agent.security)
+    };
+    let gate_read =
+        super::gate_read::parse_seat_gate_read(phase, raw, &gate, &results, &body, security)?;
     Ok(Seat {
         gate,
         results,

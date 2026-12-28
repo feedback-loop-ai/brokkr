@@ -118,7 +118,7 @@ fn no_other_fixed_seat_name_is_one_a_credential_scrub_drops() {
             .unwrap();
         assert!(out.status.success(), "{out:?}");
     }
-    let identity = git_identity(&repo);
+    let identity = git_identity(&repo).unwrap();
     let names: Vec<&str> = identity.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(
         names,

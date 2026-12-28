@@ -99,21 +99,23 @@ fn attach_workspace_hands(dir: &Path, agent_name: &str, adapter_name: &str, hand
 }
 
 /// Build a `deduplicates` exec seat definition backed by `shim`.
-fn dedup_shim_seat(shim: &Path, timeout_seconds: u64) -> Value {
+fn dedup_shim_seat(shim: &Path) -> Value {
+    let timeout = crate::engine::HANG_DEADLINE_SECONDS;
     json!({
         "results": ["complete", "fail"],
         "role": "roles/work.md",
         "driver": {"command": [shim.to_str().unwrap(), "driver", "exec", "--", "echo", "{idempotency_key}"]},
-        "limits": {"max_attempts": 2, "timeout_seconds": timeout_seconds},
+        "limits": {"max_attempts": 2, "timeout_seconds": timeout},
         "replay": "deduplicates",
     })
 }
 
-/// Run a temporary deduplicating `exec` scenario with a fresh commit marker and ledger.
+/// Run a temporary deduplicating `exec` scenario with a fresh commit marker and
+/// ledger. Each attempt has a hang's deadline, so its admission keeps the whole
+/// startup bound under load (#794, #1088).
 fn run_dedup_exec(
     lose_attempt_one: &str,
     max_attempts: u64,
-    timeout_seconds: u64,
 ) -> (
     tempfile::TempDir,
     tempfile::TempDir,
@@ -125,13 +127,7 @@ fn run_dedup_exec(
     let commits = outside.path().join("commits");
     let ledger = outside.path().join("ledger");
     std::fs::create_dir_all(&ledger).unwrap();
-    let implement = dedup_exec_implement(
-        &ledger,
-        &commits,
-        lose_attempt_one,
-        max_attempts,
-        timeout_seconds,
-    );
+    let implement = dedup_exec_implement(&ledger, &commits, lose_attempt_one, max_attempts);
     let (run, events) = run_custom_bundle(dir.path(), None, implement, None);
     (dir, outside, commits, run, events)
 }
@@ -365,8 +361,8 @@ fn run_custom_bundle(
 /// reconciles to completion after both a lost result and a deadline kill.
 #[test]
 fn a_deduplicating_executor_sees_one_identity_and_acts_once() {
-    for (case, lose_attempt_one) in [("lost result", "exit 0"), ("deadline kill", "sleep 30")] {
-        let (_dir, _outside, commits, _run, events) = run_dedup_exec(lose_attempt_one, 2, 2);
+    for (case, lose_attempt_one) in [("lost result", "exit 0"), ("deadline kill", "sleep 300")] {
+        let (_dir, _outside, commits, _run, events) = run_dedup_exec(lose_attempt_one, 2);
 
         assert_eq!(count(&events, "run/completed"), 1, "{case}: {events:?}");
         let req = events
@@ -420,7 +416,7 @@ fn a_deduplicating_executor_sees_one_identity_and_acts_once() {
     // Security ruling (#434 / decision 0006 ruling 2): an unboxed `deduplicates`
     // exec echoing its key and exiting nonzero (executor-reported failure) MUST
     // park `partial_side_effect_beyond_worktree` with NO automatic retry.
-    let (_dir, _outside, commits, _run, events) = run_dedup_exec("exit 1", 2, 5);
+    let (_dir, _outside, commits, _run, events) = run_dedup_exec("exit 1", 2);
     assert_eq!(count(&events, "effect/started"), 1, "{events:?}");
     assert_eq!(count(&events, "effect/failed"), 0, "{events:?}");
     assert_eq!(count(&events, "run/parked"), 1, "{events:?}");
@@ -463,7 +459,7 @@ exit 0
                 commits = commits.display(),
             ),
         );
-        let implement = dedup_shim_seat(&shim, 5);
+        let implement = dedup_shim_seat(&shim);
         let (_run, events) = run_custom_bundle(dir.path(), None, implement, None);
 
         assert_eq!(count(&events, "effect/started"), 1, "{case}");
@@ -501,7 +497,7 @@ printf '{"proto":"forge-driver/v1","msg_id":"a","type":"accepted","effect_id":"%
 python3 -c 'import sys; sys.stdout.write("x" * (17 * 1024 * 1024) + "\n"); sys.stdout.flush()'
 "#,
     );
-    let implement = dedup_shim_seat(&shim, 10);
+    let implement = dedup_shim_seat(&shim);
     let (_run, events) = run_custom_bundle(dir.path(), None, implement, None);
 
     assert_eq!(count(&events, "effect/started"), 1);
@@ -525,7 +521,7 @@ python3 -c 'import sys; sys.stdout.write("x" * (17 * 1024 * 1024) + "\n"); sys.s
 /// operator-triggered retry as well.
 #[test]
 fn an_operator_retry_keeps_the_effect_identity() {
-    let (dir, _outside, commits, run, events_before) = run_dedup_exec("exit 0", 1, 5);
+    let (dir, _outside, commits, run, events_before) = run_dedup_exec("exit 0", 1);
     assert_eq!(count(&events_before, "run/parked"), 1);
     assert_eq!(std::fs::read(&commits).unwrap(), b"x");
 
@@ -752,8 +748,8 @@ fn dedup_exec_implement(
     commits: &std::path::Path,
     lose_attempt_one: &str,
     max_attempts: u64,
-    timeout_seconds: u64,
 ) -> Value {
+    let timeout = crate::engine::HANG_DEADLINE_SECONDS;
     let script = format!(
         r#"
 ikey="$1"
@@ -786,7 +782,7 @@ printf '{{"result":"complete"}}\n' > "$rp"
         "results": ["complete", "fail"],
         "role": "roles/work.md",
         "driver": {"command": cmd},
-        "limits": {"max_attempts": max_attempts, "timeout_seconds": timeout_seconds},
+        "limits": {"max_attempts": max_attempts, "timeout_seconds": timeout},
         "replay": "deduplicates",
     })
 }

@@ -206,6 +206,11 @@ pub(super) fn checkpoints(events: &[Value]) -> Vec<&Value> {
 
 /// A canonical, owner-only temporary root for one run.
 pub(super) fn root() -> (tempfile::TempDir, PathBuf) {
+    // On macOS, `$TMPDIR` (`/var/folders/...`) pushes the kept config path
+    // past the 256-byte seat-record home bound; `/tmp` stays well under it.
+    #[cfg(target_os = "macos")]
+    let home = tempfile::tempdir_in("/tmp").unwrap();
+    #[cfg(not(target_os = "macos"))]
     let home = tempfile::tempdir().unwrap();
     let root = home.path().canonicalize().unwrap();
     rustix::fs::chmod(&root, rustix::fs::Mode::RWXU).unwrap();
@@ -321,9 +326,15 @@ fn an_engine_run_of_a_qoder_seat_launches_its_pin_and_journals_the_served_model(
         .find(|row| row["step"] == "harness-started")
         .expect("the kept launch was journaled");
     assert_eq!(started["launch"], "cold");
-    assert_eq!(started["root_session"]["kind"], "qoder-session");
-    assert_eq!(started["root_session"]["id"], session_id);
-    assert_eq!(started["root_session"]["harness_version"], "1.2.1");
+    // `docs/examples/adapters/qoder.json` measures kept-session isolation on Linux only.
+    #[cfg(target_os = "linux")]
+    {
+        assert_eq!(started["root_session"]["kind"], "qoder-session");
+        assert_eq!(started["root_session"]["id"], session_id);
+        assert_eq!(started["root_session"]["harness_version"], "1.2.1");
+    }
+    #[cfg(not(target_os = "linux"))]
+    assert!(started.get("root_session").is_none());
     let finished = checkpoints
         .iter()
         .find(|row| row["step"] == "qoder-cli-session-finished")

@@ -83,7 +83,7 @@ impl Stored {
     /// walk resolves is sealed as spelled, as no engine seals it, so the box
     /// is shown judging such a reach on its own.
     fn reseal(&mut self, store: PathBuf) {
-        let (home, git) = (self.root.join("home"), git_facts(&self.work));
+        let (home, git) = (self.root.join("home"), git_facts(&self.work).unwrap());
         let place = store_place(&store).unwrap_or_else(|_| store.clone());
         self.reach = seal(&self.spec, &home, &self.work, &git, Some((&place, &store)));
         self.store = store;
@@ -602,8 +602,20 @@ fn planned(
     let bundled = step(&["--ro-bind", &at(bundle), "/runtime/bundle"]);
     planned.push((bundled, Some(Held::ReadOnly)));
     planned.push((both("--bind-fd", common), Some(Held::Writable)));
+    planned.push((both("--ro-bind-fd", &work.join(".git")), None));
     planned.push((step(&["--tmpfs", &at(&common.join("hooks"))]), None));
     planned.push((both("--ro-bind-fd", &common.join("config")), None));
+    planned.push((both("--ro-bind-fd", &common.join("info")), None));
+    planned.push((both("--bind-fd", &common.join("worktrees")), None));
+    planned.push((both("--bind-fd", &common.join("worktrees/work")), None));
+    planned.push((
+        both("--ro-bind-fd", &common.join("worktrees/work/commondir")),
+        None,
+    ));
+    planned.push((
+        both("--ro-bind-fd", &common.join("worktrees/work/gitdir")),
+        None,
+    ));
     planned.push((both("--bind-fd", &work.join("s")), Some(Held::Pinned)));
     planned.push((both("--bind-fd", &work.join("s/run")), Some(Held::Pinned)));
     planned.push((

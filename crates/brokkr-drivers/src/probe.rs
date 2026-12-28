@@ -131,6 +131,9 @@ pub enum ProbeError {
         what: String,
         source: std::io::Error,
     },
+    /// Git gave no answer of the scratch repository.
+    #[error(transparent)]
+    Git(#[from] crate::hands::GitPinError),
     /// A bound credential the launch cannot be given, in the injector's
     /// own words.
     #[error("{0}")]

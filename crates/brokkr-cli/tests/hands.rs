@@ -34,7 +34,7 @@ fn reach_of(
     state: &Path,
 ) -> String {
     use brokkr_hands::hands::{git_facts, seal, StateKey};
-    let sealed = seal(spec, home, work, &git_facts(work), None);
+    let sealed = seal(spec, home, work, &git_facts(work).unwrap(), None);
     serde_json::to_string(&sealed.for_run_state(StateKey::of(state))).unwrap()
 }
 
@@ -172,6 +172,26 @@ fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
 /// [`serving`], the server started under `umask`, set in its own shell
 /// before it execs, so no parallel test's umask moves.
 fn serving_under(tmp: &Path, umask: &str) -> (std::process::Child, PathBuf) {
+    let mut server = serve_command(tmp, umask).spawn().unwrap();
+    pinged(&mut server);
+    let prefix = format!("brokkr-hands-serve-{}-", server.id());
+    let trees: Vec<PathBuf> = std::fs::read_dir(sessions(tmp))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.file_name()
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .starts_with(&prefix)
+        })
+        .collect();
+    assert_eq!(trees.len(), 1, "{trees:?}");
+    (server, trees[0].clone())
+}
+
+/// The server [`serving_under`] starts, not started.
+fn serve_command(tmp: &Path, umask: &str) -> Command {
     let artifacts = artifact_root(&tmp.join("state"));
     let work = tmp.join("work");
     std::fs::create_dir_all(&work).unwrap();
@@ -189,30 +209,15 @@ fn serving_under(tmp: &Path, umask: &str) -> (std::process::Child, PathBuf) {
         "--spec",
         "\"workspace\"",
     ]);
-    let mut server = Command::new("/bin/sh")
+    let mut server = Command::new("/bin/sh");
+    server
         .args(["-c", set, "sh", umask])
         .args(&argv)
         .env_remove("XDG_CONFIG_HOME")
         .env("TMPDIR", tmp)
         .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    pinged(&mut server);
-    let prefix = format!("brokkr-hands-serve-{}-", server.id());
-    let trees: Vec<PathBuf> = std::fs::read_dir(sessions(tmp))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| {
-            path.file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .starts_with(&prefix)
-        })
-        .collect();
-    assert_eq!(trees.len(), 1, "{trees:?}");
-    (server, trees[0].clone())
+        .stdout(Stdio::piped());
+    server
 }
 
 /// A bundle a start admits, its seats' driver failing: the reap lines
@@ -334,7 +339,7 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
     let config = bundle.join("bundle.json");
     let mut authored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
     authored["seats"]["work"]["limits"] =
-        serde_json::json!({"max_attempts": 1, "timeout_seconds": 10});
+        serde_json::json!({"max_attempts": 1, "timeout_seconds": 30});
     authored["seats"]["work"]["hands"] =
         serde_json::json!({"kind": "workspace", "binds": [{"path": overlay, "mode": "overlay"}]});
     std::fs::write(config, authored.to_string()).unwrap();
@@ -478,7 +483,9 @@ fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
 
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next
 /// start reaps it while a live server's tree stays; SIGTERM ends a server
-/// that removes its own tree on the way out.
+/// that removes its own tree on the way out, all of it however long that
+/// takes: the server's own Git questions leave the signal to it. Mutation:
+/// the signal observed only once the session stands.
 #[test]
 fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     let tmp = tempfile::tempdir().unwrap();
@@ -504,6 +511,12 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     );
     assert!(live_tree.is_dir(), "and kept the live one's");
 
+    // Enough to remove that an exit beside the removal would leave some.
+    let many = live_tree.join("many");
+    std::fs::create_dir(&many).unwrap();
+    for entry in 0..20_000 {
+        std::fs::write(many.join(entry.to_string()), "").unwrap();
+    }
     let term = Command::new("kill")
         .args(["-TERM", &live.id().to_string()])
         .status()
@@ -516,6 +529,51 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     assert_eq!(live.wait().unwrap().code(), Some(143));
     drop(stdin);
     assert!(!live_tree.exists(), "SIGTERM removes the server's own tree");
+}
+
+/// #1088: a server still waiting on Git for its place, here over a FIFO its
+/// repository's configuration includes, is ended by the signal and not by the
+/// question's deadline, and leaves no Git behind. Mutation: the exit without
+/// the question's end.
+#[test]
+fn a_server_whose_placement_git_stalls_ends_at_the_signal() {
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let work = repository(tmp.path(), "", &[]);
+    let mut server = serve_command(tmp.path(), "022");
+    let (config, included) = (work.join(".git/config"), work.join(".git/inc.cfg"));
+    let mut text = std::fs::read(&config).unwrap();
+    text.extend(b"[include]\n\tpath = inc.cfg\n");
+    std::fs::write(config, text).unwrap();
+    let made = Command::new("mkfifo").arg(&included).status().unwrap();
+    assert!(made.success());
+    let mut server = server.spawn().unwrap();
+    let within = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let poll = || {
+        assert!(std::time::Instant::now() < within, "nothing in 30 s");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    };
+    // This open succeeds once Git waits to read, and its close lets Git go.
+    let mut writer = std::fs::OpenOptions::new();
+    writer.write(true).custom_flags(libc::O_NONBLOCK);
+    let _writer = loop {
+        match writer.open(&included) {
+            Ok(writer) => break writer,
+            Err(_) => poll(),
+        }
+    };
+    let pid = rustix::process::Pid::from_child(&server);
+    rustix::process::kill_process(pid, rustix::process::Signal::TERM).unwrap();
+    let ended = loop {
+        match server.try_wait().unwrap() {
+            Some(ended) => break ended,
+            None => poll(),
+        }
+    };
+    assert_eq!(ended.code(), Some(143));
+    assert!(!sessions(tmp.path()).exists(), "no session was made");
+    let read = writer.open(&included).map_err(|error| error.raw_os_error());
+    assert_eq!(read.err(), Some(Some(libc::ENXIO)), "Git still reads it");
 }
 
 /// #1091 ar4, A4: a server started under umask 0777 makes its lock 0600,
@@ -1671,11 +1729,12 @@ fn served_outside(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
 }
 
 /// #1091 ar3, G4: a run state inside a worktree whose repository Git
-/// cannot read (its `.git` names a directory that is not there) refuses in
-/// Git's own words, with nothing made: since the worktree is Git's own
-/// answer (#1091 ar7, B2), at the question that names it.
+/// cannot read (its `.git` names a directory that is not there) refuses
+/// with the typed pin refusal by name, with nothing made: since the
+/// worktree is Git's own answer (#1091 ar7, B2), at the question that
+/// names it (commission 1088b15 item 3).
 #[test]
-fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
+fn a_run_state_in_a_worktree_git_cannot_read_refuses_with_pin_words() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = dir.join("work");
@@ -1686,8 +1745,9 @@ fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     let said = String::from_utf8_lossy(&served.stderr);
     let head = format!(
         "error: hands workdir '{}' stands in a Git checkout, and Git could not name its \
-         worktree: git rev-parse answered exit status: 128: ",
-        work.display()
+         worktree: git repository pin refused at '{}': malformed or unreadable .git gitfile",
+        work.display(),
+        work.join(".git").display()
     );
     assert!(said.starts_with(&head), "{said}");
     assert!(!state.join("hands").exists(), "nothing is made");

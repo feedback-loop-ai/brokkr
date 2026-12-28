@@ -22,7 +22,7 @@ use thiserror::Error;
 use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
-use super::decide::{candidate_reading, CandidateReading, VerifiedCandidate, VerifiedWitnessCheck};
+use super::decide::{CandidateReading, VerifiedCandidate, VerifiedWitnessCheck};
 use super::dispatch::Dispatch;
 use super::payloads::{into_value, OperatorCommandedPayload};
 use super::{Engine, EngineError};
@@ -263,7 +263,7 @@ impl Engine {
             hook(&self.repo);
         }
         let excludes = self.verified_scratch_excludes();
-        let observed = candidate_reading(&self.repo, excludes, self.hands_boundary());
+        let observed = self.live_candidate_reading(excludes);
         let matched = matches!(
             &observed,
             CandidateReading::Verified(live)
@@ -274,16 +274,7 @@ impl Engine {
             return Ok(true);
         }
         self.spans.abandon();
-        let (observed_commit, observed_tree, observed_desc) = match observed {
-            CandidateReading::Verified(live) => {
-                let desc = format!("commit {} (tree {})", live.head, live.tree);
-                (Some(live.head), Some(live.tree), desc)
-            }
-            CandidateReading::Unclean | CandidateReading::Unreadable => {
-                (None, None, "dirty worktree".to_string())
-            }
-            CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
-        };
+        let (observed_commit, observed_tree, observed_desc) = describe_handoff_drift(observed);
         let reason = format!(
             "approval gate handoff refused on phase '{}': worktree drifted from consumed target commit {} (tree {}) to {observed_desc}",
             target.phase, target.scope.candidate_commit, target.scope.candidate_tree
@@ -311,10 +302,13 @@ impl Engine {
         state: &RunState,
     ) -> Result<VerifiedCandidate, GateProblem<'a>> {
         let excludes = self.verified_scratch_excludes();
-        let live = candidate_reading(&self.repo, excludes, self.hands_boundary());
+        let live = self.live_candidate_reading(excludes);
         let found = match &live {
             CandidateReading::Verified(candidate) => candidate.clone(),
-            CandidateReading::Unclean | CandidateReading::Unreadable => {
+            CandidateReading::Unclean
+            | CandidateReading::OwnershipRefused
+            | CandidateReading::Unreadable
+            | CandidateReading::Unanswered(_) => {
                 return Err(GateProblem::DirtyWorktree { phase });
             }
             CandidateReading::NoCommit => return Err(GateProblem::NoCommit { phase }),
@@ -324,9 +318,10 @@ impl Engine {
         }
         match self.check_verified_witness(phase, state, || live) {
             VerifiedWitnessCheck::Satisfied => Ok(found),
-            VerifiedWitnessCheck::MissingWitness | VerifiedWitnessCheck::Unreadable => {
-                Err(GateProblem::MissingWitness { phase })
-            }
+            VerifiedWitnessCheck::MissingWitness
+            | VerifiedWitnessCheck::OwnershipRefused
+            | VerifiedWitnessCheck::Unreadable
+            | VerifiedWitnessCheck::Unanswered(_) => Err(GateProblem::MissingWitness { phase }),
             VerifiedWitnessCheck::Drift { expected } => Err(GateProblem::CandidateDrift {
                 phase,
                 expected,
@@ -371,5 +366,37 @@ impl Engine {
             &Park::new(reason, cause),
             json!({ "approval_gate": evidence }),
         )
+    }
+}
+
+fn describe_handoff_drift(observed: CandidateReading) -> (Option<String>, Option<String>, String) {
+    match observed {
+        CandidateReading::Verified(live) => {
+            let desc = format!("commit {} (tree {})", live.head, live.tree);
+            (Some(live.head), Some(live.tree), desc)
+        }
+        CandidateReading::Unclean
+        | CandidateReading::OwnershipRefused
+        | CandidateReading::Unreadable => (None, None, "dirty worktree".to_string()),
+        CandidateReading::Unanswered(cause) => (
+            None,
+            None,
+            format!("a worktree git gave no answer of: {cause}"),
+        ),
+        CandidateReading::NoCommit => (None, None, "no git commit".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod drift_description_tests {
+    use super::*;
+
+    #[test]
+    fn describe_handoff_drift_formats_unanswered_reading() {
+        let (commit, tree, desc) = describe_handoff_drift(CandidateReading::Unanswered(
+            brokkr_hands::hands::Unanswered::Deadline,
+        ));
+        assert_eq!((commit, tree), (None, None));
+        assert!(desc.starts_with("a worktree git gave no answer of:"));
     }
 }

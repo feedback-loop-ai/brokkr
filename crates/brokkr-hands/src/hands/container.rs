@@ -289,7 +289,8 @@ fn prepare_call(
     io_context(std::fs::create_dir_all(&private_tmp), "container tmp")?;
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let home = home_dir(&engine_env);
-    let identity = git::git_identity_for(workdir, HandsBoundary::Container);
+    let identity = git::git_identity_for(workdir, HandsBoundary::Container)
+        .map_err(|error| format!("container: {error}"))?;
     let env = container_environment(&ContainerEnvInput {
         engine_env: &engine_env,
         home: &home,

@@ -1712,6 +1712,7 @@ fn admitted_under(engine: &mut Engine, home: &Path) -> bool {
 /// proceed holding no lease.
 #[test]
 fn a_boxed_writer_reaching_a_root_that_cannot_be_opened_is_refused() {
+    crate::engine::tests::own_engine!();
     let host = Host::new();
     let (_group, home) = unprotected(&host);
     let records = coordination(&home);
@@ -1852,6 +1853,7 @@ fn a_boxed_writer_is_admitted_when_home_is_set_and_bootstrap_binary_is_gone() {
 /// a HOME, as the repaired walk then opens nothing.
 #[test]
 fn a_root_reaching_writer_refused_unopened_leaves_a_later_broker_alone() {
+    crate::engine::tests::own_engine!();
     let Some(host) = Host::resolving() else {
         return;
     };

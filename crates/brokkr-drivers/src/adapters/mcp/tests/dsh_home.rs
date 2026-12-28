@@ -902,7 +902,7 @@ fn dsh_container_child_keeps_the_scoped_git_environment() {
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
     let input = json!({CONTAINER_SERVE: ContainerProfile::default().sealed_serve(None)});
-    let (facts, git_config) = crate::adapters::dsh_launch::git_context(workdir, &input);
+    let (facts, git_config) = crate::adapters::dsh_launch::git_context(workdir, &input).unwrap();
     let launch = DshLaunch {
         facts,
         git_config,
@@ -920,4 +920,29 @@ fn dsh_container_child_keeps_the_scoped_git_environment() {
             .map(|(_, val)| *val),
         Some(value.as_str()),
     );
+}
+
+/// A dsh launch over a repository Git gives no answer of is refused with
+/// that cause, after one wait, in either boundary: it is not launched as
+/// though no repository stood there. Mutation: `git_context` launching on
+/// facts it did not read.
+#[test]
+fn a_stalled_repository_gives_a_dsh_launch_no_git_context() {
+    use crate::hands::corpus::{stall_included_config, stalled, Layout, Ordinary};
+    use crate::hands::{ContainerProfile, CONTAINER_SERVE};
+
+    let fixture = Layout::Ordinary(Ordinary::Plain).build();
+    stall_included_config(&fixture.repo);
+    let workdir = fixture.repo.to_str().unwrap();
+    let boxed = json!({CONTAINER_SERVE: ContainerProfile::default().sealed_serve(None)});
+    for input in [json!({}), boxed] {
+        let read = || crate::adapters::dsh_launch::git_context(workdir, &input);
+        let (context, waited) = stalled(read);
+        let told = context.unwrap_err().to_string();
+        assert!(
+            told.ends_with("git question reached its deadline"),
+            "{told}"
+        );
+        assert_eq!(waited, 1);
+    }
 }

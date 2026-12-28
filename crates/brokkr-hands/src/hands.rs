@@ -66,13 +66,28 @@ pub use container::{
     ContainerHandsPolicy,
 };
 pub use evidence::UNPROTECTED_EVIDENCE;
+#[cfg(any(test, feature = "test-support"))]
+pub use git::corpus;
 use git::git_identity;
+#[cfg(any(test, feature = "test-support"))]
+pub use git::launch::{with_launch_attempts, LaunchAttempt};
 #[cfg(test)]
 use git::parse_git_dirs;
-pub use git::{git_command_for, git_facts, git_facts_for, safe_directory_value, GitFacts};
+pub use git::{
+    bounded_output, bounded_output_with_input, bounded_output_within, classify_content_filters,
+    expected_checkout, expected_git_dirs, git_answer, git_command_for, git_facts, git_facts_for,
+    guard_listing, has_git_entry, has_local_git, parse_git_directory, refuse_primary_commondir,
+    safe_directory_value, AnswerShape, ArmRefusal, ArmRefusalKind, CanonicalPath,
+    CheckoutDiscovery, ConfigListing, ContentFilterCheck, DataQuestion, Decision0164Kind,
+    EngineQuestion, EntryCause, ExitStatusKind, GitEnvironment, GitFacts, GitPinError, GitPinTrust,
+    GitPins, IndexStage, Question, RefusalKind, RouteOrigin, RouteQuestion, Unanswered,
+};
+#[cfg(any(test, feature = "test-support"))]
+pub use git::{counting_question_deadlines, with_question_deadline};
 pub use snapshot::{
-    snapshot_workspace, snapshot_workspace_excluding, snapshot_workspace_with_ledger,
-    SnapshotError, TreeMutation, WorkspaceSnapshot,
+    parse_gitfile_target, snapshot_workspace, snapshot_workspace_excluding,
+    snapshot_workspace_with_git_dirs, snapshot_workspace_with_ledger, SnapshotError,
+    SnapshotGitScope, TreeMutation, WorkspaceSnapshot,
 };
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};
@@ -94,7 +109,7 @@ pub use private_common::{
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, reap_dead_sessions_under, Legacy};
 #[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Listing, Misplaced, Narrowed, Placement, ReapCause, Reaped};
-#[rustfmt::skip] pub use session::{Session, SessionError, SEAT_SCRATCH};
+#[rustfmt::skip] pub use session::{Session, SessionError, Termination, SEAT_SCRATCH};
 
 /// The workdir is bound at its own path, so the paths a prompt names are
 /// the paths the command sees.
@@ -534,7 +549,6 @@ pub fn execute(
     let held = io_context(session.anchor(), "session")?;
     let bwrap = require_bwrap_for(spec)?;
     let scratch = session::call_scratch(&held)?;
-    let identity = git_identity(workdir);
     let bounded = call::Bounded {
         spec,
         workdir,
@@ -542,7 +556,7 @@ pub fn execute(
         sealed,
         scratch: scratch.held(),
         writes: &held,
-        identity: &identity,
+        identity: None,
         masks: sealed::Masks::Placed(session.placement()),
     };
     let result = bounded.run(&bwrap, command, timeout);
@@ -578,7 +592,7 @@ pub fn execute_in(
         sealed,
         scratch,
         writes,
-        identity,
+        identity: Some(identity),
         masks: sealed::Masks::Named,
     };
     bounded.run(bwrap, command, timeout)
@@ -610,15 +624,14 @@ pub fn run_boxed(
     let session = Session::placed("exec", placement)?;
     // The box runs in the tree the session holds, never its name (#1091 ar7).
     let held = io_context(session.anchor(), "session")?;
-    let (identity, masks) = (git_identity(workdir), session.placement());
-    let (session, identity) = (&held, &identity);
+    let masks = session.placement();
     let passed = call::Passed {
         spec,
         workdir,
         artifacts,
         sealed,
-        session,
-        identity,
+        session: &held,
+        identity: None,
         bundle_root,
         masks: sealed::Masks::Placed(masks),
     };
@@ -646,7 +659,7 @@ pub fn run_boxed_in(
         artifacts,
         sealed,
         session,
-        identity,
+        identity: Some(identity),
         bundle_root,
         masks: sealed::Masks::Named,
     };

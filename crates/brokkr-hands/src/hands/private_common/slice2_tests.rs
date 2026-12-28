@@ -660,15 +660,15 @@ fn detect_linked_scope_and_staged_file_refusal_cover_edge_branches() {
     let plain = pair.root.join("plain-dir");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!(
-        detect_linked_scope(&plain, &crate::hands::git_facts(&plain)),
+        detect_linked_scope(&plain, &crate::hands::git_facts(&plain).unwrap()),
         Ok(None)
     );
     assert_eq!(
-        detect_linked_scope(&pair.main, &crate::hands::git_facts(&pair.main)),
+        detect_linked_scope(&pair.main, &crate::hands::git_facts(&pair.main).unwrap()),
         Ok(None)
     );
     assert!(
-        detect_linked_scope(&pair.wt_a, &crate::hands::git_facts(&pair.wt_a))
+        detect_linked_scope(&pair.wt_a, &crate::hands::git_facts(&pair.wt_a).unwrap())
             .unwrap()
             .is_some()
     );
@@ -991,9 +991,11 @@ fn final_branch_coverage_in_scope_validation() {
     // detect_linked_scope on subdirectory of linked worktree (common_dir outside workdir).
     let sub = pair.wt_a.join("sub-detect");
     std::fs::create_dir_all(&sub).unwrap();
-    assert!(detect_linked_scope(&sub, &crate::hands::git_facts(&sub))
-        .unwrap()
-        .is_some());
+    assert!(
+        detect_linked_scope(&sub, &crate::hands::git_facts(&sub).unwrap())
+            .unwrap()
+            .is_some()
+    );
 
     // require_canonical_dir on missing path (symlink_metadata Err).
     assert!(matches!(
@@ -1391,7 +1393,7 @@ fn non_linked_layouts_are_preserved_and_detached_head_gate_is_supported() {
     // 1. Subdirectory of primary checkout -> Ok(None).
     let subdir = pair.main.join("nested/sub");
     std::fs::create_dir_all(&subdir).unwrap();
-    let sub_facts = crate::hands::git_facts(&subdir);
+    let sub_facts = crate::hands::git_facts(&subdir).unwrap();
     assert_eq!(detect_linked_scope(&subdir, &sub_facts), Ok(None));
 
     // 2. `--separate-git-dir` checkout -> Ok(None).
@@ -1408,7 +1410,7 @@ fn non_linked_layouts_are_preserved_and_detached_head_gate_is_supported() {
             sep_wt.to_str().unwrap(),
         ],
     );
-    let sep_facts = crate::hands::git_facts(&sep_wt);
+    let sep_facts = crate::hands::git_facts(&sep_wt).unwrap();
     assert_eq!(detect_linked_scope(&sep_wt, &sep_facts), Ok(None));
 
     // 3. Real `git submodule` checkout -> Ok(None).
@@ -1451,7 +1453,7 @@ fn non_linked_layouts_are_preserved_and_detached_head_gate_is_supported() {
         ],
     );
     let mod_wt = super_repo.join("sub");
-    let mod_facts = crate::hands::git_facts(&mod_wt);
+    let mod_facts = crate::hands::git_facts(&mod_wt).unwrap();
     assert_eq!(detect_linked_scope(&mod_wt, &mod_facts), Ok(None));
 
     // 4. Detached-HEAD linked worktree: refused for RequireBranch, accepted for AllowDetached.
@@ -1676,7 +1678,7 @@ fn dot_git_file_to_parent_common_dir_or_symlinked_separate_git_dir_refuses_fail_
         format!("gitdir: {}\n", pair.scope.common_dir.display()),
     )
     .unwrap();
-    let facts = crate::hands::git_facts(&redirected);
+    let facts = crate::hands::git_facts(&redirected).unwrap();
     assert!(
         matches!(
             detect_linked_scope(&redirected, &facts),
@@ -1707,7 +1709,7 @@ fn dot_git_file_to_parent_common_dir_or_symlinked_separate_git_dir_refuses_fail_
         format!("gitdir: {}\n", link_git.display()),
     )
     .unwrap();
-    let leaf_facts = crate::hands::git_facts(&sep_wt);
+    let leaf_facts = crate::hands::git_facts(&sep_wt).unwrap();
     assert!(
         matches!(
             detect_linked_scope(&sep_wt, &leaf_facts),
@@ -1736,7 +1738,7 @@ fn dot_git_file_to_parent_common_dir_or_symlinked_separate_git_dir_refuses_fail_
     let link_holder = sep_root_canon.join("link-holder");
     symlink(&real_holder, &link_holder).unwrap();
     std::fs::write(sep_wt2.join(".git"), "gitdir: ../link-holder/nested-git\n").unwrap();
-    let mid_facts = crate::hands::git_facts(&sep_wt2);
+    let mid_facts = crate::hands::git_facts(&sep_wt2).unwrap();
     assert!(
         matches!(
             detect_linked_scope(&sep_wt2, &mid_facts),
@@ -2013,7 +2015,7 @@ fn subdirectory_refuses_a_containing_gitfile_pointed_at_shared_common() {
     let checkout = checkout_redirected_to(&pair.root, &pair.scope.common_dir);
     let subdir = checkout.join("subdir/nested");
     std::fs::create_dir_all(&subdir).unwrap();
-    let facts = crate::hands::git_facts(&subdir);
+    let facts = crate::hands::git_facts(&subdir).unwrap();
     assert_eq!(facts.git_dir, facts.common_dir);
     assert_eq!(
         detect_linked_scope(&subdir, &facts),
@@ -2034,7 +2036,7 @@ fn gitfile_to_bare_common_with_worktrees_is_refused() {
     std::fs::create_dir(bare.join("worktrees")).unwrap();
     let checkout = checkout_redirected_to(&pair.root, &bare);
     assert_eq!(
-        detect_linked_scope(&checkout, &crate::hands::git_facts(&checkout)),
+        detect_linked_scope(&checkout, &crate::hands::git_facts(&checkout).unwrap()),
         Err(ScopeRefusal::SharedGitDir { git_dir: bare })
     );
 }
@@ -2047,7 +2049,7 @@ fn gitfile_to_foreign_dot_git_without_worktrees_is_refused() {
     let git_dir = foreign.join(".git");
     let checkout = checkout_redirected_to(&pair.root, &git_dir);
     assert_eq!(
-        detect_linked_scope(&checkout, &crate::hands::git_facts(&checkout)),
+        detect_linked_scope(&checkout, &crate::hands::git_facts(&checkout).unwrap()),
         Err(ScopeRefusal::SharedGitDir { git_dir })
     );
 }

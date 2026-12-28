@@ -13,8 +13,8 @@ use crate::hands::private_common::slice2_tests::{
     commit_in_private_wt, git_ok, run_in_private_wt, LinkedPair,
 };
 
-fn not_found() -> String {
-    std::io::Error::from(rustix::io::Errno::NOENT).to_string()
+fn git_not_found() -> String {
+    "git could not start: entity not found".to_string()
 }
 
 fn scope_at(git_dir: &Path) -> GitScope {
@@ -146,7 +146,7 @@ fn a_git_that_cannot_start_refuses_the_symbolic_ref_read() {
         StoreError::CouldNotRun {
             program: program.into(),
             args: args.iter().map(ToString::to_string).collect(),
-            cause: not_found(),
+            cause: git_not_found(),
         }
     );
 }
@@ -178,7 +178,7 @@ fn a_dangling_worktrees_symlink_refuses_the_inventory() {
         other_checkout_on("git", &scope, "refs/heads/main").unwrap_err(),
         StoreError::WorktreeInventory {
             path,
-            cause: not_found(),
+            cause: std::io::Error::from(rustix::io::Errno::NOENT).to_string(),
         }
     );
 }

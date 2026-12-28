@@ -27,7 +27,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use brokkr_core::keep_refs::cited_shas;
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{
+    git_command_for, GitPinError, GitPinTrust, GitPins, HandsBoundary, Unanswered,
+};
 use brokkr_store::Store;
 use thiserror::Error;
 
@@ -38,12 +40,17 @@ pub const KEEP_PREFIX: &str = "refs/forge/keep";
 
 #[derive(Debug, Error)]
 pub enum KeepRefsError {
+    #[error("'{0}' cannot name a keep-ref: a run id here is letters, digits, '.', '_' and '-'")]
+    UnusableRunId(String),
     #[error("git {verb} failed: {detail}")]
     Git { verb: &'static str, detail: String },
     #[error(transparent)]
     Store(#[from] brokkr_store::StoreError),
-    #[error("'{0}' cannot name a keep-ref: a run id here is letters, digits, '.', '_' and '-'")]
-    UnusableRunId(String),
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
+    /// Git never started, or stalled: what it was asked is unknown.
+    #[error("git gave no answer: {0}")]
+    Unanswered(#[from] Unanswered),
 }
 
 /// What one plant did. The kept set is the plan carried out; `absent`
@@ -60,13 +67,6 @@ pub struct Planted {
     pub absent: Vec<String>,
 }
 
-fn git_io<T>(result: std::io::Result<T>, verb: &'static str) -> Result<T, KeepRefsError> {
-    result.map_err(|error| KeepRefsError::Git {
-        verb,
-        detail: error.to_string(),
-    })
-}
-
 /// The same plumbing call `anchor.rs` makes, kept local so a ref-planting
 /// failure names its own boundary instead of borrowing the anchor's.
 /// Plumbing on dedicated refs only: the index, the working tree and the
@@ -77,39 +77,9 @@ fn git_under(
     args: &[&str],
     stdin: Option<&str>,
 ) -> Result<String, KeepRefsError> {
-    use std::io::Write;
-    let out = if let Some(input) = stdin {
-        let mut child = git_io(
-            crate::anchor::spawn_piped_git(repo, boundary, args),
-            "spawn",
-        )?;
-        let mut sink = child.stdin.take().expect("piped");
-        // The batch is written BESIDE the reply, not before it. git
-        // reports on a batch while it is still reading one, so a caller
-        // that wrote the whole thing first would wedge the moment
-        // either pipe filled: git blocked writing a report nobody is
-        // reading, this blocked writing a batch git has stopped
-        // reading. `anchor.rs` can write first — its input is one
-        // commit — but a keep-ref batch grows with the exhibits a
-        // journal cites, so it is not the sort of thing to bound by
-        // hoping.
-        let (written, finished) = std::thread::scope(|scope| {
-            let writer = scope.spawn(move || sink.write_all(input.as_bytes()));
-            let finished = child.wait_with_output();
-            (writer.join(), finished)
-        });
-        let finished = git_io(finished, "wait")?;
-        // git refusing a batch closes its stdin early, so the write
-        // then fails with the pipe rather than with the reason. git's
-        // own complaint below is the better one; a failed write is news
-        // only when git was otherwise content.
-        if finished.status.success() {
-            git_io(written.expect("the batch writer does not panic"), "write")?;
-        }
-        finished
-    } else {
-        git_io(git_command_for(repo, boundary).args(args).output(), "run")?
-    };
+    let trust = GitPinTrust::from(boundary);
+    let pins = GitPins::resolve(repo, trust)?;
+    let out = crate::anchor::ask_git(git_command_for(&pins, trust).args(args), stdin)?;
     if !out.status.success() {
         return Err(KeepRefsError::Git {
             verb: "command",

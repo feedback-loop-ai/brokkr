@@ -15,6 +15,8 @@ pub(super) fn git(repo: &Path, args: &[&str]) -> String {
             "-c",
             "commit.gpgsign=false",
             "-c",
+            "maintenance.auto=false",
+            "-c",
             "user.name=Test",
             "-c",
             "user.email=test@local",

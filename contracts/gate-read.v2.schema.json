@@ -1,0 +1,109 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/gate-read.v2.json",
+  "title": "Forge gate read provenance v2 (an additive payload extension at event_schema 1)",
+  "description": "Decision 0109 rulings 5, 6 and 8, Slice 2 (#1088). Optional effect/requested provenance at event_schema 1. Adds whole-read trigger values and translated carry references to v1.",
+  "type": "object",
+  "properties": {
+    "gate_read": {
+      "$ref": "#/definitions/gate_read"
+    }
+  },
+  "definitions": {
+    "commit_id": {
+      "type": "string",
+      "pattern": "^([0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "finding_key": {
+      "type": "object",
+      "required": ["site", "id"],
+      "additionalProperties": false,
+      "properties": {
+        "site": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-z0-9][a-z0-9._-]*$"
+        }
+      }
+    },
+    "gate_read": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["mode", "trigger"],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "full" },
+            "trigger": {
+              "enum": [
+                "first_visit",
+                "unkeyed_result",
+                "clean_prior",
+                "standing_security",
+                "unplaceable_finding",
+                "outside_threshold",
+                "missing_prior_head",
+                "unreadable_git",
+                "ancestor_lost",
+                "worktree_dirty",
+                "delta_files_gt",
+                "delta_touches",
+                "delta_bytes_gt",
+                "delta_incomplete"
+              ]
+            },
+            "since_head": { "$ref": "#/definitions/commit_id" },
+            "current_head": { "$ref": "#/definitions/commit_id" },
+            "worktree_dirty": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "mode",
+            "since_head",
+            "current_head",
+            "changed_files",
+            "changed_files_total",
+            "standing_findings"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "mode": { "const": "delta" },
+            "since_head": { "$ref": "#/definitions/commit_id" },
+            "current_head": { "$ref": "#/definitions/commit_id" },
+            "changed_files": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 }
+            },
+            "changed_files_total": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "standing_findings": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/finding_key" }
+            },
+            "carried_findings": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["key"],
+                "additionalProperties": false,
+                "properties": {
+                  "key": { "$ref": "#/definitions/finding_key" },
+                  "line": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

@@ -1415,6 +1415,7 @@ fn snapshot_display_path_is_strictly_injective_against_bracketed_workspace_files
         SnapshotKey::GitCommon(PathBuf::from("config")),
         SnapshotKey::GitBranchRef(b"refs/heads/main".to_vec()),
         SnapshotKey::GitLinkTarget,
+        SnapshotKey::GitMarker(PathBuf::from("/repo/.git")),
     ];
     let rendered: std::collections::BTreeSet<PathBuf> =
         keys.iter().map(SnapshotKey::display_path).collect();
@@ -1518,7 +1519,18 @@ fn snapshot_gitdir_multiple_crlf_leading_space_dir_loose_ref_whitespace_and_non_
     let foo_diff = before_foo
         .diff(&snapshot_workspace(&wt).unwrap())
         .expect("non-pseudoref `foo` must resolve in commondir");
-    assert_eq!(foo_diff.modified, vec![PathBuf::from("[git-ref]/foo")]);
+    assert!(
+        foo_diff.modified.contains(&PathBuf::from("[git-ref]/foo")),
+        "expected [git-ref]/foo in {:?}",
+        foo_diff.modified
+    );
+    assert!(
+        !foo_diff
+            .modified
+            .contains(&PathBuf::from("[git-worktree]/foo")),
+        "non-pseudoref `foo` must not resolve in per-worktree gitdir: {:?}",
+        foo_diff.modified
+    );
 
     // 4. Exact single-space `gitdir: ` keeps a second leading space as part of `" meta"`.
     let lead_ws = dir.path().join("lead-ws");
@@ -1538,6 +1550,451 @@ fn snapshot_gitdir_multiple_crlf_leading_space_dir_loose_ref_whitespace_and_non_
     assert!(lead_diff
         .added
         .contains(&PathBuf::from("[git-worktree]/hooks/pre-commit")));
+}
+
+fn explicit_snapshot(
+    workdir: &Path,
+    checkout: &Path,
+    git_dir: &Path,
+    common_dir: &Path,
+) -> Result<WorkspaceSnapshot, SnapshotError> {
+    let scope = SnapshotGitScope::new(workdir)?.with_checkout(checkout, git_dir, common_dir)?;
+    snapshot_workspace_with_git_dirs(workdir, &[], None, Some(&scope))
+}
+
+#[test]
+fn snapshot_with_explicit_git_dirs_covers_subdir_symlinked_gitfile_and_distinct_common() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let sub = repo.join("packages/app");
+    fs::create_dir_all(&sub).unwrap();
+    init_git_repo(&repo);
+    let git_dir = repo.join(".git");
+
+    // 1. Subdirectory with explicit primary git_dir catches enclosing info/exclude edits.
+    let before = explicit_snapshot(&sub, &repo, &git_dir, &git_dir).unwrap();
+    fs::write(git_dir.join("info/exclude"), "*.blocked\n").unwrap();
+    let after = explicit_snapshot(&sub, &repo, &git_dir, &git_dir).unwrap();
+    let diff = before
+        .diff(&after)
+        .expect("enclosing info/exclude edit must diff");
+    assert!(diff.all_paths().iter().any(|p| p.ends_with("info/exclude")));
+
+    // 2. Explicit git_dirs with symlinked primary git_dir alias matches via canonicalization.
+    let git_alias = dir.path().join("git-alias");
+    symlink(&git_dir, &git_alias).unwrap();
+    let aliased = explicit_snapshot(&sub, &repo, &git_dir, &git_alias).unwrap();
+    assert_eq!(aliased.root_sha256, after.root_sha256);
+
+    let copied_git = dir.path().join("copied.git");
+    let copy = Command::new("cp")
+        .arg("-a")
+        .arg(&git_dir)
+        .arg(&copied_git)
+        .status()
+        .unwrap();
+    assert_eq!(copy.code(), Some(0));
+    let copied = explicit_snapshot(&sub, &repo, &copied_git, &copied_git).unwrap();
+    let identity_diff = after.diff(&copied).unwrap();
+    assert_ne!(after.root_sha256, copied.root_sha256);
+    assert_eq!(
+        identity_diff.modified,
+        [
+            PathBuf::from("[git-worktree]"),
+            PathBuf::from("[git-common]")
+        ]
+    );
+
+    // 3. Symlinked local `.git` markers (to gitfile, to dir, or dangling) are refused.
+    let sym_wt = dir.path().join("sym-wt");
+    fs::create_dir_all(&sym_wt).unwrap();
+    let gitfile = dir.path().join("real.gitfile");
+    fs::write(&gitfile, format!("gitdir: {}\n", git_dir.display())).unwrap();
+    symlink(&gitfile, sym_wt.join(".git")).unwrap();
+    assert!(matches!(
+        explicit_snapshot(&sym_wt, &sym_wt, &git_dir, &git_dir),
+        Err(SnapshotError::Io { path, source })
+            if path == sym_wt.canonicalize().unwrap().join(".git")
+                && source.kind() == ErrorKind::InvalidData
+    ));
+
+    let dangling_ws = dir.path().join("dangling-ws");
+    fs::create_dir_all(&dangling_ws).unwrap();
+    symlink(dir.path().join("nonexistent"), dangling_ws.join(".git")).unwrap();
+    assert!(matches!(
+        explicit_snapshot(&dangling_ws, &dangling_ws, &git_dir, &git_dir),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::InvalidData
+    ));
+
+    // 4. Distinct (git_dir, common_dir) without a `commondir` file uses linked-worktree snapshot.
+    let fake_wt = dir.path().join("fake-wt-git");
+    let fake_common = dir.path().join("fake-common-git");
+    fs::create_dir_all(&fake_wt).unwrap();
+    fs::create_dir_all(fake_common.join("info")).unwrap();
+    fs::write(fake_wt.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    fs::write(fake_common.join("info/exclude"), "v1\n").unwrap();
+    let b = explicit_snapshot(&sub, &repo, &fake_wt, &fake_common).unwrap();
+    fs::write(fake_common.join("info/exclude"), "v2\n").unwrap();
+    let a = explicit_snapshot(&sub, &repo, &fake_wt, &fake_common).unwrap();
+    assert!(b.diff(&a).is_some());
+
+    // 5. Primary checkout root (`.git` is dir), linked worktree (`.git` is regular file + commondir),
+    //    symlink-to-dir `.git`, and refusal of a missing reported common directory.
+    assert!(explicit_snapshot(&repo, &repo, &git_dir, &git_dir).is_ok());
+    let wt = dir.path().join("linked-wt");
+    add_worktree_branch(&repo, "explicit-wt", &wt, None);
+    let wt_gitfile = fs::read_to_string(wt.join(".git")).unwrap();
+    let wt_git_dir = PathBuf::from(wt_gitfile.trim().strip_prefix("gitdir: ").unwrap());
+    assert!(explicit_snapshot(&wt, &wt, &wt_git_dir, &git_dir).is_ok());
+
+    let sym_dir_ws = dir.path().join("sym-dir-ws");
+    fs::create_dir_all(&sym_dir_ws).unwrap();
+    symlink(&git_dir, sym_dir_ws.join(".git")).unwrap();
+    assert!(matches!(
+        explicit_snapshot(&sym_dir_ws, &sym_dir_ws, &git_dir, &git_dir),
+        Err(SnapshotError::Io { source, .. }) if source.kind() == ErrorKind::InvalidData
+    ));
+    let missing_common = dir.path().join("no-such-common");
+    assert!(matches!(
+        explicit_snapshot(&sub, &repo, &fake_wt, &missing_common),
+        Err(SnapshotError::Io { path, source }) if path == missing_common && source.kind() == ErrorKind::NotFound
+    ));
+}
+
+#[test]
+fn armed_snapshot_refuses_retargeted_git_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let repo = root.join("repo");
+    fs::create_dir(&repo).unwrap();
+    init_git_repo(&repo);
+    let git_dir = repo.join(".git");
+
+    let missing = root.join("missing");
+    assert!(matches!(
+        SnapshotGitScope::new(&missing),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+    let scope_at_repo = SnapshotGitScope::new(&repo).unwrap();
+    assert_eq!(scope_at_repo.workdir(), repo.as_path());
+    assert!(matches!(
+        SnapshotGitScope::new(&repo)
+            .unwrap()
+            .with_checkout(&missing, &git_dir, &git_dir),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+    assert!(matches!(
+        SnapshotGitScope::new(&repo)
+            .unwrap()
+            .with_checkout(&repo, &missing, &git_dir),
+        Err(SnapshotError::Io { path, source }) if path == missing && source.kind() == ErrorKind::NotFound
+    ));
+
+    let outside = SnapshotGitScope::new(&root)
+        .unwrap()
+        .with_checkout(&repo, &git_dir, &git_dir);
+    assert!(matches!(outside, Err(SnapshotError::Io { path, source })
+        if path == repo && source.kind() == ErrorKind::InvalidData));
+
+    let scope = SnapshotGitScope::new(&repo)
+        .unwrap()
+        .with_checkout(&repo, &git_dir, &git_dir)
+        .unwrap();
+    let wrong_workdir = snapshot_workspace_with_git_dirs(&root, &[], None, Some(&scope));
+    assert!(
+        matches!(wrong_workdir, Err(SnapshotError::Io { path, source })
+        if path == root && source.kind() == ErrorKind::InvalidData)
+    );
+
+    let moved = root.join("moved.git");
+    fs::rename(&git_dir, &moved).unwrap();
+    symlink(&moved, &git_dir).unwrap();
+    let retargeted = snapshot_workspace_with_git_dirs(&repo, &[], None, Some(&scope));
+    assert!(matches!(retargeted, Err(SnapshotError::Io { path, source })
+        if path == git_dir && source.kind() == ErrorKind::InvalidData));
+
+    fs::remove_file(&git_dir).unwrap();
+    let disappeared = snapshot_workspace_with_git_dirs(&repo, &[], None, Some(&scope));
+    assert!(
+        matches!(disappeared, Err(SnapshotError::Io { path, source })
+        if path == git_dir && source.kind() == ErrorKind::NotFound)
+    );
+
+    // Broken or non-regular commondir fails closed under explicit scope.
+    let broken = root.join("broken");
+    fs::create_dir(&broken).unwrap();
+    init_git_repo(&broken);
+    let broken_git = broken.join(".git");
+    let broken_scope = SnapshotGitScope::new(&broken)
+        .unwrap()
+        .with_checkout(&broken, &broken_git, &broken_git)
+        .unwrap();
+    fs::write(
+        broken_git.join("commondir"),
+        "missing-common
+",
+    )
+    .unwrap();
+    assert!(matches!(
+        snapshot_workspace_with_git_dirs(&broken, &[], None, Some(&broken_scope)),
+        Err(SnapshotError::Io { path, source })
+            if path == broken_git.join("commondir") && source.kind() == ErrorKind::NotFound
+    ));
+    fs::remove_file(broken_git.join("commondir")).unwrap();
+    fs::create_dir(broken_git.join("commondir")).unwrap();
+    assert!(matches!(
+        snapshot_workspace_with_git_dirs(&broken, &[], None, Some(&broken_scope)),
+        Err(SnapshotError::NotRegularFile { path }) if path == broken_git.join("commondir")
+    ));
+}
+
+#[test]
+fn explicit_snapshot_refuses_when_reported_common_dir_disagrees_with_commondir() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let wt = dir.path().join("linked");
+    let other = dir.path().join("other");
+    fs::create_dir(&repo).unwrap();
+    fs::create_dir(&other).unwrap();
+    init_git_repo(&repo);
+    init_git_repo(&other);
+    add_worktree_branch(&repo, "linked", &wt, None);
+    let app = wt.join("app");
+    fs::create_dir(&app).unwrap();
+
+    let ask = |question: &str| {
+        let out = Command::new("git")
+            .current_dir(&app)
+            .env("GIT_COMMON_DIR", other.join(".git"))
+            .args(["rev-parse", "--path-format=absolute", question])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        PathBuf::from(OsStr::from_bytes(out.stdout.strip_suffix(b"\n").unwrap()))
+    };
+    let git_dir = ask("--git-dir");
+    let common = ask("--git-common-dir");
+    assert_eq!(
+        common.canonicalize().unwrap(),
+        other.join(".git").canonicalize().unwrap()
+    );
+    assert!(matches!(
+        explicit_snapshot(&app, &wt, &git_dir, &common),
+        Err(SnapshotError::Io { path, .. }) if path == git_dir.join("commondir")
+    ));
+}
+
+#[test]
+fn explicit_snapshot_refuses_symlinked_dot_git_through_external_alias() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let store_a = root.join("store-a");
+    let store_b = root.join("store-b");
+    let repo_a = root.join("repo-a");
+    let repo_b = root.join("repo-b");
+    fs::create_dir(&repo_a).unwrap();
+    fs::create_dir(&repo_b).unwrap();
+    init_git_repo(&repo_a);
+    init_git_repo(&repo_b);
+    fs::rename(repo_a.join(".git"), &store_a).unwrap();
+    fs::rename(repo_b.join(".git"), &store_b).unwrap();
+
+    let alias_dir = root.join("alias");
+    symlink(&store_a, &alias_dir).unwrap();
+    let checkout = root.join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    symlink(&alias_dir, checkout.join(".git")).unwrap();
+
+    let err = explicit_snapshot(&checkout, &checkout, &store_a, &store_a).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::Io { ref path, ref source }
+            if path == &checkout.join(".git") && source.kind() == ErrorKind::InvalidData),
+        "expected symlinked .git refusal, got: {err:?}"
+    );
+}
+
+#[test]
+fn snapshot_whole_git_dir_catches_worktree_config_attributes_sparse_checkout_and_skips_volatile() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let app = repo.join("packages/app");
+    fs::create_dir_all(&app).unwrap();
+    init_git_repo(&repo);
+    run_git(&repo, &["config", "extensions.worktreeConfig", "true"]);
+    let git_dir = repo.join(".git");
+
+    // 1. Primary checkout: config.worktree, info/attributes, info/sparse-checkout,
+    //    worktrees/*/config.worktree, and arbitrary future git files all trigger diffs.
+    let base = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+    for (rel, body) in [
+        ("config.worktree", "[filter \"x\"]\n\tclean = cat\n"),
+        ("info/attributes", "* filter=x\n"),
+        ("info/sparse-checkout", "/*\n"),
+        (
+            "worktrees/other/config.worktree",
+            "[core]\n\tbare = false\n",
+        ),
+        ("future-git-metadata", "opaque\n"),
+    ] {
+        let target = git_dir.join(rel);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(&target, body).unwrap();
+        let after = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+        let diff = base
+            .diff(&after)
+            .unwrap_or_else(|| panic!("expected diff for primary .git/{rel}"));
+        assert!(
+            diff.all_paths()
+                .iter()
+                .any(|p| p == &PathBuf::from(format!("[git-worktree]/{rel}"))),
+            "expected [git-worktree]/{rel} in {diff:?}"
+        );
+        fs::remove_file(&target).unwrap();
+    }
+    fs::remove_dir_all(git_dir.join("worktrees")).unwrap();
+
+    // 2. Read-volatile entries (objects, index, logs, FETCH_HEAD, ORIG_HEAD, *.lock)
+    //    do not trigger false diffs.
+    fs::write(git_dir.join("index"), b"refreshed-index").unwrap();
+    fs::write(git_dir.join("index.lock"), b"transient-lock").unwrap();
+    fs::write(git_dir.join("FETCH_HEAD"), b"fetch").unwrap();
+    fs::write(git_dir.join("ORIG_HEAD"), b"orig").unwrap();
+    fs::create_dir_all(git_dir.join("objects/info")).unwrap();
+    fs::write(
+        git_dir.join("objects/info/packs"),
+        b"P pack
+",
+    )
+    .unwrap();
+    fs::create_dir_all(git_dir.join("logs")).unwrap();
+    fs::write(
+        git_dir.join("logs/HEAD"),
+        b"log line
+",
+    )
+    .unwrap();
+    fs::write(git_dir.join("refs/heads/main.lock"), b"lock").unwrap();
+    let after_volatile = explicit_snapshot(&app, &repo, &git_dir, &git_dir).unwrap();
+    assert_eq!(
+        base.diff(&after_volatile),
+        None,
+        "read-volatile git entries and *.lock files must not trigger false diff"
+    );
+
+    // 3. Linked worktree: common info/attributes and info/sparse-checkout are watched.
+    let wt = dir.path().join("linked");
+    add_worktree_branch(&repo, "linked-br", &wt, None);
+    let wt_before = snapshot_workspace(&wt).unwrap();
+    fs::write(git_dir.join("info/attributes"), "* filter=x\n").unwrap();
+    let wt_after = snapshot_workspace(&wt).unwrap();
+    let wt_diff = wt_before
+        .diff(&wt_after)
+        .expect("common info/attributes must trigger linked worktree diff");
+    assert!(
+        wt_diff
+            .added
+            .contains(&PathBuf::from("[git-common]/info/attributes")),
+        "expected [git-common]/info/attributes in {wt_diff:?}"
+    );
+
+    // 4. Shared byte-level gitfile parser matches relative, absolute, CRLF, and rejects malformed.
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: rel/git\r\n"),
+        Some(PathBuf::from("/work/rel/git"))
+    );
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: /abs/git\n"),
+        Some(PathBuf::from("/abs/git"))
+    );
+    assert_eq!(
+        parse_gitfile_target(Path::new("/work"), b"gitdir: \n"),
+        None
+    );
+    assert_eq!(parse_gitfile_target(Path::new("/work"), b"bad\n"), None);
+}
+
+#[test]
+fn snapshot_skips_nested_worktree_index_on_timestamp_refresh_and_catches_seat_created_git_files() {
+    use std::time::{Duration, SystemTime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let main = dir.path().join("main");
+    let linked = dir.path().join("linked");
+    fs::create_dir(&main).unwrap();
+    init_git_repo(&main);
+    fs::write(main.join("tracked.txt"), "hello\n").unwrap();
+    run_git(&main, &["add", "tracked.txt"]);
+    run_git(&main, &["commit", "-q", "-m", "seed"]);
+    run_git(
+        &main,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().unwrap(),
+            "-b",
+            "linked-branch",
+        ],
+    );
+
+    let git_dir = main.join(".git");
+    let nested_index = git_dir.join("worktrees/linked/index");
+    let before_bytes = fs::read(&nested_index).unwrap();
+    let base = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+
+    // Timestamp-only refresh in the linked worktree rewrites `.git/worktrees/linked/index`.
+    let tracked = fs::OpenOptions::new()
+        .write(true)
+        .open(linked.join("tracked.txt"))
+        .unwrap();
+    tracked
+        .set_modified(SystemTime::now() + Duration::from_secs(10))
+        .unwrap();
+    run_git(&linked, &["status", "--porcelain"]);
+    let after_bytes = fs::read(&nested_index).unwrap();
+    assert_ne!(
+        before_bytes, after_bytes,
+        "linked worktree status must refresh nested index bytes"
+    );
+
+    let after_refresh = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+    assert!(
+        base.diff(&after_refresh).is_none(),
+        "nested worktrees/<name>/index refresh must not trip primary guard: {:?}",
+        base.diff(&after_refresh)
+    );
+
+    // Non-index files under worktrees/<name> and seat-created commondir/config.worktree still trip.
+    for (rel, content) in [
+        (
+            "worktrees/linked/config.worktree",
+            "[core]\n\tbare = false\n",
+        ),
+        ("config.worktree", "[core]\n\tfsmonitor = true\n"),
+        ("commondir", ".\n"),
+    ] {
+        let target = git_dir.join(rel);
+        fs::write(&target, content).unwrap();
+        let mutated = explicit_snapshot(&main, &main, &git_dir, &git_dir).unwrap();
+        let diff = base
+            .diff(&mutated)
+            .unwrap_or_else(|| panic!("expected diff for {rel}"));
+        assert!(
+            diff.all_paths().iter().any(|p| p.ends_with(rel)),
+            "expected diff naming {rel}, got {:?}",
+            diff.all_paths()
+        );
+        fs::remove_file(&target).unwrap();
+    }
 }
 
 #[test]

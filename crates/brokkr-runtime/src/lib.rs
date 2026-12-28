@@ -83,6 +83,15 @@ mod envelope_builder;
 #[path = "bundle/gate_read/invocation_tests.rs"]
 mod gate_read_invocation_fixture;
 #[cfg(test)]
+#[path = "../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod git_lazy_fetch_fixture;
+#[cfg(test)]
+#[path = "../../../tests/support/git_pin_fixture.rs"]
+mod git_pin_fixture;
+#[cfg(test)]
+#[path = "../../../tests/support/git_signed_fixture.rs"]
+mod git_signed_fixture;
+#[cfg(test)]
 #[path = "../../../tests/support/journal_alias.rs"]
 mod journal_alias;
 #[cfg(test)]

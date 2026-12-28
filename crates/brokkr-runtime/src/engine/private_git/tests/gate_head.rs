@@ -35,7 +35,7 @@ fn moved_gate(fx: &LinkedFixture, label: &str, armed: bool) -> Engine {
     let (mut eng, path) =
         fx.stage_engine(label, &format!("run-{label}"), BranchPolicy::AllowDetached);
     if armed {
-        eng.begin_effect_span(true, true, false);
+        let _ = eng.begin_effect_span(true, true, false);
     }
     commit_in_wt_store(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
     eng
@@ -121,7 +121,7 @@ fn a_gate_panel_move_the_journal_refuses_is_the_engines_error() {
     let fx = LinkedFixture::new();
     let label = "panel-unjournaled";
     let (mut eng, path) = fx.stage_engine(label, label, BranchPolicy::AllowDetached);
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     fail_event(&fx.root.join(format!("{label}.db")), "effect/indeterminate");
     let commit = private_commit_prelude(&fx.wt_a, &path.join("worktrees/wt-a"), "base.txt", label);
     let succeeded = AttemptOutcome::Succeeded {
@@ -159,18 +159,21 @@ fn a_gate_only_sequence_move_the_journal_refuses_is_the_engines_error() {
     ));
 }
 
+/// A refused arm parks before start (design DD11): when the journal refuses
+/// that park, the drive ends with the journal's error, no attempt start was
+/// journaled, and no private store was staged.
 #[test]
 fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     let (mut eng, db) = malformed_gitfile_engine(&fx, "refused");
-    fail_event(&db, "effect/failed");
+    fail_event(&db, "run/parked");
 
     journal_refused(eng.drive());
 
     let events = eng.store.load(&eng.run_id).unwrap();
-    assert!(events.iter().any(|e| e.event_type == EffectStarted));
+    assert!(!events.iter().any(|e| e.event_type == EffectStarted));
     assert!(eng.private_git.is_none());
 }
 
@@ -180,13 +183,14 @@ fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
 /// without, is no changed tree at the span's end.
 #[test]
 fn a_host_staged_entry_is_no_changed_tree_for_a_span_armed_before_admission() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     std::fs::write(fx.wt_a.join("staged.txt"), "host\n").unwrap();
     git_ok(&fx.wt_a, &["add", "staged.txt"]);
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("staged.db"), "staged");
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     assert!(eng.private_git.is_none());
 
     assert!(admit_fixture_work(
@@ -286,11 +290,12 @@ fn an_unboxed_gate_that_changes_the_host_tree_beside_a_private_store_is_refused(
 /// branch is the span's moved `HEAD` though the private `HEAD` never moved.
 #[test]
 fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
+    own_engine!();
     let fx = LinkedFixture::new();
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("host-moved.db"), "host-moved");
-    eng.begin_effect_span(true, true, false);
+    let _ = eng.begin_effect_span(true, true, false);
     assert!(admit_fixture_work(&mut eng, ["e-moved", "a-moved", "work"]));
     git_ok(
         &fx.wt_a,
@@ -314,4 +319,68 @@ fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
         Some(gate_moved_head::encode(&moved))
     );
     assert_eq!(eng.checked_head_of("e-moved"), None);
+}
+
+/// A private tree the arm cannot read refuses the arm with its cause, and the
+/// arm does not wait on the same objects again for the host's. Mutation:
+/// `read_gate_start` reading the host before the private tree's refusal.
+#[test]
+fn an_arm_that_cannot_read_the_private_tree_refuses_after_one_wait() {
+    own_engine!();
+    use brokkr_hands::hands::corpus::{stall_loose_objects, stalled};
+    let fx = LinkedFixture::new();
+    let (mut eng, _) = fx.stage_engine("stalled", "run-stalled", BranchPolicy::AllowDetached);
+    stall_loose_objects(&fx.main);
+    let (armed, waited) = stalled(|| eng.begin_effect_span(true, true, false).map(drop));
+    let refused = crate::engine::heads::arm_refused_evidence(&armed.unwrap_err().into_error());
+    let unanswered = json!({"arm_refused": fx.wt_a, "cause": {"unanswered": "deadline"}});
+    assert_eq!((refused, waited), (unanswered, 1));
+}
+
+/// Admission reads the private tree again once it staged the store. One Git
+/// gives no answer of settles the admitted attempt as a refused arm with that
+/// cause, and releases its lease, before any driver starts. Mutation:
+/// `admit_in` taking a refused restage for an admission, or settling nothing.
+#[test]
+fn an_admission_that_cannot_read_the_private_tree_settles_the_attempt() {
+    own_engine!();
+    use crate::engine::broker::admission::tests::{last, Coordinated, Host};
+    use brokkr_hands::hands::corpus::{fifo, stalled};
+    let fx = LinkedFixture::new();
+    let (mut eng, _) = fx.stage_engine("restaged", "run-restaged", BranchPolicy::AllowDetached);
+    std::fs::write(fx.wt_a.join("base.txt"), "dirty\n").unwrap();
+    let blob = git_ok(&fx.main, &["rev-parse", "HEAD:base.txt"]);
+    let armed = eng.begin_effect_span(true, true, false).map(drop);
+    assert!(armed.is_ok());
+    let host = Host::new();
+    let seat = eng.bundle.seats["work"].clone();
+    let (body, _) = seat.body.selected(None).unwrap();
+    let _home = Coordinated::at(host.home());
+    let selection = crate::engine::selection::Selection::new();
+    // The tree's diff opens the blob; staging the store does not.
+    let blob = fx
+        .main
+        .join(".git/objects")
+        .join(&blob[..2])
+        .join(&blob[2..]);
+    std::fs::remove_file(&blob).unwrap();
+    fifo(&blob, 0o600);
+    let (admitted, waited) = stalled(|| {
+        let ids = ["effect", "attempt", "work"];
+        let began = (
+            std::time::Instant::now(),
+            std::time::Duration::from_secs(60),
+        );
+        eng.admit(ids, (body, false), &selection, began, &observed())
+    });
+    assert_eq!((admitted.unwrap(), waited), (false, 1));
+    let (event, payload) = last(&eng);
+    let unanswered = json!({"arm_refused": fx.wt_a, "cause": {"unanswered": "deadline"}});
+    let reason = format!("GATE-CHANGED-TREE {unanswered}");
+    let told = payload["reason"].as_str().unwrap();
+    assert_eq!(event, EffectIndeterminate);
+    assert!(told.starts_with(&reason), "{told}");
+    assert_eq!(eng.held, None);
+    let (standing, settled) = host.attempts(&fx.wt_a, &eng.run_id);
+    assert_eq!((standing.len(), settled.len()), (0, 1));
 }

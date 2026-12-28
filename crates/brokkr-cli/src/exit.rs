@@ -60,7 +60,7 @@ impl Exit {
     }
 
     /// The code `hands serve` exits with when `signal` ends it, as
-    /// `Session::remove_on_termination` asks for it. A signal number is
+    /// `Termination::observed` asks for it. A signal number is
     /// never negative; one that were would read as a failure.
     pub(crate) fn of_signal(signal: i32) -> i32 {
         u8::try_from(signal)

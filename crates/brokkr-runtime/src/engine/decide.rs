@@ -10,22 +10,23 @@ use std::path::Path;
 
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::envelope::EventType;
-use brokkr_core::findings::{bind_journaled, CheckedHead, ResidualPair};
+use brokkr_core::findings::{CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
 use brokkr_core::policy::{Outcome, RuleSeverity, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
 use brokkr_core::realms::LEGACY_REALM_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use brokkr_hands::hands::HandsBoundary;
+use brokkr_hands::hands::{GitPinError, HandsBoundary, Unanswered};
 
 use super::worktree::{
-    git_candidate_scoped, git_dirty_with_excludes_under, read_tree_with_excludes_under,
-    GitCandidate, TreeReading, Untracked,
+    git_candidate_pinned, git_candidate_scoped, read_tree_with_excludes_under_pinned, GitCandidate,
+    GitTrust, PinnedCheckout, TreeReading, Untracked,
 };
 use super::{artifact_failures, artifact_problem, phase_of, Engine, EngineError};
 use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
 use crate::phase_name;
+use crate::snapshot::pin_unanswered;
 
 /// The engine-owned record a passing verification writes into its
 /// decision's inputs, which the protected phase and ship are held to
@@ -35,6 +36,8 @@ pub(super) const VERIFIED_CANDIDATE: &str = "verified_candidate";
 /// The refusal wording when an existing repository's `HEAD` or root tree
 /// cannot be read while binding or holding a verified candidate (#1570).
 const CANDIDATE_TREE_UNREADABLE: &str = "verification candidate HEAD tree is unreadable";
+const CANDIDATE_OWNERSHIP_REFUSED: &str =
+    "verification candidate Git repository refused ownership check";
 
 /// The immutable Git candidate a verification passed: HEAD and the tree
 /// it identifies, read from a worktree with nothing uncommitted.
@@ -61,7 +64,9 @@ enum CandidateDuty {
 pub(super) enum VerifiedWitnessCheck {
     Satisfied,
     MissingWitness,
+    OwnershipRefused,
     Unreadable,
+    Unanswered(Unanswered),
     Drift { expected: VerifiedCandidate },
 }
 
@@ -69,14 +74,17 @@ pub(super) enum VerifiedWitnessCheck {
 /// (a clean commit and tree a verification can bind), [`CandidateReading::Unclean`]
 /// (a tree with something uncommitted), [`CandidateReading::Unreadable`] (an
 /// existing repository whose `HEAD` or root tree cannot be read, which fails
-/// closed), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
+/// closed), [`CandidateReading::Unanswered`] (one Git gave no answer of, which
+/// fails closed with its cause), or [`CandidateReading::NoCommit`] (no repository, an empty/unborn
 /// one, or no git), which binds nothing and is held to nothing, as
 /// `reviewed_heads` is recorded only where a repository answers.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum CandidateReading {
     Verified(VerifiedCandidate),
     Unclean,
+    OwnershipRefused,
     Unreadable,
+    Unanswered(Unanswered),
     NoCommit,
 }
 
@@ -128,8 +136,16 @@ impl Engine {
             .to_string();
         // A protected stop decides on no head (#1221, #1212).
         let checked = checked.and_then(Result::ok).flatten();
-        let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
+        let (inputs, unread) =
+            self.decision_inputs(state, (&phase, checked), seat, object, &result)?;
         let mut payload = self.ruling(&phase, &result, &inputs, object);
+        // The table rules on a ship's fail-closed facts. An unanswered Git
+        // stated none of them, so no transition is taken on them, and a row
+        // they missed is no missing row. A rule's own park keeps its reason.
+        let ruled = payload["next"].is_null() && !payload["rule_id"].is_null();
+        if let Some(error) = unread.filter(|_| !ruled) {
+            park(&mut payload, &format!("ship facts were not read: {error}"));
+        }
         self.bind_verified_candidate(state, &phase, &mut payload);
         self.record_junction_selection(&mut payload);
         self.append(EventType::TransitionDecided, payload, None)?;
@@ -169,14 +185,7 @@ impl Engine {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
             CandidateDuty::Bind => {
-                match candidate_reading(&self.repo, excludes, self.hands_boundary()) {
-                    CandidateReading::Verified(candidate) => {
-                        payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
-                    }
-                    CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
-                    CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
-                    CandidateReading::NoCommit => {}
-                }
+                apply_bind_reading(self.live_candidate_reading(excludes), payload)
             }
             CandidateDuty::Hold => self.hold_to_verified_candidate(phase, state, payload),
             CandidateDuty::None => {}
@@ -282,6 +291,8 @@ impl Engine {
             .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
         let boundary = self.hands_boundary();
         match (expected, live) {
+            (_, CandidateReading::OwnershipRefused) => VerifiedWitnessCheck::OwnershipRefused,
+            (_, CandidateReading::Unanswered(cause)) => VerifiedWitnessCheck::Unanswered(cause),
             (None, CandidateReading::NoCommit) => VerifiedWitnessCheck::Satisfied,
             (None, CandidateReading::Unreadable) => VerifiedWitnessCheck::Unreadable,
             (None, _) => VerifiedWitnessCheck::MissingWitness,
@@ -307,25 +318,15 @@ impl Engine {
     fn hold_to_verified_candidate(&self, phase: &str, state: &RunState, payload: &mut Value) {
         let check = self.check_verified_witness(phase, state, || {
             let excludes = self.verified_scratch_excludes();
-            candidate_reading(&self.repo, excludes, self.hands_boundary())
+            self.live_candidate_reading(excludes)
         });
-        match check {
-            VerifiedWitnessCheck::Satisfied => {}
-            VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
-            VerifiedWitnessCheck::MissingWitness => park(
-                payload,
-                "verified candidate witness is missing or unreadable",
-            ),
-            VerifiedWitnessCheck::Drift { .. } => park(
-                payload,
-                "candidate differs from the journaled verified HEAD/tree or is dirty",
-            ),
-        }
+        apply_witness_check(check, payload);
     }
 
     /// The inputs the table rules on: the seat's declared inputs, and
     /// over them the facts the journal computes and the repository
-    /// answers, none of which a seat may claim.
+    /// answers, none of which a seat may claim; and the refusal of a Git
+    /// that gave no answer for a ship's facts.
     fn decision_inputs(
         &self,
         state: &RunState,
@@ -333,7 +334,7 @@ impl Engine {
         seat: &Seat,
         object: &Map<String, Value>,
         result: &str,
-    ) -> Result<Map<String, Value>, EngineError> {
+    ) -> Result<(Map<String, Value>, Option<GitPinError>), EngineError> {
         // Seat-supplied facts: everything the engine owns is dropped, and
         // only the seat's DECLARED inputs survive (decision 0007) — an
         // undeclared claim never reaches the table or the journal record.
@@ -359,20 +360,21 @@ impl Engine {
             let count = state.visits.get(&visited).copied().unwrap_or(0);
             inputs.insert(format!("{VISIT_PREFIX}{visited}"), Value::from(count));
         }
-        self.repository_inputs(state, (phase, checked), &mut inputs)?;
-        Ok(inputs)
+        let unread = self.repository_inputs(state, (phase, checked), &mut inputs)?;
+        Ok((inputs, unread))
     }
 
     /// The facts the repository answers at decide time: the reviewed
     /// heads and the docs-only shortcut where a phase asks for them, and
     /// a ship's worktree and drift facts. `checked` is the protected
-    /// result's journaled checked head.
+    /// result's journaled checked head. A ship's facts Git gave no answer
+    /// for are recorded as their fail-closed ones, and the refusal returned.
     fn repository_inputs(
         &self,
         state: &RunState,
         (phase, checked): (&str, Option<CheckedHead>),
         inputs: &mut Map<String, Value>,
-    ) -> Result<(), EngineError> {
+    ) -> Result<Option<GitPinError>, EngineError> {
         let repo = self.repo.as_path();
         // The realm this repository IS, when a map named it
         // (decision 0023): repository facts are recorded under the
@@ -415,25 +417,49 @@ impl Engine {
                 .as_ref()
                 .is_some_and(|decision| self.bundle.is_protected_phase(&decision.from));
         if returned_from_review {
-            if let Some(head) = self.heads.read(repo) {
+            if let Some(head) = self.host_head() {
                 if let Some(docs_only) = self.fixes_docs_only(repo, phase, &head) {
                     inputs.insert("fixes_docs_only".into(), Value::Bool(docs_only));
                 }
             }
         }
         if local_phase == phase_name::SHIP {
-            let head = self.heads.read(repo);
-            let excludes = self.verified_scratch_excludes();
-            ship_inputs(
-                state,
-                (repo, head),
-                realm.as_deref(),
-                excludes,
-                self.hands_boundary(),
-                inputs,
-            );
+            let (read, unread) = match self.ship_reading() {
+                Ok(read) => (read, None),
+                Err(error) => ((None, true), Some(error)),
+            };
+            ship_inputs(state, read, realm.as_deref(), inputs);
+            return Ok(unread.filter(|error| pin_unanswered(error).is_some()));
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The ship's `HEAD`, and whether its worktree is dirty, which is not
+    /// asked where the `HEAD` refused.
+    fn ship_reading(&self) -> Result<(Option<String>, bool), GitPinError> {
+        let head = self.observe_host_head()?;
+        let dirty = self.ship_dirty(self.verified_scratch_excludes());
+        let dirty = dirty.map_err(|cause| GitPinError::unanswered(&self.repo, cause))?;
+        Ok((head, dirty))
+    }
+
+    /// Whether the operated worktree is dirty, read through the active
+    /// span's arm-time pin; a changed pin or unreadable tree counts as dirty
+    /// rather than clean, so a nearer planted `.git` cannot hide an edit.
+    fn ship_dirty(&self, excludes: &[String]) -> Result<bool, Unanswered> {
+        let untracked = if excludes.is_empty() {
+            Untracked::AsConfigured
+        } else {
+            Untracked::All
+        };
+        let reading = read_tree_with_excludes_under_pinned(
+            &self.repo,
+            untracked,
+            excludes,
+            self.hands_boundary(),
+            self.span_pin(),
+        );
+        reading.map(dirty_reading)
     }
 
     /// Configured scratch exclusions when the `verify` seat explicitly opts into
@@ -560,7 +586,7 @@ fn word_problem(phase: &str, seat: &Seat, state: &RunState, raw_result: &Value) 
     let word = object["result"].as_str().expect("checked above");
     let pair = ResidualPair::declared_in(&seat.inputs);
     (binds_its_word(phase, seat, state))
-        .then(|| bind_journaled(object, word, pair).err())
+        .then(|| super::verdict::bind_word(object, word, pair, seat.gate_read.is_some()).err())
         .flatten()
         .map(|refusal| format!("the seat's word was refused: {refusal}"))
 }
@@ -584,16 +610,13 @@ fn binds_its_word(phase: &str, seat: &Seat, state: &RunState) -> bool {
 
 /// A ship's facts: whether its worktrees are dirty, and whether the head
 /// drifted from the one the protected phase recorded, keyed by realm in
-/// a mapped world. `head` is the ship's own read of `repo`'s HEAD.
+/// a mapped world. `head` is the ship's own pinned read of `repo`'s HEAD.
 fn ship_inputs(
     state: &RunState,
-    (repo, head): (&Path, Option<String>),
+    (head, dirty): (Option<String>, bool),
     realm: Option<&str>,
-    excludes: &[String],
-    boundary: HandsBoundary,
     inputs: &mut Map<String, Value>,
 ) {
-    let dirty = git_dirty_with_excludes_under(repo, excludes, boundary);
     inputs.insert("dirty_worktrees".into(), Value::Bool(dirty));
     // Fail-closed: when the protected phase RECORDED heads,
     // ship always answers the drift question. A repo that
@@ -655,41 +678,107 @@ pub(super) fn docs_only_between(
 /// The candidate the worktree holds: HEAD and its tree where a commit
 /// answers, verified only if git reads the tree clean counting every
 /// untracked file, whatever the repository's own status setting hides. A
-/// status git refuses or cannot run is unclean. Check the commit and tree
-/// again after status so that a checkout during the read refuses admission.
+/// status git refuses is unclean, and one it gave no answer to is
+/// unanswered. Check the commit and tree again after status so that a checkout during the read refuses admission.
 pub(super) fn candidate_reading(
     repo: &Path,
     excludes: &[String],
     boundary: HandsBoundary,
+    pinned: Option<&PinnedCheckout>,
 ) -> CandidateReading {
-    let safe_directory = !excludes.is_empty() || boundary == HandsBoundary::Container;
+    let trust = GitTrust::for_boundary_and_excludes(boundary, excludes);
     candidate_reading_with(
-        || git_candidate_scoped(repo, safe_directory),
-        || read_tree_with_excludes_under(repo, Untracked::All, excludes, boundary),
+        || match pinned {
+            Some(pinned) => git_candidate_pinned(repo, trust, pinned),
+            None => git_candidate_scoped(repo, trust),
+        },
+        || read_tree_with_excludes_under_pinned(repo, Untracked::All, excludes, boundary, pinned),
+    )
+}
+
+impl Engine {
+    /// The live candidate read through the active span's arm-time checkout
+    /// pin: a replaced entry fails closed instead of reading a fresh `.git`.
+    pub(in crate::engine) fn live_candidate_reading(
+        &self,
+        excludes: &[String],
+    ) -> CandidateReading {
+        candidate_reading(&self.repo, excludes, self.hands_boundary(), self.span_pin())
+    }
+}
+
+/// The ship decision's reading rule: an unreadable or refused tree reading
+/// counts as dirty rather than clean, so a nearer planted `.git` or a refused
+/// pin cannot hide an edit.
+pub(super) fn dirty_reading(reading: TreeReading) -> bool {
+    matches!(
+        reading,
+        TreeReading::Dirty | TreeReading::Unrun | TreeReading::Refused
     )
 }
 
 fn candidate_reading_with(
     mut candidate: impl FnMut() -> GitCandidate,
-    status: impl FnOnce() -> TreeReading,
+    status: impl FnOnce() -> Result<TreeReading, Unanswered>,
 ) -> CandidateReading {
     let before = match candidate() {
         GitCandidate::Present { head, tree } => (head, tree),
         GitCandidate::NoCommit => return CandidateReading::NoCommit,
+        GitCandidate::OwnershipRefused => return CandidateReading::OwnershipRefused,
         GitCandidate::UnreadableTree => return CandidateReading::Unreadable,
+        GitCandidate::Unanswered(cause) => return CandidateReading::Unanswered(cause),
     };
-    if status() == TreeReading::Clean
-        && matches!(
-            candidate(),
-            GitCandidate::Present { head, tree } if head == before.0 && tree == before.1
-        )
-    {
-        CandidateReading::Verified(VerifiedCandidate {
-            head: before.0,
-            tree: before.1,
-        })
-    } else {
-        CandidateReading::Unclean
+    match status() {
+        Ok(TreeReading::Clean) => {}
+        Ok(TreeReading::Dirty | TreeReading::Refused | TreeReading::Unrun) => {
+            return CandidateReading::Unclean
+        }
+        Err(cause) => return CandidateReading::Unanswered(cause),
+    }
+    match candidate() {
+        GitCandidate::Present { head, tree } if (&head, &tree) == (&before.0, &before.1) => {
+            CandidateReading::Verified(VerifiedCandidate { head, tree })
+        }
+        GitCandidate::Unanswered(cause) => CandidateReading::Unanswered(cause),
+        GitCandidate::Present { .. }
+        | GitCandidate::NoCommit
+        | GitCandidate::OwnershipRefused
+        | GitCandidate::UnreadableTree => CandidateReading::Unclean,
+    }
+}
+
+/// The refusal wording of a candidate Git gave no answer of.
+fn candidate_unanswered(cause: &Unanswered) -> String {
+    format!("verification candidate was not read: {cause}")
+}
+
+fn apply_bind_reading(reading: CandidateReading, payload: &mut Value) {
+    match reading {
+        CandidateReading::Verified(candidate) => {
+            payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
+        }
+        CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
+        CandidateReading::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
+        CandidateReading::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        CandidateReading::Unanswered(cause) => park(payload, &candidate_unanswered(&cause)),
+        CandidateReading::NoCommit => {}
+    }
+}
+
+fn apply_witness_check(check: VerifiedWitnessCheck, payload: &mut Value) {
+    match check {
+        VerifiedWitnessCheck::Satisfied => {}
+        VerifiedWitnessCheck::OwnershipRefused => park(payload, CANDIDATE_OWNERSHIP_REFUSED),
+        VerifiedWitnessCheck::Unreadable => park(payload, CANDIDATE_TREE_UNREADABLE),
+        VerifiedWitnessCheck::Unanswered(cause) => park(payload, &candidate_unanswered(&cause)),
+        VerifiedWitnessCheck::MissingWitness => park(
+            payload,
+            "verified candidate witness is missing or unreadable",
+        ),
+        VerifiedWitnessCheck::Drift { .. } => park(
+            payload,
+            "candidate differs from the journaled verified HEAD/tree or is dirty",
+        ),
     }
 }
 
@@ -707,4 +796,4 @@ mod candidate_binding_tests;
 
 #[cfg(test)]
 #[path = "snapshot_tests.rs"]
-mod snapshot_tests;
+pub(in crate::engine) mod snapshot_tests;

@@ -9,7 +9,7 @@ fn reach(work: &std::path::Path) -> String {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     let (spec, home) = (hands::HandsSpec::default(), home.canonicalize().unwrap());
-    let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work), None);
+    let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work).unwrap(), None);
     let key = hands::StateKey::of(&work.parent().unwrap().join("state"));
     serde_json::to_string(&sealed.for_run_state(key)).unwrap()
 }
@@ -1889,4 +1889,27 @@ fn placement_inside_worktree_asks_git_ignored_and_surfaces_git_error() {
     std::fs::write(broken.join(".git"), "gitdir: /nonexistent-gitdir\n").unwrap();
     let detail = git_ignored_detail(&broken, "x").unwrap_err();
     assert!(!detail.is_empty(), "expected non-empty git failure detail");
+
+    // An operand outside the repository fails `git_ignored_detail` with `SkipError::Git`.
+    let git_detail = git_ignored_detail(&repo, "../outside").unwrap_err();
+    assert!(
+        git_detail.contains("outside repository"),
+        "expected git check-ignore refusal, got: {git_detail}"
+    );
+
+    // A primary `.git` carrying a `commondir` file fails `git_ignored_detail` with `SkipError::Pin`.
+    let pinned = dir.path().join("primary-commondir");
+    std::fs::create_dir_all(&pinned).unwrap();
+    assert!(std::process::Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&pinned)
+        .status()
+        .unwrap()
+        .success());
+    std::fs::write(pinned.join(".git/commondir"), "../other\n").unwrap();
+    let pin_detail = git_ignored_detail(&pinned, "x").unwrap_err();
+    assert!(
+        pin_detail.contains("commondir"),
+        "expected commondir pin refusal, got: {pin_detail}"
+    );
 }

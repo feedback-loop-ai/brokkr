@@ -142,6 +142,9 @@ pub(super) enum Unprovisioned {
     /// the bootstrap it was started as.
     #[error("MCP server box survey gave no closed reply")]
     Unanswered,
+    /// Git gave no answer of the worktree the attempt's boxes are built in.
+    #[error(transparent)]
+    Git(Box<hands::GitPinError>),
     /// The operator's secret store's path does not resolve to one the
     /// broker can read.
     #[error("the secret store's path does not resolve")]
@@ -170,6 +173,12 @@ pub(super) enum Unprovisioned {
     /// from, or the lease could not be extended to them (U8a2b; MB3).
     #[error(transparent)]
     Unadmitted(#[from] admission::Unadmitted),
+}
+
+impl From<hands::GitPinError> for Unprovisioned {
+    fn from(refused: hands::GitPinError) -> Self {
+        Self::Git(Box::new(refused))
+    }
 }
 
 /// Each retaining plan's share of the attempt's budget: the budget divided
@@ -347,18 +356,8 @@ impl Engine {
         let workdir = std::fs::canonicalize(self.workdir()).or(Err(Unprovisioned::Root))?;
         let repo = canonical::sha256_bytes(workdir.as_os_str().as_bytes());
         let below = [repo.as_str(), self.run_id.as_str()];
-        let names = PROTECTED_ROOT.iter().chain(&below);
-        let control = names.fold(host.home.clone(), |path, name| path.join(name));
-        let shared = Shared {
-            host: &host,
-            survey,
-            deadline,
-            control: control.join(attempt.attempt),
-            git: hands::git_facts_for(&workdir, self.hands_boundary()),
-            store: stored(&self.secrets_store_path())?,
-            workdir,
-            repo: repo.clone(),
-        };
+        let shared =
+            self.shared_context((&host, survey, deadline), workdir, &repo, &below, attempt)?;
         // The lease holds every fixed input and launch before any survey
         // spawns, the program trees once the surveys answer (U8a2b).
         let extend = |serves| sources::held_extended(self.held.as_ref(), serves, deadline, commits);
@@ -370,16 +369,42 @@ impl Engine {
             .collect::<Result<_, _>>()?;
         extend(sources::served(fixed, &plans))?;
         // Below the admitted root, from its handle, not HOME again (U8a2a).
-        let run = match &self.held {
-            Some(held) => (held.coordination.below(&below)).or(Err(Unprovisioned::Root))?,
-            None => protected(&host.home, &below)?,
-        };
+        let run = self.open_run_root(&host, &below)?;
         let pins = written(&run, &shared.control, plans)?;
         let brokers = brokers(&slots, &seals, pins);
         Ok(Some(Sealed {
             control: shared.control,
             brokers,
         }))
+    }
+
+    fn shared_context<'a>(
+        &self,
+        (host, survey, deadline): (&'a Host, Surveyor<'a>, Instant),
+        workdir: PathBuf,
+        repo: &str,
+        below: &[&str; 2],
+        attempt: &Attempt<'_>,
+    ) -> Result<Shared<'a>, Unprovisioned> {
+        let names = PROTECTED_ROOT.iter().chain(below);
+        let control = names.fold(host.home.clone(), |path, name| path.join(name));
+        Ok(Shared {
+            host,
+            survey,
+            deadline,
+            control: control.join(attempt.attempt),
+            git: hands::git_facts_for(&workdir, self.hands_boundary())?,
+            store: stored(&self.secrets_store_path())?,
+            workdir,
+            repo: repo.to_string(),
+        })
+    }
+
+    fn open_run_root(&self, host: &Host, below: &[&str; 2]) -> Result<OwnedFd, Unprovisioned> {
+        match &self.held {
+            Some(held) => (held.coordination.below(below)).or(Err(Unprovisioned::Root)),
+            None => protected(&host.home, below),
+        }
     }
 
     /// Every brokered holding of this attempt's executing model sites, each
@@ -774,4 +799,18 @@ fn sealed(dir: &OwnedFd, name: &str, record: &impl Serialize) -> Result<String, 
     let synced = file.write_all(&bytes).and_then(|()| file.sync_all());
     synced.or(Err(Unprovisioned::Write))?;
     Ok(canonical::sha256_bytes(&bytes))
+}
+
+#[cfg(test)]
+mod pin_conversion_tests {
+    use super::*;
+
+    #[test]
+    fn unprovisioned_converts_from_git_pin_error() {
+        let pin = hands::GitPinError::EntryChanged {
+            path: PathBuf::from(".git"),
+        };
+        let err: Unprovisioned = pin.into();
+        assert!(matches!(err, Unprovisioned::Git(_)));
+    }
 }

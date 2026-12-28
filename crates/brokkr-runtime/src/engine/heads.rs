@@ -12,37 +12,40 @@
 //! compared, "equal by construction", with no HEAD read of its own. A
 //! head that moves after the observation is the drift ship refuses.
 
-use std::path::Path;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::gate_moved_head::{self, MovedHead};
-use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
-use brokkr_hands::hands::{GitScope, SeatGitStore, SnapshotError, WorkspaceSnapshot};
+use brokkr_hands::hands::{
+    CanonicalPath, GitEnvironment, GitPinError, GitScope, SeatGitStore, SnapshotError, Unanswered,
+};
 
-use super::worktree::git_head_scoped;
+use crate::container::ReadOnlyStart;
+
+use super::dispatch::Dispatch;
+use super::sequence::StepAt;
+use super::worktree::{
+    arm_checkout_pin_in, git_head_pinned_trust, git_head_scoped, head_or_none, GitTrust,
+    PinnedCheckout,
+};
 use super::{Engine, EngineError};
+use crate::bundle::{ExecutableBody, SeatClass};
 
 pub(crate) mod tree;
-
-/// Container runs and opted-in verify snapshot runs scope Git trust to the
-/// exact worktree (#1570, #1571). Other runs retain Git's ownership check.
-pub(super) fn safe_directory_scoped(bundle: &crate::bundle::Bundle) -> bool {
-    bundle.boundary == Boundary::Container || crate::snapshot::verify_snapshot(bundle).is_some()
-}
 
 /// One read of the HEAD of a repository.
 #[cfg(test)]
 type ReadHead = dyn Fn(&Path) -> Option<String> + Send + Sync;
 
-/// Where the engine reads HEAD: git (strictly unscoped by default, or scoped
-/// with `-c safe.directory=<repo>` when the run opts into verify snapshotting),
-/// or a planned sequence in a test (decision 0071 ruling 2).
+/// Where the engine reads HEAD: git under its bundle's [`GitTrust`], or a
+/// planned sequence in a test (decision 0071 ruling 2).
 pub(super) enum HeadReads {
     Git {
-        safe_directory: bool,
+        trust: GitTrust,
     },
     #[cfg(test)]
     Scripted(Box<ReadHead>),
@@ -52,28 +55,32 @@ pub(super) enum HeadReads {
 impl Default for HeadReads {
     fn default() -> HeadReads {
         HeadReads::Git {
-            safe_directory: false,
+            trust: GitTrust::Ownership,
         }
     }
 }
 
 impl HeadReads {
-    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
-    /// opted-in verify snapshot runs (#1571) so gate spans and `ship` drift
-    /// checks read the same commit, keeping non-opted namespace runs strictly
-    /// unscoped.
+    /// Choose Git ownership trust for `bundle` (decision 0071 ruling 5;
+    /// decision 0162 ruling 4) so gate spans, delta dispatch checks, and `ship`
+    /// drift checks agree on the exact checkout.
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> HeadReads {
         HeadReads::Git {
-            safe_directory: safe_directory_scoped(bundle),
+            trust: GitTrust::for_bundle(bundle),
         }
     }
 
     /// The repository's HEAD at `repo`, as this seam reads it now.
     pub(super) fn read(&self, repo: &Path) -> Option<String> {
+        head_or_none(self.observe(repo))
+    }
+
+    /// [`HeadReads::read`], where a Git that gave no answer refuses.
+    pub(super) fn observe(&self, repo: &Path) -> Result<Option<String>, GitPinError> {
         match self {
-            Self::Git { safe_directory } => git_head_scoped(repo, *safe_directory),
+            Self::Git { trust } => git_head_scoped(repo, *trust),
             #[cfg(test)]
-            Self::Scripted(read) => read(repo),
+            Self::Scripted(read) => Ok(read(repo)),
         }
     }
 
@@ -95,19 +102,20 @@ type ReadTree = dyn Fn(&Path) -> Option<tree::Snapshot> + Send + Sync;
 /// Where the engine reads the tracked tree for an armed span (0071 ruling 2).
 pub(super) enum TreeReads {
     Git {
-        safe_directory: bool,
+        trust: GitTrust,
+        git: GitEnvironment,
     },
     #[cfg(test)]
     Scripted(Box<ReadTree>),
 }
 
 impl TreeReads {
-    /// Choose scoped `safe.directory` for `boundary: container` (#1570) or
-    /// opted-in verify snapshot runs (#1571) so gate-span tree reads agree
-    /// with `HeadReads`, keeping non-opted namespace runs strictly unscoped.
+    /// Choose Git ownership trust for `bundle` so gate-span tree reads agree
+    /// with [`HeadReads`] (decision 0071 ruling 5; decision 0162 ruling 4).
     pub(super) fn for_bundle(bundle: &crate::bundle::Bundle) -> Self {
         Self::Git {
-            safe_directory: safe_directory_scoped(bundle),
+            trust: GitTrust::for_bundle(bundle),
+            git: GitEnvironment::capture(),
         }
     }
 
@@ -168,6 +176,54 @@ pub(super) struct Spans {
     /// Whether the effect is the protected phase's, whose results
     /// journal the effect's observation.
     pub(super) protected: bool,
+    /// The checkout and `.git` entry identity captured when the effect span
+    /// armed, kept after the span closes so the decision that follows reads
+    /// through the same pin (every span, work spans and unboxed seats
+    /// included).
+    effect_pin: Option<SpanPin>,
+    /// The checkout and `.git` entry identity captured when the current step
+    /// span armed, so a step never overwrites the effect's own arm-time pin.
+    step_pin: Option<SpanPin>,
+}
+
+/// The arm-time checkout pin of a span: pinned, or explicitly unchecked where
+/// no repository exists. A refused arm leaves no pin; [`RefusedArm`] carries
+/// its cause to the one failing exit.
+#[derive(Debug)]
+enum SpanPin {
+    Pinned(Box<PinnedCheckout>),
+    Unchecked,
+}
+
+/// One typed arm refusal kept for the one failing exit (design DD11).
+#[derive(Debug)]
+pub(super) struct RefusedArm {
+    error: GitPinError,
+}
+
+impl RefusedArm {
+    pub(super) fn into_error(self) -> GitPinError {
+        self.error
+    }
+}
+
+/// A private zero-sized permit issued by [`Spans`] only after a successful
+/// arm; neither `Copy` nor `Clone`, so it is consumed exactly once.
+pub(super) struct ArmedSpan<T> {
+    _role: PhantomData<fn() -> T>,
+    _private: (),
+}
+
+impl<T> ArmedSpan<T> {
+    fn new() -> Self {
+        Self {
+            _role: PhantomData,
+            _private: (),
+        }
+    }
+
+    /// Consume the one-time permit at its body launch.
+    pub(super) fn consume(self) {}
 }
 
 /// Which span a head check closes.
@@ -196,6 +252,12 @@ struct HostReading {
     tree: Option<tree::Snapshot>,
 }
 
+/// What a gate's end showed against its start.
+enum GateEnd {
+    Accepted { head: Option<String> },
+    Defect(String),
+}
+
 /// An armed span retains gate head/tracked-tree readings and (under
 /// `boundary: container`) the full-tree read-only workspace snapshot
 /// independently, so a read-only `class: work` seat is guarded against tree
@@ -203,7 +265,7 @@ struct HostReading {
 #[derive(Debug, Default)]
 struct SpanStart {
     gate: Option<GateStart>,
-    container_ro: Option<Result<WorkspaceSnapshot, SnapshotError>>,
+    container_ro: Option<Result<ReadOnlyStart, SnapshotError>>,
 }
 
 impl Spans {
@@ -212,12 +274,24 @@ impl Spans {
     pub(super) fn abandon(&mut self) {
         self.effect = SpanStart::default();
         self.step = SpanStart::default();
+        self.effect_pin = None;
+        self.step_pin = None;
     }
 
     /// Abandon only the current sequence step span (e.g., when a dialect step
     /// ends before running its body).
     pub(super) fn abandon_step(&mut self) {
         self.step = SpanStart::default();
+        self.step_pin = None;
+    }
+
+    /// The pin of the span currently in force: the active step's while a
+    /// step slot is present, otherwise the effect's (kept after it closes).
+    fn active_pin(&self) -> Option<&SpanPin> {
+        match &self.step_pin {
+            Some(pin) => Some(pin),
+            None => self.effect_pin.as_ref(),
+        }
     }
 
     /// True when the effect-level gate span is currently armed.
@@ -249,21 +323,127 @@ fn reading_defect(
     start: Option<String>,
     end: &Option<String>,
     tree: Option<tree::Snapshot>,
-    end_tree: impl FnOnce(&str) -> Option<tree::Snapshot>,
-) -> Option<String> {
+    end_tree: impl FnOnce(&str) -> Result<Option<tree::Snapshot>, GitPinError>,
+) -> Result<Option<String>, GitPinError> {
     if start != *end {
-        Some(gate_moved_head::encode(&MovedHead {
+        Ok(Some(gate_moved_head::encode(&MovedHead {
             head_at_start: start,
             head_at_end: end.clone(),
-        }))
+        })))
     } else if let Some(oid) = end.as_deref() {
-        tree::defect(tree, end_tree(oid))
+        Ok(tree::defect(tree, end_tree(oid)?))
     } else {
-        None
+        Ok(None)
     }
 }
 
+pub(super) fn arm_refused_evidence(error: &GitPinError) -> serde_json::Value {
+    pin_error_evidence_value(error.clone(), ObservationStage::Arm)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum ObservationStage {
+    Arm,
+    Close,
+}
+
+impl ObservationStage {
+    fn budget(self, path: &Path) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_budget(path),
+            Self::Close => tree::encode_direction_manifest_too_large(path),
+        }
+    }
+
+    fn index_precondition(self, path: &CanonicalPath) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_precondition(path),
+            Self::Close => tree::encode_non_regular_index(path),
+        }
+    }
+
+    fn io(self, path: &CanonicalPath, errno: Option<i32>) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_resolution(path, errno),
+            Self::Close => tree::tree_unreadable_value(tree::Unreadable::End),
+        }
+    }
+
+    fn unanswered(self, repository: &CanonicalPath, cause: &Unanswered) -> serde_json::Value {
+        match self {
+            Self::Arm => tree::encode_arm_unanswered(repository, cause),
+            Self::Close => tree::encode_close_unanswered(repository, cause),
+        }
+    }
+}
+
+/// The one projection of a pin error to its typed evidence. Only a budget, the
+/// index precondition and an I/O failure read differently at each stage.
+fn pin_error_evidence_value(error: GitPinError, stage: ObservationStage) -> serde_json::Value {
+    use brokkr_hands::hands::Decision0164Kind;
+    match error {
+        GitPinError::Arm(refusal) => tree::encode_arm_refused(&refusal),
+        GitPinError::PrimaryCommonDir { path } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::PrimaryCommonDir.name())
+        }
+        GitPinError::WorktreeConfigEnabled { path } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::WorktreeConfigEnabled.name())
+        }
+        GitPinError::UnresolvableEntry { path, .. } => {
+            tree::encode_arm_decision(&path, Decision0164Kind::UnresolvableEntry.name())
+        }
+        GitPinError::EntryChanged { path } => tree::encode_entry_changed(&path),
+        GitPinError::DirectionChanged { path } => tree::encode_direction_changed(&path),
+        GitPinError::NearerGit { path } => tree::encode_nearer_git(&path),
+        GitPinError::CloseQuestion {
+            repository,
+            question,
+            cause,
+            diagnostic,
+        } => tree::encode_close_question(
+            repository.as_path(),
+            question,
+            &cause,
+            diagnostic.as_deref(),
+        ),
+        GitPinError::DirectionManifestTooLarge { path, .. }
+        | GitPinError::DirectionEntryTooLarge { path, .. }
+        | GitPinError::DirectionManifestBytesTooLarge { path, .. } => stage.budget(&path),
+        GitPinError::NonRegularIndex { path } => stage.index_precondition(&path),
+        GitPinError::Io { path, errno, .. } => stage.io(&path, errno),
+        GitPinError::Unanswered { repository, cause } => stage.unanswered(&repository, &cause),
+    }
+}
+
+pub(super) fn pin_error_evidence(error: GitPinError, stage: ObservationStage) -> String {
+    let value = pin_error_evidence_value(error, stage);
+    format!(
+        "{} {}",
+        brokkr_core::gate_moved_head::TREE_PREFIX,
+        serde_json::to_string(&value).expect("gate evidence always serializes")
+    )
+}
+
 impl Engine {
+    /// Park a refused arm before the attempt's start is journaled.
+    pub(super) fn park_refused_arm(&mut self, error: &GitPinError) -> Result<(), EngineError> {
+        let evidence = arm_refused_evidence(error);
+        let reason = brokkr_core::gate_moved_head::TREE_PREFIX;
+        self.park_with_evidence(&brokkr_core::park::Park::ruled(reason), evidence)
+    }
+
+    /// Settle a refused arm after start, preserving the indeterminate reason.
+    pub(super) fn settle_refused_arm(
+        &mut self,
+        effect_id: &str,
+        attempt_id: Option<String>,
+        error: &GitPinError,
+    ) -> Result<(), EngineError> {
+        let reason = pin_error_evidence(error.clone(), ObservationStage::Arm);
+        self.append_gate_defect(effect_id, attempt_id, &reason)?;
+        Ok(())
+    }
+
     /// The staged private Git store the engine's head reads follow: none
     /// where no boxed attempt staged one, or where head reads are test
     /// scripts rather than real Git reads.
@@ -275,23 +455,51 @@ impl Engine {
         }
     }
 
+    /// Read the host repository's HEAD through the active span's arm-time
+    /// checkout pin, or unpinned where the span met no repository.
+    pub(in crate::engine) fn host_head(&self) -> Option<String> {
+        head_or_none(self.observe_host_head())
+    }
+
+    /// [`Engine::host_head`], where a pin that refuses, or a Git that gave
+    /// no answer, refuses with its cause.
+    pub(in crate::engine) fn observe_host_head(&self) -> Result<Option<String>, GitPinError> {
+        match &self.heads {
+            HeadReads::Git { .. } => match self.span_pin() {
+                Some(pinned) => match &self.trees {
+                    TreeReads::Git { trust, .. } => {
+                        git_head_pinned_trust(&self.repo, *trust, pinned)
+                    }
+                    #[cfg(test)]
+                    TreeReads::Scripted(_) => Ok(None),
+                },
+                None => self.heads.observe(&self.repo),
+            },
+            #[cfg(test)]
+            HeadReads::Scripted(_) => self.heads.observe(&self.repo),
+        }
+    }
+
     /// Read the active repository HEAD: when a boxed attempt holds a staged
     /// private Git store (and head reads are real Git reads, not test scripts),
     /// inspect the private store's HEAD so sequence gate checks observe
     /// in-attempt work commits and catch gate commits before promotion.
-    fn current_head(&self) -> Option<String> {
+    fn current_head(&self) -> Result<Option<String>, GitPinError> {
         match self.read_private() {
-            Some((_, store)) => store.read_head(),
-            None => self.heads.read(&self.repo),
+            Some((_, store)) => Ok(store.read_head()),
+            None => self.observe_host_head(),
         }
     }
 
     /// The host repository's tracked tree, whatever store is staged.
-    fn host_tree(&self) -> Option<tree::Snapshot> {
+    pub(in crate::engine) fn host_tree(&self) -> Result<Option<tree::Snapshot>, GitPinError> {
         match &self.trees {
-            TreeReads::Git { safe_directory } => tree::read(&self.repo, *safe_directory),
+            TreeReads::Git { trust, .. } => match self.span_pin() {
+                Some(pinned) => tree::read_pinned(&self.repo, *trust, pinned),
+                None => tree::read(&self.repo, *trust),
+            },
             #[cfg(test)]
-            TreeReads::Scripted(read) => read(&self.repo),
+            TreeReads::Scripted(read) => Ok(read(&self.repo)),
         }
     }
 
@@ -299,30 +507,34 @@ impl Engine {
     /// unboxed seat's moved host `HEAD` or changed host tree is checked
     /// against; none where no private store is staged, as the span's own
     /// reading is then the host's.
-    fn read_host_beside_private(&self) -> Option<HostReading> {
-        self.read_private()?;
-        let head = self.heads.read(&self.repo);
-        let tree = head.as_ref().and_then(|_| self.host_tree());
-        Some(HostReading { head, tree })
+    fn read_host_beside_private(&self) -> Result<Option<HostReading>, GitPinError> {
+        if self.read_private().is_none() {
+            return Ok(None);
+        }
+        let head = self.observe_host_head()?;
+        let tree = head.as_ref().map(|_| self.host_tree());
+        let tree = tree.transpose()?.flatten();
+        Ok(Some(HostReading { head, tree }))
     }
 
     /// Read the active tracked tree snapshot: when a boxed attempt holds a
     /// staged private Git store (and tree reads are real Git reads, not test
     /// scripts), read against the private store's index and objects so files
     /// added and committed by earlier work steps are tracked by gate checks.
-    fn current_tree(&self, head_oid: &str) -> Option<tree::Snapshot> {
-        // A delta gate read refuses active content filters (#1088), so a
-        // filtered tree never passes as unchanged.
-        if self.active_gate_read.is_some() {
-            use super::gate_read::{check_content_filters, GitTrust};
-            check_content_filters(&self.repo, GitTrust::for_bundle(&self.bundle)).ok()?;
-        }
-        if let (TreeReads::Git { safe_directory }, Some((scope, store))) =
+    /// None where nothing reads as a tree there; a Git that gave no answer
+    /// refuses with its cause.
+    fn current_tree(&self, head_oid: &str) -> Result<Option<tree::Snapshot>, GitPinError> {
+        if let (TreeReads::Git { trust, git }, Some((scope, store))) =
             (&self.trees, &self.private_git)
         {
-            let index_bytes = store.read_worktree_index()?;
-            let objects_dir = store.verified_objects_dir()?;
+            let Some((index_bytes, objects_dir)) = store
+                .read_worktree_index()
+                .zip(store.verified_objects_dir())
+            else {
+                return Ok(None);
+            };
             let ctx = tree::PrivateTreeContext {
+                program: git.program().to_os_string(),
                 git_dir: &scope.git_dir,
                 common_dir: &scope.common_dir,
                 work_tree: &scope.workspace,
@@ -330,16 +542,72 @@ impl Engine {
                 objects_dir: &objects_dir,
                 head_oid,
             };
-            return tree::read_private(&ctx, *safe_directory);
+            return tree::read_private(&ctx, *trust);
         }
         self.host_tree()
     }
 
-    fn read_gate_start(&self) -> GateStart {
-        let head = self.current_head();
-        let tree = head.as_deref().and_then(|oid| self.current_tree(oid));
-        let host = self.read_host_beside_private();
-        GateStart { head, tree, host }
+    /// The arm-time checkout pin for the span about to start, armed for
+    /// every span so a close-time reader can refuse a replaced `.git`; a
+    /// repository entry that exists but cannot be pinned refuses, so a later
+    /// swap cannot close unchecked.
+    fn arm_span_checkout(&self) -> Result<SpanPin, RefusedArm> {
+        match &self.trees {
+            TreeReads::Git { trust, git } => match arm_checkout_pin_in(&self.repo, *trust, git) {
+                Ok(Some(pinned)) => Ok(SpanPin::Pinned(Box::new(pinned))),
+                Ok(None) => Ok(SpanPin::Unchecked),
+                Err(error) => Err(RefusedArm { error }),
+            },
+            #[cfg(test)]
+            TreeReads::Scripted(_) => Ok(SpanPin::Unchecked),
+        }
+    }
+
+    /// The active span's arm-time checkout pin, for every close-time reader
+    /// to route through; none where no span is armed or the span met no
+    /// repository.
+    pub(in crate::engine) fn span_pin(&self) -> Option<&PinnedCheckout> {
+        match self.spans.active_pin()? {
+            SpanPin::Pinned(pinned) => Some(pinned),
+            SpanPin::Unchecked => None,
+        }
+    }
+
+    /// Run the DD6 close check at the first return from settled work to a
+    /// host read: a changed pin settles one indeterminate event with its
+    /// typed close evidence and returns false so no host read follows
+    /// (design DD11).
+    pub(super) fn check_close_before_host(
+        &mut self,
+        effect_id: &str,
+        attempt_id: &str,
+    ) -> Result<bool, EngineError> {
+        let Some(error) = self.span_pin().and_then(|pin| pin.verify_entry().err()) else {
+            return Ok(true);
+        };
+        let reason = pin_error_evidence(error, ObservationStage::Close);
+        self.append_gate_defect(effect_id, Some(attempt_id.to_string()), &reason)?;
+        Ok(false)
+    }
+
+    /// The active span's arm-time checkout pin cloned for a panel span's
+    /// open or close read (design DD11, DD6); none where no repository is
+    /// pinned.
+    pub(super) fn active_checkout_pin(&self) -> Option<PinnedCheckout> {
+        self.span_pin().cloned()
+    }
+
+    /// A gate's start readings. A `HEAD` or a tree Git gave no answer for
+    /// refuses the arm: no end could be compared with it.
+    fn read_gate_start(&self) -> Result<GateStart, GitPinError> {
+        let head = self.current_head()?;
+        let tree = head.as_deref().map(|oid| self.current_tree(oid));
+        let tree = tree.transpose()?.flatten();
+        // The close is a defect on an unread tree before it looks at a host.
+        let unread = head.is_some() && tree.is_none();
+        let host = (!unread).then(|| self.read_host_beside_private());
+        let host = host.transpose()?.flatten();
+        Ok(GateStart { head, tree, host })
     }
 
     /// Re-read the armed effect span's start tree once admission has staged
@@ -350,10 +618,11 @@ impl Engine {
     /// disagree on a tree no seat touched. The start head is kept: a private
     /// `HEAD` that differs from it is the end check's moved head. The host
     /// reading the span was armed with is kept too, as the host's own start
-    /// reading, which an unboxed seat's moves are checked against.
-    pub(super) fn restage_effect_tree(&mut self) {
+    /// reading, which an unboxed seat's moves are checked against. A tree Git
+    /// gave no answer for refuses the arm, whose spans the caller abandons.
+    pub(super) fn restage_effect_tree(&mut self) -> Result<(), GitPinError> {
         if self.private_git.is_none() {
-            return;
+            return Ok(());
         }
         // The gate is taken out while the private store is read, so it is
         // held once and put back whole, untouched where it read no head.
@@ -365,9 +634,9 @@ impl Engine {
         }) = gate
         else {
             self.spans.effect.gate = gate;
-            return;
+            return Ok(());
         };
-        let tree = self.current_tree(&head);
+        let tree = self.current_tree(&head)?;
         let staged = self.read_private().is_some();
         let host = host.or(staged.then_some(HostReading {
             head: Some(head.clone()),
@@ -378,14 +647,25 @@ impl Engine {
             tree,
             host,
         });
+        Ok(())
     }
 
-    fn read_container_ro_start(&self) -> Result<WorkspaceSnapshot, SnapshotError> {
+    /// Workspace-relative path of this run's Markdown ledger when the run-local
+    /// state lives inside `workdir` (decision 0071 ruling 5; decision 0162 ruling 2).
+    pub(crate) fn container_ro_ledger(&self, workdir: &Path) -> Option<PathBuf> {
+        let run_local = self.run_local();
+        let rel_state = run_local.strip_prefix(workdir).ok().or_else(|| {
+            let resolved = std::fs::canonicalize(workdir).ok()?;
+            run_local.strip_prefix(&resolved).ok()
+        })?;
+        Some(crate::places::ledger_path(rel_state, &self.run_id))
+    }
+
+    fn read_container_ro_start(&self) -> Result<ReadOnlyStart, SnapshotError> {
         let workdir = self.workdir();
         let excludes = self.container_ro_excludes(&workdir);
-        let state = Path::new(crate::places::FOLDER).join(crate::places::STATE);
-        let ledger = crate::places::ledger_path(&state, &self.run_id);
-        crate::container::snapshot_for_ro_guard(&workdir, &excludes, Some(&ledger))
+        let ledger = self.container_ro_ledger(&workdir);
+        crate::container::snapshot_for_ro_guard(workdir, excludes, ledger)
     }
 
     /// Arm the container guard after the engine publishes its gate-read patch.
@@ -394,30 +674,83 @@ impl Engine {
     }
 
     /// Begin an effect: every earlier observation is spent, the effect's
-    /// span reads its start head and tree when `armed`, arms full-tree
-    /// read-only hashing when `container_ro`, and `protected` says whether
-    /// its results journal the effect's observation.
-    pub(super) fn begin_effect_span(&mut self, armed: bool, protected: bool, container_ro: bool) {
+    /// slot is installed before any gate or container read, and a private
+    /// permit is issued only for a successful arm.
+    pub(super) fn begin_effect_span<'a>(
+        &mut self,
+        armed: bool,
+        protected: bool,
+        container_ro: bool,
+    ) -> Result<ArmedSpan<Dispatch<'a>>, RefusedArm> {
         self.spans = Spans {
-            effect: SpanStart {
-                gate: armed.then(|| self.read_gate_start()),
-                container_ro: container_ro.then(|| self.read_container_ro_start()),
-            },
             protected,
             ..Spans::default()
         };
+        self.spans.effect_pin = Some(self.arm_span_checkout()?);
+        let gate = match armed.then(|| self.read_gate_start()).transpose() {
+            Ok(gate) => gate,
+            Err(error) => {
+                self.spans.abandon();
+                return Err(RefusedArm { error });
+            }
+        };
+        let container_ro = container_ro.then(|| self.read_container_ro_start());
+        self.spans.effect = SpanStart { gate, container_ro };
+        Ok(ArmedSpan::new())
     }
 
     /// Begin a sequence step: the previous span's own observation is
-    /// spent, the effect's is not, and a `gate` step reads its start head and
-    /// tree while any read-only step under `boundary: container` arms full-tree
-    /// read-only hashing.
-    pub(super) fn begin_step_span(&mut self, gate: bool, container_ro: bool) {
+    /// spent, the effect's is not, the step slot is installed before any
+    /// gate or container read, and a private permit is issued only for a
+    /// successful arm, leaving the effect's pin intact.
+    pub(super) fn begin_step_span<'a>(
+        &mut self,
+        gate: bool,
+        container_ro: bool,
+    ) -> Result<ArmedSpan<StepAt<'a>>, RefusedArm> {
         self.spans.observed = None;
-        self.spans.step = SpanStart {
-            gate: gate.then(|| self.read_gate_start()),
-            container_ro: container_ro.then(|| self.read_container_ro_start()),
+        self.spans.abandon_step();
+        self.spans.step_pin = Some(self.arm_span_checkout()?);
+        let gate = match gate.then(|| self.read_gate_start()).transpose() {
+            Ok(gate) => gate,
+            Err(error) => {
+                self.spans.abandon_step();
+                return Err(RefusedArm { error });
+            }
         };
+        let container_ro = container_ro.then(|| self.read_container_ro_start());
+        self.spans.step = SpanStart { gate, container_ro };
+        Ok(ArmedSpan::new())
+    }
+
+    /// Arm the effect's one observation source, and its covering when it has
+    /// a gate. Every protected effect has exactly one observation source
+    /// (decision 0109 ruling 7, fix round 0109a1r3): a sequence with a gate
+    /// step observes through its gate steps' own spans, and any other
+    /// protected effect, a sequence of work steps included, is a checked
+    /// span of its own, whatever its class. Only a gate records `covered`: a
+    /// sequence's gate steps from their own spans, an all-gate body from the
+    /// effect's. Covering is armed only for an effect with a gate body or a
+    /// gate step (fix round 0109a1r4, K3), so a work-only protected effect
+    /// journals its `checked_head` and no `covered`.
+    pub(super) fn arm_observation<'a>(
+        &mut self,
+        body: &ExecutableBody<'_>,
+        gate_effect: bool,
+        protected: bool,
+        container_ro: bool,
+    ) -> Result<ArmedSpan<Dispatch<'a>>, RefusedArm> {
+        let gate_steps = matches!(body, ExecutableBody::Sequence { steps }
+            if steps.iter().any(|step| step.class == SeatClass::Gate));
+        let permit = self.begin_effect_span(
+            gate_effect || (protected && !gate_steps),
+            protected,
+            container_ro,
+        )?;
+        self.covering =
+            (gate_effect || gate_steps).then(|| super::verdict::Covering::of(protected));
+        self.observe_active_gate_read_cleanliness();
+        Ok(permit)
     }
 
     /// The accepted head of `effect_id`'s latest span, if that span was
@@ -442,54 +775,95 @@ impl Engine {
             Span::Effect => std::mem::take(&mut self.spans.effect),
             Span::Step => std::mem::take(&mut self.spans.step),
         };
-        let observation = match armed.gate {
-            Some(GateStart {
-                head: start,
-                tree,
-                host,
-            }) => {
-                let end = self.current_head();
-                if let Some(reason) = self.gate_defect(start, &end, tree) {
-                    return Some(reason);
-                }
-                if let Some(reason) = self.host_defect(host) {
-                    return Some(reason);
-                }
-                Some(Observed {
-                    effect_id: effect_id.to_string(),
-                    head: end,
-                })
-            }
-            None => None,
+        if span == Span::Effect {
+            self.spans.step_pin = None;
+        }
+        let (defect, observation) = match self.verify_span_pin(span) {
+            Some(reason) => (Some(reason), None),
+            None => self.check_armed_gate(armed, effect_id),
         };
-        if let Some(before) = armed.container_ro {
-            let after = self.read_container_ro_start();
-            if let Some(reason) = crate::container::encode_ro_tree_defect(before, after) {
-                return Some(reason);
+        if defect.is_none() {
+            if let Some(observed) = observation {
+                self.spans.checked = Some(observed.clone());
+                self.spans.observed = Some(observed);
             }
         }
-        if let Some(observed) = observation {
-            self.spans.checked = Some(observed.clone());
-            self.spans.observed = Some(observed);
+        if span == Span::Step {
+            self.spans.step_pin = None;
         }
-        None
+        defect
     }
 
-    fn gate_defect(
+    fn verify_span_pin(&self, span: Span) -> Option<String> {
+        let pin = match span {
+            Span::Effect => self.spans.effect_pin.as_ref(),
+            Span::Step => self.spans.step_pin.as_ref(),
+        };
+        match pin {
+            Some(SpanPin::Pinned(pinned)) => pinned
+                .verify_entry()
+                .err()
+                .map(|error| pin_error_evidence(error, ObservationStage::Close)),
+            Some(SpanPin::Unchecked) | None => None,
+        }
+    }
+
+    fn check_armed_gate(
         &self,
-        start: Option<String>,
-        end: &Option<String>,
-        tree: Option<tree::Snapshot>,
-    ) -> Option<String> {
-        reading_defect(start, end, tree, |oid| self.current_tree(oid))
+        armed: SpanStart,
+        effect_id: &str,
+    ) -> (Option<String>, Option<Observed>) {
+        let mut defect = None;
+        let mut observation = None;
+        if let Some(start) = armed.gate {
+            match self.close_gate(start) {
+                GateEnd::Defect(reason) => defect = Some(reason),
+                GateEnd::Accepted { head } => {
+                    observation = Some(Observed {
+                        effect_id: effect_id.to_string(),
+                        head,
+                    });
+                }
+            }
+        }
+        if defect.is_none() {
+            defect = armed
+                .container_ro
+                .and_then(crate::container::check_ro_guard);
+        }
+        (defect, observation)
+    }
+
+    /// What a gate's end shows against its `start`. A reading Git gave no
+    /// answer for is a defect with its cause.
+    fn close_gate(&self, start: GateStart) -> GateEnd {
+        self.gate_end(start).unwrap_or_else(|error| {
+            GateEnd::Defect(pin_error_evidence(error, ObservationStage::Close))
+        })
+    }
+
+    /// [`Engine::close_gate`]'s readings: the host is read only once the
+    /// span's own reading holds, and nothing after one Git gave no answer
+    /// for.
+    fn gate_end(&self, start: GateStart) -> Result<GateEnd, GitPinError> {
+        let head = self.current_head()?;
+        let end_tree = |oid: &str| self.current_tree(oid);
+        let own = reading_defect(start.head, &head, start.tree, end_tree)?;
+        let defect = match own {
+            Some(reason) => Some(reason),
+            None => self.host_defect(start.host)?,
+        };
+        Ok(defect.map_or(GateEnd::Accepted { head }, GateEnd::Defect))
     }
 
     /// The host's moved `HEAD` or changed tree since `start`, the host
     /// reading taken beside a private store: what an unboxed seat did to
     /// the host `.git`, which the private store's reading cannot see.
-    fn host_defect(&self, start: Option<HostReading>) -> Option<String> {
-        let start = start?;
-        let end = self.heads.read(&self.repo);
+    fn host_defect(&self, start: Option<HostReading>) -> Result<Option<String>, GitPinError> {
+        let Some(start) = start else {
+            return Ok(None);
+        };
+        let end = self.observe_host_head()?;
         reading_defect(start.head, &end, start.tree, |_| self.host_tree())
     }
 
@@ -528,3 +902,7 @@ impl Engine {
             .map(Some)
     }
 }
+
+#[cfg(test)]
+#[path = "direction_tests.rs"]
+mod direction_tests;

@@ -312,6 +312,7 @@ fn unadmitted(refusal: Unadmitted) -> EvidenceError {
         Unadmitted::Identity(unknown) => EvidenceError::Refused(Box::new(unknown)),
         Unadmitted::Unrooted(unrooted) => EvidenceError::Refused(Box::new(unrooted)),
         Unadmitted::PrivateGit(err) => EvidenceError::Refused(Box::new(err)),
+        Unadmitted::Git(unobserved) => EvidenceError::Refused(unobserved),
     }
 }
 

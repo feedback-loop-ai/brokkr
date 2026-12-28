@@ -489,6 +489,19 @@ fn every_internal_refusal_keeps_its_cause_or_its_words() {
     );
 }
 
+#[test]
+fn an_unanswered_git_question_keeps_its_own_words() {
+    let at = std::env::temp_dir();
+    let unobserved = brokkr_hands::hands::GitPinError::Unanswered {
+        repository: brokkr_hands::hands::CanonicalPath::of(&at).unwrap(),
+        cause: brokkr_hands::hands::Unanswered::Deadline,
+    };
+    assert_eq!(
+        unadmitted(unobserved.clone().into()).to_string(),
+        unobserved.to_string()
+    );
+}
+
 /// 1020b: each new refusal states its case in the operator's words.
 #[test]
 fn the_new_refusals_keep_their_words() {

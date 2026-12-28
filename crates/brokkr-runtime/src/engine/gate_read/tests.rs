@@ -22,6 +22,34 @@ use repo_fixture::{commit_file, git, submodule_heads};
 
 use crate::gate_read_invocation_fixture::single_invocation;
 
+fn plan_for_request(
+    repo: &Path,
+    trust: GitTrust,
+    events: &[EventEnvelope],
+    phase: &str,
+    policy: &GateReadPolicy,
+) -> GateReadPlan {
+    super::plan_for_request(repo, trust, events, (phase, None), policy)
+}
+
+fn observe_git_diff(repo: &Path, prior_head: Option<&str>, trust: GitTrust) -> GitDiffObservation {
+    let mut objects = objects::ObjectReader::new(repo, trust);
+    super::observe_git_diff(repo, prior_head, trust, &mut objects)
+}
+
+fn is_worktree_clean(repo: &Path, trust: GitTrust) -> bool {
+    worktree_clean(repo, trust) == Ok(true)
+}
+
+fn write_patch_summary(
+    repo: &Path,
+    trust: GitTrust,
+    plan: &GateReadPlan,
+    path: &Path,
+) -> Result<(), GateReadPatchError> {
+    super::write_patch_summary(repo, trust, plan, &[], path)
+}
+
 fn init_repo_on_main() -> (tempfile::TempDir, PathBuf, String) {
     let dir = canonical_tempdir();
     let repo = dir.path().join("repo");
@@ -61,7 +89,10 @@ fn env_with_prior_verdict(phase: &str, head: &str) -> Vec<brokkr_core::EventEnve
         gate_event(
             2,
             EventType::EffectSucceeded,
-            json!({"effect_id": "e0", "result": {"result": "residual", "checked_head": head, "findings": []}}),
+            json!({"effect_id": "e0", "result": {"result": "residual", "checked_head": head, "covered": {"kind": "head", "head": head, "dirty": false}, "findings": [{
+                "id": "base", "site": "d".repeat(64), "file": "base.txt", "line": 1,
+                "summary": "standing", "severity": "low", "security": false
+            }]}}),
         ),
         gate_event(
             3,
@@ -90,9 +121,9 @@ fn gate_read_git_scopes_only_the_exact_container_checkout() {
     for boundary in [Boundary::Namespace, Boundary::Harness, Boundary::Open] {
         bundle.boundary = boundary;
         let trust = GitTrust::for_bundle(&bundle);
-        assert!(scopes(git_cmd(&alias, trust)).is_empty());
+        assert!(scopes(git_cmd(&alias, trust).unwrap()).is_empty());
         assert_eq!(
-            scopes(preflight_git(&alias, trust)),
+            scopes(preflight_git(&alias, trust).unwrap()),
             [alias.clone(), repo.clone()]
         );
     }
@@ -105,14 +136,95 @@ fn gate_read_git_scopes_only_the_exact_container_checkout() {
     std::os::unix::fs::symlink(&repo, &wildcard).unwrap();
     for build in [git_cmd, preflight_git] {
         assert_eq!(
-            scopes(build(&alias, trust)).as_slice(),
+            scopes(build(&alias, trust).unwrap()).as_slice(),
             std::slice::from_ref(&repo)
         );
         assert_eq!(
-            scopes(build(&nested, trust)).as_slice(),
+            scopes(build(&nested, trust).unwrap()).as_slice(),
             std::slice::from_ref(&repo)
         );
-        assert!(scopes(build(&wildcard, trust)).is_empty());
+        assert!(scopes(build(&wildcard, trust).unwrap()).is_empty());
+    }
+}
+
+#[test]
+fn gate_read_git_hardens_every_trust_path() {
+    let (_dir, repo, _) = init_repo_on_main();
+    for trust in [
+        GitTrust::Ownership,
+        GitTrust::VerifySnapshot,
+        GitTrust::Container,
+    ] {
+        for command in [
+            git_cmd(&repo, trust).unwrap(),
+            preflight_git(&repo, trust).unwrap(),
+            objects::ObjectReader::new(&repo, trust).command().unwrap(),
+        ] {
+            let args: Vec<&str> = command.get_args().filter_map(|arg| arg.to_str()).collect();
+            for flag in [
+                "safe.bareRepository=explicit",
+                "core.quotePath=true",
+                "color.ui=false",
+                "color.diff=false",
+                "color.status=false",
+                "diff.algorithm=myers",
+                "diff.context=3",
+                "diff.ignoreSubmodules=none",
+                "diff.indentHeuristic=true",
+                "diff.interHunkContext=0",
+                "diff.mnemonicPrefix=false",
+                "diff.noprefix=false",
+                "diff.orderFile=/dev/null",
+                "diff.relative=false",
+                "diff.renames=false",
+                "diff.suppressBlankEmpty=false",
+                "status.renames=false",
+                "status.showUntrackedFiles=normal",
+                "core.hooksPath=/dev/null",
+                "core.fsmonitor=false",
+                "core.useBuiltinFSMonitor=false",
+                "core.useReplaceRefs=false",
+            ] {
+                assert!(args.contains(&flag), "missing {flag} in {args:?}");
+            }
+            let envs: Vec<_> = command.get_envs().collect();
+            assert!(
+                envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))),
+                "missing GIT_CONFIG_NOSYSTEM=1 in {envs:?}"
+            );
+            assert!(
+                envs.contains(&(
+                    OsStr::new("GIT_CONFIG_GLOBAL"),
+                    Some(OsStr::new("/dev/null"))
+                )),
+                "missing GIT_CONFIG_GLOBAL=/dev/null in {envs:?}"
+            );
+            for (key, _) in &envs {
+                let bytes = key.as_encoded_bytes();
+                if bytes.starts_with(b"GIT_") {
+                    assert!(
+                        matches!(
+                            bytes,
+                            b"GIT_CONFIG_NOSYSTEM"
+                                | b"GIT_CONFIG_GLOBAL"
+                                | b"GIT_ATTR_NOSYSTEM"
+                                | b"GIT_NO_LAZY_FETCH"
+                                | b"GIT_ALLOW_PROTOCOL"
+                                | b"GIT_COMMON_DIR"
+                        ),
+                        "unexpected GIT_* env var {key:?} in {envs:?}"
+                    );
+                }
+            }
+            assert!(
+                envs.contains(&(OsStr::new("GIT_NO_LAZY_FETCH"), Some(OsStr::new("1")))),
+                "missing GIT_NO_LAZY_FETCH=1 in {envs:?}"
+            );
+            assert!(
+                envs.contains(&(OsStr::new("GIT_ALLOW_PROTOCOL"), Some(OsStr::new("")))),
+                "missing GIT_ALLOW_PROTOCOL= (empty) in {envs:?}"
+            );
+        }
     }
 }
 
@@ -135,7 +247,10 @@ fn observe_git_diff_handles_unreadable_head_only_ancestor_lost_and_exact_diff() 
     let (_dir, repo, base_head) = init_repo_on_main();
     assert_eq!(
         observe_git_diff(&repo, Some(fake_sha), GitTrust::VerifySnapshot),
-        GitDiffObservation::Unreadable
+        GitDiffObservation::AncestorLost {
+            current_head: base_head.clone(),
+            worktree_dirty: false,
+        }
     );
 
     git(&repo, &["checkout", "-q", "-b", "feature"]);
@@ -239,6 +354,7 @@ fn git_mv_out_of_protected_dir_emits_source_path_and_triggers_delta_touches() {
             changed_files: vec!["contracts/x.json".into(), "other/x.json".into()],
             changed_files_total: 2,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &patch_path,
     )
@@ -391,6 +507,7 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
             ],
             changed_files_total: 4,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &tricky_patch,
     )
@@ -432,7 +549,15 @@ fn literal_pathspec_filenames_and_over_100_files_never_suppress_or_omit_patches(
         other => panic!("expected Delta for 101 files without delta_files_gt, got {other:?}"),
     }
     let patch_101 = patch_summary_path(out_dir.path(), "e-101");
-    write_patch_summary(&repo, GitTrust::Ownership, &plan, &patch_101).unwrap();
+    let prior = prior_verdict(&events, "correctness").unwrap();
+    super::write_patch_summary(
+        &repo,
+        GitTrust::Ownership,
+        &plan,
+        &prior.findings,
+        &patch_101,
+    )
+    .unwrap();
     let patch_text = std::fs::read_to_string(&patch_101).unwrap();
     assert!(patch_text.contains("file_101.txt"), "{patch_text}");
     assert!(patch_text.contains("+marker_101"), "{patch_text}");
@@ -520,24 +645,21 @@ fn write_patch_summary_propagates_git_and_create_dir_errors_fail_closed() {
     assert!(!blocked_path.exists());
 
     // Patch classification detects oversized, non-UTF-8, and binary notices without truncating.
+    assert_eq!(classify_patch(None), PatchObservation::ExceedsMaxBytes);
     assert_eq!(
-        classify_patch_bytes(&vec![b'a'; MAX_PATCH_BYTES + 1]),
-        PatchObservation::ExceedsMaxBytes
-    );
-    assert_eq!(
-        classify_patch_bytes(&[0xff, 0xfe]),
+        classify_patch(Some(&[0xff, 0xfe])),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"Binary files a/x and b/x differ\n"),
+        classify_patch(Some(b"Binary files a/x and b/x differ\n")),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"GIT binary patch\nliteral 4\n"),
+        classify_patch(Some(b"GIT binary patch\nliteral 4\n")),
         PatchObservation::IncompleteBinary
     );
     assert_eq!(
-        classify_patch_bytes(b"+Binary files a/x and b/x differ\n"),
+        classify_patch(Some(b"+Binary files a/x and b/x differ\n")),
         PatchObservation::Complete
     );
 }
@@ -600,6 +722,7 @@ fn gate_read_input_renders_prompt_and_is_forwarded_to_children() {
         changed_files: vec!["src/lib.rs".into()],
         changed_files_total: 1,
         standing_findings: vec![finding],
+        carried_findings: Vec::new(),
     };
     let mut delta_input = full_input.clone();
     delta_input["gate_read"] = json!(input_for_plan(&delta_plan, patch_path).unwrap());
@@ -689,7 +812,7 @@ fn plan_for_existing_effect_reconstructs_and_fails_closed_on_malformed() {
     assert!(plan_for_existing_effect(&[bad_ev], "correctness", "e1").is_err());
 }
 
-fn ok_out(bytes: &[u8]) -> Option<std::process::Output> {
+pub(super) fn ok_out(bytes: &[u8]) -> Option<std::process::Output> {
     use std::os::unix::process::ExitStatusExt;
     Some(std::process::Output {
         status: std::process::ExitStatus::from_raw(0),
@@ -731,7 +854,8 @@ fn observe_stubbed_git(
             |_| WorktreeState::Clean,
         ),
         run_git,
-        |args| git_stdout(&run_git, args),
+        |_, _| Ancestry::Proven,
+        |args| git_stdout(&run_git, args).map(Some),
     )
 }
 
@@ -741,7 +865,6 @@ fn observe_git_diff_with_covers_all_fail_closed_and_status_branches() {
     let head_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     for (arg, reply) in [
         ("rev-parse", None),
-        ("merge-base", None),
         ("status", None),
         ("status", fail_out(1)),
         ("--others", None),
@@ -1013,6 +1136,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
             changed_files: vec!["big.txt".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &big_patch,
     )
@@ -1056,6 +1180,7 @@ fn oversized_diff_and_gitattributes_minus_diff_force_full_and_refuse_patch_write
             changed_files: vec!["secret.rs".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         },
         &bin_patch,
     )
@@ -1174,8 +1299,53 @@ fn plan_for_existing_effect_reads_last_effect_requested_on_retry() {
             changed_files: vec!["src/lib.rs".into()],
             changed_files_total: 1,
             standing_findings: vec![],
+            carried_findings: Vec::new(),
         }
     );
+}
+
+/// A delta whose worktree Git gives no answer of is refused with that cause,
+/// from the head's read and from the status after it, never as a moved head
+/// or a dirty worktree; and so is one that stalls once its span was armed.
+/// Mutation: any of those reads' cause dropped.
+#[test]
+fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{fifo, stall_branch, stalled};
+    let stalls: [fn(&Path); 2] = [stall_branch, |repo| {
+        let index = repo.join(".git/index");
+        std::fs::remove_file(&index).unwrap();
+        fifo(&index, 0o600);
+    }];
+    for stall in stalls {
+        let (dir, repo, head) = init_repo_on_main();
+        let mut engine = gate_engine(dir.path(), &repo, "unread.db", "unread worktree");
+        let plan = delta_plan(&head, &head, &[]);
+        engine.verify_delta_dispatch_head(&plan).unwrap();
+        engine.active_gate_read = Some(ActiveGateRead::from_plan(&plan));
+        assert!(engine.begin_step_span(true, false).is_ok());
+        engine.observe_active_gate_read_cleanliness();
+        engine.verify_armed_delta_head(Span::Step).unwrap();
+        stall(&repo);
+        let (refused, waited) = stalled(|| engine.verify_delta_dispatch_head(&plan));
+        let told = format!(
+            "delta gate_read planned for HEAD {head}, but the live worktree was not read: \
+             git gave no answer at '{}': git question reached its deadline; \
+             refusing stale delta dispatch (decision 0109)",
+            repo.canonicalize().unwrap().display()
+        );
+        assert_eq!(
+            (refused.unwrap_err().to_string(), waited),
+            (told.clone(), 1)
+        );
+        let (refused, waited) = stalled(|| {
+            engine.observe_active_gate_read_cleanliness();
+            engine.verify_armed_delta_head(Span::Step)
+        });
+        assert_eq!((refused.unwrap_err().to_string(), waited), (told, 1));
+        // What the visit covered is not recorded clean either.
+        assert!(engine.active_gate_read.unwrap().worktree_dirty);
+    }
 }
 
 fn delta_plan(since: &str, current: &str, changed: &[&str]) -> GateReadPlan {
@@ -1185,6 +1355,7 @@ fn delta_plan(since: &str, current: &str, changed: &[&str]) -> GateReadPlan {
         changed_files: changed.iter().map(|path| (*path).into()).collect(),
         changed_files_total: changed.len(),
         standing_findings: vec![],
+        carried_findings: Vec::new(),
     }
 }
 
@@ -1284,11 +1455,11 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
 
     // Armed effect span matches planned HEAD -> Ok; moved or unreadable -> ArmedHeadMoved.
     engine.heads = HeadReads::scripted(&[&head_a]);
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     engine.verify_armed_delta_head(Span::Effect).unwrap();
 
     engine.heads = HeadReads::scripted(&[head_b]);
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     let armed_eff = engine.verify_armed_delta_head(Span::Effect).unwrap_err();
     assert!(
         matches!(
@@ -1300,7 +1471,7 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
     );
 
     engine.heads = HeadReads::Scripted(Box::new(|_| None));
-    engine.begin_effect_span(true, false, false);
+    let _ = engine.begin_effect_span(true, false, false);
     let armed_none = engine.verify_armed_delta_head(Span::Effect).unwrap_err();
     assert!(
         matches!(
@@ -1313,11 +1484,11 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
 
     // Armed sequence gate step span matches -> Ok; moved -> ArmedHeadMoved.
     engine.heads = HeadReads::scripted(&[&head_a]);
-    engine.begin_step_span(true, false);
+    let _ = engine.begin_step_span(true, false);
     engine.verify_armed_delta_head(Span::Step).unwrap();
 
     engine.heads = HeadReads::scripted(&[head_b]);
-    engine.begin_step_span(true, false);
+    let _ = engine.begin_step_span(true, false);
     let armed_step = engine.verify_armed_delta_head(Span::Step).unwrap_err();
     assert!(
         matches!(
@@ -1447,18 +1618,25 @@ fn an_untracked_gitignore_hides_nothing_and_a_tracked_rule_admits() {
 
 #[test]
 fn bounded_patch_reader_stops_a_producer_at_the_first_excess_byte() {
-    let result = read_bounded_patch(Command::new("head").args([
-        "-c",
-        &(MAX_PATCH_BYTES * 4).to_string(),
-        "/dev/zero",
-    ]))
-    .unwrap();
-    assert_eq!(result.len(), MAX_PATCH_BYTES + 1);
+    let read = |bytes: usize| {
+        let bytes = bytes.to_string();
+        read_bounded_patch(Command::new("head").args(["-c", &bytes, "/dev/zero"])).unwrap()
+    };
+    let whole = read(MAX_PATCH_BYTES).map(|patch| patch.len());
+    assert_eq!(whole, Some(MAX_PATCH_BYTES), "a patch at the cap is whole");
+    assert_eq!(read(MAX_PATCH_BYTES + 1), None, "the first byte past it");
+    let result = read_bounded_patch(&mut Command::new("yes")).unwrap();
+    assert_eq!(result, None, "a producer that never ends is stopped there");
     let error =
         read_bounded_patch(&mut Command::new("/nonexistent-gate-read-program")).unwrap_err();
-    assert!(matches!(error, PatchReadError::Io(err) if err.kind() == std::io::ErrorKind::NotFound));
+    assert!(matches!(
+        error,
+        BoundedReadError::Unanswered(brokkr_hands::hands::Unanswered::NotStarted(
+            std::io::ErrorKind::NotFound
+        ))
+    ));
     assert_eq!(
-        classify_patch_bytes(&result),
+        classify_patch(result.as_deref()),
         PatchObservation::ExceedsMaxBytes
     );
 }
@@ -1568,20 +1746,35 @@ fn submodule_inventory_refuses_unreadable_worktrees() {
     let dir = canonical_tempdir();
     let repo = dir.path();
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &|_| None, vec![b"submodule"]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &|_| None,
+            vec![b"submodule"]
+        ),
         WorktreeState::Unreadable
     );
 
     let read_root = |_: &[&str]| ok_out(repo.as_os_str().as_bytes());
     let long_component = vec![b'x'; 4096];
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![&long_component]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &read_root,
+            vec![&long_component]
+        ),
         WorktreeState::Unreadable
     );
 
     std::fs::create_dir_all(repo.join("submodule/.git")).unwrap();
     assert_eq!(
-        observe_submodules(repo, GitTrust::Ownership, &read_root, vec![b"submodule"]),
+        observe_submodules(
+            (repo, GitTrust::Ownership),
+            &Questions::default(),
+            &read_root,
+            vec![b"submodule"]
+        ),
         WorktreeState::Unreadable
     );
 }
@@ -1604,4 +1797,60 @@ fn gate_read_abort_propagates_a_journal_refusal() {
         ),
         "{error:?}"
     );
+}
+
+mod carry_tests;
+
+/// One observation of a repository that stalls waits once: every later
+/// question of it is unasked, the plan is a whole read, the worktree is not
+/// clean and no patch is written. Mutation: `Questions::ask` asking on past
+/// an unanswered question.
+fn waited_on_once(stall: fn(&Path), delta_reads_it: bool) {
+    use brokkr_hands::hands::corpus::stalled;
+    let (dir, repo, prior) = init_repo_on_main();
+    let head = commit_file(&repo, "base.txt", "changed\n", "change");
+    let events = env_with_prior_verdict("review", &prior);
+    let policy = delta_policy();
+    let trust = GitTrust::Ownership;
+    let plan = || plan_for_request(&repo, trust, &events, "review", &policy);
+    let delta = plan();
+    assert!(matches!(delta, GateReadPlan::Delta { .. }), "{delta:?}");
+    stall(&repo);
+
+    let (seen, waited) = stalled(|| observe_git_diff(&repo, Some(&prior), trust));
+    let read = matches!(seen, GitDiffObservation::Delta { .. });
+    assert_eq!((read, waited), (false, 1), "{seen:?}");
+    let (whole, waited) = stalled(plan);
+    let read = matches!(whole, GateReadPlan::Delta { .. });
+    assert_eq!((read, waited), (false, 1), "{whole:?}");
+    assert_eq!(stalled(|| is_worktree_clean(&repo, trust)), (false, 1));
+    if !delta_reads_it {
+        return;
+    }
+    let patch = dir.path().join("patch.md");
+    let (written, waited) = stalled(|| write_patch_summary(&repo, trust, &delta, &patch));
+    written.unwrap_err();
+    assert_eq!((patch.exists(), waited), (false, 1));
+    let blob = || objects::ObjectReader::new(&repo, trust).commit_blob(&head, "base.txt");
+    assert_eq!(stalled(blob), (None, 1));
+}
+
+#[test]
+fn a_stalled_included_config_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::stall_included_config;
+    waited_on_once(|repo| drop(stall_included_config(repo)), true);
+}
+
+/// A delta names both its commits, so no question of it reads the branch.
+#[test]
+fn a_stalled_branch_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
+    waited_on_once(brokkr_hands::hands::corpus::stall_branch, false);
+}
+
+#[test]
+fn a_stalled_object_store_is_waited_on_once_by_each_observation() {
+    crate::engine::tests::own_engine!();
+    waited_on_once(brokkr_hands::hands::corpus::stall_alternate_chain, true);
 }

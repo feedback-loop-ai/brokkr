@@ -1,5 +1,4 @@
 use super::*;
-
 use brokkr_core::envelope::EventType;
 use serde_json::json;
 
@@ -374,25 +373,24 @@ fn a_batch_larger_than_the_pipe_buffer_does_not_wedge() {
 #[test]
 fn git_failures_name_their_boundary() {
     let missing = Path::new("/forge/definitely/missing/repository");
-    assert!(matches!(
-        git(missing, &["cat-file", "--batch-check"], Some("")),
-        Err(KeepRefsError::Git { verb: "spawn", .. })
-    ));
-    assert!(matches!(
-        git(missing, &["for-each-ref"], None),
-        Err(KeepRefsError::Git { verb: "run", .. })
-    ));
-    assert!(matches!(
-        git_io::<()>(Err(std::io::Error::other("wait failed")), "wait"),
-        Err(KeepRefsError::Git { verb: "wait", .. })
-    ));
-    assert!(matches!(list(missing), Err(KeepRefsError::Git { .. })));
+    let never = |error: &KeepRefsError| {
+        matches!(
+            error,
+            KeepRefsError::Unanswered(Unanswered::NotStarted(std::io::ErrorKind::NotFound))
+        )
+    };
+    let batch = git(missing, &["cat-file", "--batch-check"], Some(""));
+    assert!(never(&batch.unwrap_err()));
+    let listed = git(missing, &["for-each-ref"], None).unwrap_err();
+    assert!(never(&listed));
+    assert_eq!(
+        listed.to_string(),
+        "git gave no answer: git could not start: entity not found"
+    );
+    assert!(never(&list(missing).unwrap_err()));
     // Releasing exhibits from a repository that is not one fails at the
     // same boundary: the listing that would name the refs to delete.
-    assert!(matches!(
-        delete(missing, "run-a"),
-        Err(KeepRefsError::Git { .. })
-    ));
+    assert!(never(&delete(missing, "run-a").unwrap_err()));
 }
 
 /// git refusing a BATCH is reported with git's own complaint, not the
@@ -449,4 +447,100 @@ fn delete_surfaces_update_ref_failure_when_ref_is_locked() {
         ),
         "{outcome:?}"
     );
+}
+
+/// Commission 1088b13 finding 1: `keep_refs` is a real engine reader that used
+/// the unpinned shared invocation. Against the chief's poisoned `.git/commondir`
+/// it must refuse with the typed pin failure naming `commondir` and never run
+/// the redirected `gpg.program`.
+#[test]
+fn keep_refs_refuses_poisoned_commondir_and_never_runs_gpg_program() {
+    let dir = tempfile::tempdir().unwrap();
+    let fx = crate::git_pin_fixture::plant(dir.path());
+    let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
+    journal(&mut journal_store, "run-a", &[&fx.signed_commit], &[]);
+    let outcome = plant(&journal_store, &fx.repo, "run-a");
+    assert!(
+        !fx.marker.exists(),
+        "keep_refs must never run the redirected gpg.program"
+    );
+    let expected = fx.repo.canonicalize().unwrap().join(".git/commondir");
+    assert!(
+        matches!(
+            &outcome,
+            Err(KeepRefsError::Pin(
+                brokkr_hands::hands::GitPinError::PrimaryCommonDir { path }
+            )) if path.as_path() == expected
+        ),
+        "expected typed commondir pin refusal, got {outcome:?}"
+    );
+}
+
+/// Commission 1088b14 finding 1: `keep_refs` asks `cat-file --batch-check`
+/// for each cited object, and a partial clone with a missing promised object
+/// must never run its repository-configured transport program. The missing
+/// object is reported as an absent exhibit, never fetched.
+#[test]
+fn keep_refs_never_lazy_fetches_through_repository_transport() {
+    for (name, variant) in [
+        ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
+        (
+            "helper",
+            crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
+        let mut journal_store = Store::open(&dir.path().join("forge.db")).unwrap();
+        journal(&mut journal_store, "run-a", &[&fx.deleted_commit], &[]);
+        let outcome = plant(&journal_store, &fx.repo, "run-a");
+        assert!(
+            !fx.marker.exists(),
+            "{variant:?}: keep_refs must never run the promised transport"
+        );
+        match outcome {
+            Ok(planted) => {
+                assert!(planted.kept.is_empty(), "{variant:?}: {planted:?}");
+                assert_eq!(planted.absent, vec![fx.deleted_commit.clone()]);
+            }
+            other => panic!("{variant:?}: expected absent exhibit, got {other:?}"),
+        }
+    }
+}
+
+/// A stalled repository holds back what it keeps: refused after one wait,
+/// never listed empty or called absent. Mutation: `git_under` answering an
+/// unanswered question with an empty output.
+#[test]
+fn a_stalled_repository_refuses_every_keep_ref_question_after_one_wait() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_alternate_chain, stall_included_config, stalled};
+    // A Git that lists the names of refs alone opens no object store.
+    type Stall = fn(&Path);
+    let stalls: [(Stall, usize); 2] = [
+        (|repo| drop(stall_included_config(repo)), 3),
+        (stall_alternate_chain, 1),
+    ];
+    for (stall, asked) in stalls {
+        let dir = repo();
+        let head = commit(dir.path(), "a");
+        let mut store = store(dir.path());
+        journal(&mut store, "run-a", &[&head], &[]);
+        plant(&store, dir.path(), "run-a").unwrap();
+        stall(dir.path());
+        let ask: [&dyn Fn() -> Result<(), KeepRefsError>; 3] = [
+            &|| plant(&store, dir.path(), "run-a").map(drop),
+            &|| list(dir.path()).map(drop),
+            &|| delete(dir.path(), "run-a").map(drop),
+        ];
+        for ask in &ask[..asked] {
+            let (answer, waited) = stalled(ask);
+            let told = answer.unwrap_err().to_string();
+            assert!(
+                told.ends_with("git question reached its deadline"),
+                "{told}"
+            );
+            assert_eq!(waited, 1, "{told}");
+        }
+    }
 }

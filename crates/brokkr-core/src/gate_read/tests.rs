@@ -27,6 +27,8 @@ fn prior_with_finding() -> (PriorGateVerdict, Finding) {
     let finding = sample_finding("f1", "src/lib.rs", "high", false);
     let prior = PriorGateVerdict {
         head: Some(HEAD_A.into()),
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: false,
         findings: vec![finding.clone()],
     };
@@ -156,6 +158,7 @@ fn gate_read_input_truncation_flag_is_strictly_greater_than_listed() {
             changed_files: vec!["src/lib.rs".into()],
             changed_files_total: total,
             standing_findings: Vec::new(),
+            carried_findings: Vec::new(),
         };
         let GateReadInput::Delta {
             changed_files_truncated,
@@ -301,6 +304,8 @@ fn plan_gate_read_covers_all_triggers_and_exact_gt_boundary() {
     // 2. missing_prior_head (None or malformed)
     let no_head = PriorGateVerdict {
         head: None,
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: false,
         findings: vec![],
     };
@@ -315,6 +320,8 @@ fn plan_gate_read_covers_all_triggers_and_exact_gt_boundary() {
     );
     let bad_head = PriorGateVerdict {
         head: Some("not-a-sha".into()),
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: false,
         findings: vec![],
     };
@@ -422,6 +429,7 @@ fn plan_gate_read_covers_all_triggers_and_exact_gt_boundary() {
             changed_files: vec!["src/a.rs".into(), "src/b.rs".into()],
             changed_files_total: 2,
             standing_findings: vec![finding.clone()],
+            carried_findings: Vec::new(),
         }
     );
 
@@ -460,6 +468,7 @@ fn plan_gate_read_covers_all_triggers_and_exact_gt_boundary() {
             changed_files: vec![],
             changed_files_total: 0,
             standing_findings: vec![finding],
+            carried_findings: Vec::new(),
         }
     );
 
@@ -493,6 +502,8 @@ fn gate_read_record_round_trip_and_refusals() {
     let finding = sample_finding("f1", "src/lib.rs", "medium", true);
     let prior = PriorGateVerdict {
         head: Some(HEAD_A.into()),
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: false,
         findings: vec![finding.clone()],
     };
@@ -518,7 +529,7 @@ fn gate_read_record_round_trip_and_refusals() {
     );
     assert_eq!(
         GateReadPlan::from_record(&full_rec, Some(&prior)),
-        full_plan
+        Ok(full_plan)
     );
 
     let delta_plan = GateReadPlan::Delta {
@@ -527,6 +538,7 @@ fn gate_read_record_round_trip_and_refusals() {
         changed_files: vec!["src/lib.rs".into()],
         changed_files_total: 1,
         standing_findings: vec![finding.clone()],
+        carried_findings: Vec::new(),
     };
     let delta_rec = delta_plan.to_record();
     assert_eq!(delta_rec.mode(), GateReadMode::Delta);
@@ -538,14 +550,12 @@ fn gate_read_record_round_trip_and_refusals() {
     );
     assert_eq!(
         GateReadPlan::from_record(&delta_rec, Some(&prior)),
-        delta_plan
+        Ok(delta_plan)
     );
-    match GateReadPlan::from_record(&delta_rec, None) {
-        GateReadPlan::Delta {
-            standing_findings, ..
-        } => assert!(standing_findings.is_empty()),
-        other => panic!("expected Delta, got {other:?}"),
-    }
+    assert_eq!(
+        GateReadPlan::from_record(&delta_rec, None),
+        Err(GateReadRecordError::InvalidFindingPartition)
+    );
 
     let bad_cases = [
         json!({"gate_read": null}),
@@ -553,6 +563,7 @@ fn gate_read_record_round_trip_and_refusals() {
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "changed_files": []}}),
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "changed_files_total": 0}}),
         json!({"gate_read": {"mode": "full", "trigger": "first_visit", "standing_findings": []}}),
+        json!({"gate_read": {"mode": "full", "trigger": "first_visit", "carried_findings": []}}),
         json!({"gate_read": {"mode": "delta", "trigger": "first_visit", "since_head": HEAD_A, "current_head": HEAD_B, "changed_files": [], "changed_files_total": 0, "standing_findings": []}}),
         json!({"gate_read": {"mode": "delta", "since_head": HEAD_A}}),
         json!({"gate_read": {"mode": "delta", "since_head": HEAD_A, "current_head": HEAD_B, "changed_files": ["a.rs", "b.rs"], "changed_files_total": 1, "standing_findings": []}}),
@@ -610,6 +621,7 @@ fn worktree_dirty_forces_full_and_gate_read_input_round_trips_typed() {
         changed_files: vec!["src/lib.rs".into()],
         changed_files_total: 2,
         standing_findings: vec![finding],
+        carried_findings: Vec::new(),
     };
     let delta_input = delta_plan.to_input("/tmp/e1.patch".into());
     let delta_json = serde_json::to_value(&delta_input).unwrap();
@@ -721,6 +733,8 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict(&events, "stage_a__review"),
         Some(PriorGateVerdict {
             head: Some(HEAD_A.into()),
+            has_covered: true,
+            findings_readable: true,
             worktree_dirty: true,
             findings: vec![f_a.clone()],
         })
@@ -729,6 +743,8 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict_before_effect(&events, "stage_a__review", "missing-effect"),
         Some(PriorGateVerdict {
             head: Some(HEAD_A.into()),
+            has_covered: true,
+            findings_readable: true,
             worktree_dirty: true,
             findings: vec![f_a.clone()],
         })
@@ -738,6 +754,8 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict(&events, "analyze"),
         Some(PriorGateVerdict {
             head: Some(HEAD_B.into()),
+            has_covered: true,
+            findings_readable: true,
             worktree_dirty: true,
             findings: vec![]
         })
@@ -746,7 +764,9 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict(&events, "legacy"),
         Some(PriorGateVerdict {
             head: Some(HEAD_C.into()),
-            worktree_dirty: false,
+            has_covered: false,
+            findings_readable: true,
+            worktree_dirty: true,
             findings: vec![]
         })
     );
@@ -754,7 +774,9 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict(&events, "multi"),
         Some(PriorGateVerdict {
             head: None,
-            worktree_dirty: false,
+            has_covered: false,
+            findings_readable: true,
+            worktree_dirty: true,
             findings: vec![]
         })
     );
@@ -766,6 +788,8 @@ fn prior_verdict_is_strictly_stage_scoped_and_ignores_unsettled_or_problem_decis
         prior_verdict_before_effect(&events, "stage_a__review", "e5"),
         Some(PriorGateVerdict {
             head: Some(HEAD_A.into()),
+            has_covered: true,
+            findings_readable: true,
             worktree_dirty: true,
             findings: vec![f_a]
         })
@@ -777,13 +801,17 @@ fn prior_worktree_dirty_and_incomplete_patch_observations_force_full() {
     let policy = delta_policy(Some(10), &["contracts/**"]);
     let dirty_prior = PriorGateVerdict {
         head: Some(HEAD_A.into()),
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: true,
-        findings: vec![],
+        findings: vec![sample_finding("f", "src/lib.rs", "low", false)],
     };
     let clean_prior = PriorGateVerdict {
         head: Some(HEAD_A.into()),
+        has_covered: true,
+        findings_readable: true,
         worktree_dirty: false,
-        findings: vec![],
+        findings: vec![sample_finding("f", "src/lib.rs", "low", false)],
     };
 
     // Prior visit saw a dirty tree -> clean current tree still forces full(worktree_dirty),
@@ -969,31 +997,317 @@ fn malformed_prior_covered_or_findings_reads_whole_instead_of_dropping() {
         verdict(json!({"result": "residual", "covered": clean_covered, "findings": [f1]})),
         PriorGateVerdict {
             head: Some(HEAD_A.into()),
+            has_covered: true,
+            findings_readable: true,
             worktree_dirty: false,
             findings: vec![f1.clone()],
         }
     );
     let malformed = [
-        json!({"result": "residual", "checked_head": HEAD_A, "covered": {"kind": "bogus"}, "findings": [f1]}),
-        json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": [{"id": "x"}]}),
-        json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": null}),
+        (
+            json!({"result": "residual", "checked_head": HEAD_A, "covered": {"kind": "bogus"}, "findings": [f1]}),
+            WholeReadTrigger::UnkeyedResult,
+        ),
+        (
+            json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": [{"id": "x"}]}),
+            WholeReadTrigger::UnplaceableFinding,
+        ),
+        (
+            json!({"result": "residual", "covered": clean_covered, "checked_head": HEAD_A, "findings": null}),
+            WholeReadTrigger::UnplaceableFinding,
+        ),
     ];
-    for result in malformed {
+    for (result, trigger) in malformed {
         let prior = verdict(result);
-        assert_eq!(
-            prior,
-            PriorGateVerdict {
-                head: Some(HEAD_A.into()),
-                worktree_dirty: true,
-                findings: Vec::new(),
-            }
-        );
+        assert!(prior.worktree_dirty);
         assert_delta_falls_back_to_full(
             &delta_policy(None, &[]),
             &prior,
             "src/a.rs",
             PatchObservation::Complete,
-            WholeReadTrigger::WorktreeDirty,
+            trigger,
         );
     }
+}
+
+#[test]
+fn legacy_and_security_verdicts_take_whole_reads_even_with_a_reviewed_head() {
+    let findings = [sample_finding("security", "src/a.rs", "high", true)];
+    let covered = json!({"kind": "head", "head": HEAD_A, "dirty": false});
+    for (result, trigger) in [
+        (
+            json!({"result": "residual", "checked_head": HEAD_A}),
+            WholeReadTrigger::UnkeyedResult,
+        ),
+        (
+            json!({"result": "security-hold", "covered": covered, "findings": findings}),
+            WholeReadTrigger::StandingSecurity,
+        ),
+    ] {
+        let decision = json!({"from": "review", "result": "residual", "next": "implement"});
+        let events = settled_gate_events("review", "e1", result, decision);
+        let prior = prior_verdict(&events, "review").unwrap();
+        assert_eq!(prior.head.as_deref(), Some(HEAD_A));
+        assert_delta_falls_back_to_full(
+            &delta_policy(None, &[]),
+            &prior,
+            "src/a.rs",
+            PatchObservation::Complete,
+            trigger,
+        );
+    }
+}
+
+#[test]
+fn return_threshold_and_unplaceable_blockers_force_whole_reads() {
+    use crate::policy::Severity;
+    let (prior, _) = prior_with_finding();
+    let plan = plan_gate_read(
+        &delta_policy(None, &[]),
+        Some(&prior),
+        GitDiffObservation::Delta {
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/lib.rs".into()],
+            patch: PatchObservation::Complete,
+        },
+    );
+    let outside = |_: &Finding| FindingPlacement::Outside {
+        translated_line: 50u64.try_into().unwrap(),
+    };
+    for (threshold, wanted) in [
+        (None, WholeReadTrigger::OutsideThreshold),
+        (Some(Severity::High), WholeReadTrigger::OutsideThreshold),
+    ] {
+        assert_eq!(
+            plan.clone()
+                .place_findings(threshold, outside)
+                .to_record()
+                .trigger(),
+            Some(wanted)
+        );
+    }
+    assert_eq!(
+        plan.clone()
+            .place_findings(None, |_| FindingPlacement::Unplaceable)
+            .to_record()
+            .trigger(),
+        Some(WholeReadTrigger::UnplaceableFinding)
+    );
+    assert_eq!(
+        plan.place_findings(Some(Severity::Critical), outside)
+            .to_record()
+            .trigger(),
+        Some(WholeReadTrigger::OutsideThreshold)
+    );
+    let low = PriorGateVerdict {
+        findings: vec![sample_finding("low", "src/lib.rs", "low", false)],
+        ..prior
+    };
+    let plan = plan_gate_read(
+        &delta_policy(None, &[]),
+        Some(&low),
+        GitDiffObservation::Delta {
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/other.rs".into()],
+            patch: PatchObservation::Complete,
+        },
+    );
+    assert_eq!(
+        plan.clone()
+            .place_findings(Some(Severity::Low), outside)
+            .to_record()
+            .trigger(),
+        Some(WholeReadTrigger::OutsideThreshold)
+    );
+    let carried = plan.place_findings(Some(Severity::Critical), outside);
+    assert_eq!(
+        GateReadPlan::from_record(&carried.to_record(), Some(&low)),
+        Ok(carried)
+    );
+}
+
+#[test]
+fn an_opted_verdict_binds_reported_findings_to_each_declared_residual_input() {
+    use crate::findings::{bind_gate_read, ResidualInput, ResidualPair, WordRefusal};
+    use crate::policy::Severity;
+    let pair = ResidualPair::declared_in(&["has_security_residual", "max_residual_severity"]);
+    let record = |finding, inputs| json!({"findings": [finding], "inputs": inputs});
+    let security = record(
+        sample_finding("security", "src/a.rs", "high", true),
+        json!({"max_residual_severity": "high", "has_security_residual": false}),
+    );
+    assert_eq!(
+        bind_gate_read(security.as_object().unwrap(), "security-hold", pair),
+        Err(WordRefusal::UnderstatedSecurity)
+    );
+    let finding = sample_finding("f", "src/a.rs", "high", false);
+    let residual = record(
+        finding.clone(),
+        json!({"max_residual_severity":"low","has_security_residual":false}),
+    );
+    assert_eq!(
+        bind_gate_read(residual.as_object().unwrap(), "residual", pair),
+        Err(WordRefusal::UnderstatedSeverity {
+            reported: Severity::Low,
+            required: Severity::High
+        })
+    );
+    let missing = record(finding, json!({"max_residual_severity":"high"}));
+    assert_eq!(
+        bind_gate_read(missing.as_object().unwrap(), "residual", pair),
+        Err(WordRefusal::MissingFindingInput {
+            input: ResidualInput::HasSecurityResidual
+        })
+    );
+    assert_eq!(
+        bind_gate_read(
+            missing.as_object().unwrap(),
+            "drift",
+            ResidualPair::declared_in(&[] as &[&str])
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn the_return_threshold_uses_the_lowest_backward_severity_rule() {
+    use crate::policy::{Machine, Severity};
+    let mut table = json!({
+        "schema": "forge.phase-machine/v2",
+        "phases": ["implement", "correctness", "ship", "done"],
+        "initial": "implement",
+        "terminal": ["done"],
+        "rules": [
+            {"id":"WORK", "from":"implement", "result":"done", "next":"correctness", "reason":"ready"},
+            {"id":"HARD", "from":"correctness", "result":"residual", "next":"implement", "reason":"hard",
+                "when":{"max_residual_severity_above":"high"}},
+            {"id":"SOFT", "from":"correctness", "result":"residual", "next":"implement", "reason":"soft",
+                "when":{"max_residual_severity_above":"low"}},
+            {"id":"FORWARD", "from":"correctness", "result":"clean", "next":"ship", "reason":"advance",
+                "when":{"max_residual_severity_above":"none"}},
+            {"id":"SHIP", "from":"ship", "result":"done", "next":"done", "reason":"done"},
+            {"id":"TERMINAL", "from":"correctness", "result":"clean", "next":"done", "reason":"done"}
+        ]
+    });
+    let machine = Machine::from_table(&table).unwrap();
+    assert_eq!(
+        machine.gate_return_threshold("correctness"),
+        Some(Severity::Medium)
+    );
+    assert_eq!(machine.gate_return_threshold("missing"), None);
+    table["rules"].as_array_mut().unwrap().remove(2);
+    let machine = Machine::from_table(&table).unwrap();
+    assert_eq!(
+        machine.gate_return_threshold("correctness"),
+        Some(Severity::Critical)
+    );
+}
+
+#[test]
+fn full_plan_place_findings_is_noop_and_record_validates_all_triggers_and_empty_paths() {
+    let full = GateReadPlan::Full {
+        trigger: WholeReadTrigger::FirstVisit,
+        since_head: None,
+        current_head: Some(HEAD_A.into()),
+        worktree_dirty: false,
+    };
+    assert_eq!(
+        full.clone()
+            .place_findings(None, |_| FindingPlacement::Unplaceable),
+        full
+    );
+
+    for (name, trigger) in [
+        ("clean_prior", WholeReadTrigger::CleanPrior),
+        ("standing_security", WholeReadTrigger::StandingSecurity),
+        ("unplaceable_finding", WholeReadTrigger::UnplaceableFinding),
+        ("outside_threshold", WholeReadTrigger::OutsideThreshold),
+        ("missing_prior_head", WholeReadTrigger::MissingPriorHead),
+        ("first_visit", WholeReadTrigger::FirstVisit),
+        ("unkeyed_result", WholeReadTrigger::UnkeyedResult),
+        ("unreadable_git", WholeReadTrigger::UnreadableGit),
+        ("ancestor_lost", WholeReadTrigger::AncestorLost),
+        ("worktree_dirty", WholeReadTrigger::WorktreeDirty),
+        ("delta_files_gt", WholeReadTrigger::DeltaFilesGt),
+        ("delta_touches", WholeReadTrigger::DeltaTouches),
+        ("delta_bytes_gt", WholeReadTrigger::DeltaBytesGt),
+        ("delta_incomplete", WholeReadTrigger::DeltaIncomplete),
+    ] {
+        assert_eq!(trigger.as_str(), name);
+        assert_eq!(trigger.to_string(), name);
+    }
+
+    let empty_path_delta = json!({
+        "gate_read": {
+            "mode": "delta",
+            "since_head": HEAD_A,
+            "current_head": HEAD_B,
+            "changed_files": [""],
+            "changed_files_total": 1,
+            "standing_findings": []
+        }
+    });
+    assert!(matches!(
+        GateReadRecord::read(&empty_path_delta),
+        Err(GateReadRecordError::Shape(_))
+    ));
+}
+
+#[test]
+fn delta_base_non_blocking_carries_and_record_carried_field_serialization() {
+    use crate::policy::Severity;
+
+    let (prior, _) = prior_with_finding();
+    assert_eq!(prior.delta_base(), Some(HEAD_A));
+    let unkeyed = PriorGateVerdict {
+        has_covered: false,
+        ..prior.clone()
+    };
+    assert_eq!(unkeyed.delta_base(), None);
+
+    let low = PriorGateVerdict {
+        findings: vec![sample_finding("low-carry", "src/lib.rs", "low", false)],
+        ..prior
+    };
+    let base_plan = plan_gate_read(
+        &delta_policy(None, &[]),
+        Some(&low),
+        GitDiffObservation::Delta {
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/other.rs".into()],
+            patch: PatchObservation::Complete,
+        },
+    );
+
+    let carried_outside = base_plan
+        .clone()
+        .place_findings(Some(Severity::Medium), |_| FindingPlacement::Outside {
+            translated_line: 42u64.try_into().unwrap(),
+        });
+    assert_eq!(carried_outside.to_record().trigger(), None);
+    let outside_json = serde_json::to_value(carried_outside.to_record()).unwrap();
+    assert_eq!(
+        outside_json["carried_findings"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(outside_json["carried_findings"][0]["line"], 42);
+
+    let carried_unplaceable = base_plan
+        .clone()
+        .place_findings(Some(Severity::Medium), |_| FindingPlacement::Unplaceable);
+    assert_eq!(carried_unplaceable.to_record().trigger(), None);
+    let unplaceable_json = serde_json::to_value(carried_unplaceable.to_record()).unwrap();
+    assert_eq!(
+        unplaceable_json["carried_findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(unplaceable_json["carried_findings"][0]["line"].is_null());
+
+    let kept_inside =
+        base_plan.place_findings(Some(Severity::Medium), |_| FindingPlacement::Inside);
+    let inside_json = serde_json::to_value(kept_inside.to_record()).unwrap();
+    assert!(inside_json.get("carried_findings").is_none());
 }

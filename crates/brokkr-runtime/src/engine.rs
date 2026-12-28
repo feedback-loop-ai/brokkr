@@ -108,8 +108,6 @@ mod panel_tests;
 mod payloads;
 mod private_git;
 pub(crate) mod worktree;
-#[cfg(test)]
-use worktree::git_dirty;
 pub use worktree::git_head;
 mod replay;
 mod route_overlay;
@@ -832,7 +830,7 @@ impl Engine {
                 &self.repo,
                 gate_read::GitTrust::for_bundle(&self.bundle),
                 events,
-                &phase,
+                (&phase, self.bundle.machine.gate_return_threshold(&phase)),
                 policy,
             );
             gate_read::GateReadRequest::new(plan, events, &effect_id, state.seq + 1)
@@ -1103,6 +1101,8 @@ pub(crate) mod resume;
 
 #[cfg(test)]
 mod agent_tests;
+#[cfg(test)]
+mod arm_refusal_tests;
 #[cfg(test)]
 mod artifact_gate_tests;
 #[cfg(test)]

@@ -94,6 +94,16 @@ pub enum Unadmitted {
     /// validated or staged (decision 0138 ruling 7).
     #[error("dispatch refused: {0}")]
     PrivateGit(#[from] crate::engine::private_git::PrivateGitError),
+    /// Git gave no answer of the worktree, so neither what the attempt's
+    /// boxes are built from nor whether it was redirected is known.
+    #[error("dispatch refused: {0}")]
+    Git(Box<hands::GitPinError>),
+}
+
+impl From<hands::GitPinError> for Unadmitted {
+    fn from(refused: hands::GitPinError) -> Self {
+        Self::Git(Box::new(refused))
+    }
 }
 
 /// What keeps participation from being established (MB3).
@@ -429,7 +439,9 @@ impl Engine {
     /// holding none (C1), each boxed writer kept from the root's spelled path,
     /// takes no reservation; one refused fails before any driver starts. The
     /// reach the claim sealed for each boxed writer is the one every box of
-    /// the attempt is built from (U8a2c); a claim refused leaves none.
+    /// the attempt is built from (U8a2c); a claim refused leaves none. An
+    /// admitted attempt whose private tree Git gave no answer for is settled
+    /// as a refused arm, and its lease released, before any driver starts.
     pub(super) fn admit_in(
         &mut self,
         (home, root): Coordination<'_>,
@@ -439,10 +451,14 @@ impl Engine {
         deadline: Instant,
     ) -> Result<bool, EngineError> {
         match self.admitted_in((home, root), [attempt, site], target, selection, deadline) {
-            Ok(_) => {
-                self.restage_effect_tree();
-                Ok(true)
-            }
+            Ok(_) => match self.restage_effect_tree() {
+                Ok(()) => Ok(true),
+                Err(error) => {
+                    self.spans.abandon();
+                    let settled = self.settle_refused_arm(effect, Some(attempt.into()), &error);
+                    self.settle(attempt, settled).map(|()| false)
+                }
+            },
             Err(refusal) => self.refuse_admission(effect, attempt, refusal),
         }
     }
@@ -481,7 +497,7 @@ impl Engine {
             Protects::Nothing
         };
         let git_boundary = self.hands_boundary();
-        let git = hands::git_facts_for(&workdir, git_boundary);
+        let git = hands::git_facts_for(&workdir, git_boundary)?;
         let private_git = if self.has_boxed_writer(site, body) {
             let policy = if gate {
                 hands::BranchPolicy::AllowDetached
@@ -548,7 +564,7 @@ impl Engine {
         site: &str,
         body: ExecutableBody<'_>,
     ) -> (Vec<Writer>, Vec<(HandsSpec, Reach)>) {
-        let git = hands::git_facts_for(workdir, self.hands_boundary());
+        let git = hands::git_facts_for(workdir, self.hands_boundary()).unwrap();
         self.writers_with_private(home, workdir, site, body, &git, None)
     }
 
@@ -793,7 +809,7 @@ pub(in crate::engine) fn recheck(held: &Held) -> Result<(), Unadmitted> {
     // Git pointer or `commondir` rewritten — was redirected since
     // admission, and the door refuses it before the driver too, as the
     // comparison's refusals are, where evidence is at stake.
-    if let Some(moved) = redirected(held).filter(|_| held.staked) {
+    if let Some(moved) = redirected(held)?.filter(|_| held.staked) {
         return Err(Conflict::Redirected(moved).into());
     }
     let Some((root, admitted)) = &held.root else {
@@ -811,13 +827,16 @@ pub(in crate::engine) fn recheck(held: &Held) -> Result<(), Unadmitted> {
 /// longer resolves as sealed; a box held with none sealed is redirected by
 /// its worktree, for what was never sealed never rechecks clean; none
 /// where every one resolves as sealed.
-fn redirected(held: &Held) -> Option<PathBuf> {
-    (held.authored.boxes.iter()).find_map(|(spec, was)| match was {
+fn redirected(held: &Held) -> Result<Option<PathBuf>, hands::GitPinError> {
+    let observed = (held.authored.boxes.iter()).map(|(spec, was)| match was {
         Reach::Boxed { sealed, .. } => {
             hands::drifted_for(sealed, spec, &held.workdir, held.authored.git_boundary)
         }
-        Reach::Unbounded => Some(held.workdir.clone()),
-    })
+        Reach::Unbounded => Ok(Some(held.workdir.clone())),
+    });
+    // The first path moved, or the first question Git left unanswered: no
+    // box after it is asked about.
+    observed.filter_map(Result::transpose).next().transpose()
 }
 
 /// The directory `held`'s reservation stands in, and where.

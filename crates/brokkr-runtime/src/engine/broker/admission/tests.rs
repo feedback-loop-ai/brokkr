@@ -492,7 +492,7 @@ impl Engine {
     pub(in crate::engine) fn sealed_for(&mut self, home: &Path, spec: &HandsSpec) {
         let workdir = std::fs::canonicalize(self.workdir()).unwrap();
         let store = self.kept_store().clone();
-        let git = hands::git_facts(&workdir);
+        let git = hands::git_facts(&workdir).unwrap();
         let reach = boxed_reach(spec, home, &workdir, &git, store.sealed());
         // Its run state's key, as admission seals it (#1091 ar14, W3).
         let reach = reach.for_run_state(&hands::StateKey::of(&self.run_local()));
@@ -504,7 +504,13 @@ impl Engine {
     /// seals a boxed writer's: what U8m's refusal stands against.
     pub(in crate::engine) fn sealed_storeless(&mut self, home: &Path, spec: &HandsSpec) {
         let workdir = std::fs::canonicalize(self.workdir()).unwrap();
-        let sealed = hands::seal(spec, home, &workdir, &hands::git_facts(&workdir), None);
+        let sealed = hands::seal(
+            spec,
+            home,
+            &workdir,
+            &hands::git_facts(&workdir).unwrap(),
+            None,
+        );
         let (writable, readable, sources) = (vec![workdir.clone()], Vec::new(), vec![workdir]);
         let sealed = Box::new(sealed);
         let reach = Reach::Boxed {
@@ -1119,7 +1125,7 @@ fn the_door_refuses_a_lease_whose_reach_was_redirected() {
         &spec,
         &host.home,
         &work,
-        &hands::git_facts(&work),
+        &hands::git_facts(&work).unwrap(),
         (&store, &store),
     );
     let writer = Writer {
@@ -1229,7 +1235,37 @@ fn a_box_held_with_no_sealed_reach_is_redirected_by_its_worktree() {
         ..Authored::default()
     };
     let worktree = std::fs::canonicalize(&work).unwrap();
-    assert_eq!(redirected(&held), Some(worktree));
+    assert_eq!(redirected(&held), Ok(Some(worktree)));
+}
+
+/// A sealed reach whose repository stalls is neither redirected nor
+/// unmoved: the door refuses with the unanswered question, asked of the
+/// first box alone. Mutation: `redirected` skipping past an unanswered box.
+#[test]
+fn a_held_reach_git_gives_no_answer_of_refuses_the_door_after_one_wait() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{stall_included_config, stalled};
+    let host = Host::new();
+    let work = host.worktree("work").canonicalize().unwrap();
+    crate::engine::tests::git_commit(&work, "base");
+    let spec = HandsSpec::default();
+    let store = host.home.join("secrets.env");
+    let facts = hands::git_facts(&work).unwrap();
+    let reach = boxed_reach(&spec, &host.home, &work, &facts, (&store, &store));
+    let incoming = claim(&work, ["run-a", "a1"], Protects::Nothing, &[]);
+    let mut held = host.admit(&incoming).unwrap();
+    held.staked = true;
+    held.authored = Authored {
+        boxes: vec![(spec.clone(), reach.clone()), (spec, reach)],
+        ..Authored::default()
+    };
+    assert_eq!(recheck(&held), Ok(()));
+    stall_included_config(&work);
+    let unanswered = hands::GitPinError::Unanswered {
+        repository: hands::CanonicalPath::of(&work).unwrap(),
+        cause: hands::Unanswered::Deadline,
+    };
+    assert_eq!(stalled(|| recheck(&held)), (Err(unanswered.into()), 1));
 }
 
 /// A claim names its artifact root and journal as far as each resolves:
@@ -1338,7 +1374,7 @@ fn the_door_refuses_a_worktree_whose_git_names_another_repository() {
         &spec,
         &host.home,
         &linked,
-        &hands::git_facts(&linked),
+        &hands::git_facts(&linked).unwrap(),
         (&store, &store),
     );
     let Reach::Boxed {

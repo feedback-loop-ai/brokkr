@@ -9,6 +9,7 @@
 use std::{
     ffi::{OsStr, OsString},
     os::unix::ffi::OsStrExt,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::Command,
 };
@@ -165,10 +166,30 @@ fn opted_in_snapshot_reads_head_and_ships_under_dubious_ownership() {
     let (dir, repo, base_head, bundle) = seed_deliverable("ship-me\n");
     let empty_cfg = dir.path().join("empty.gitconfig");
     std::fs::write(&empty_cfg, "").unwrap();
+    let wrapper_dir = dir.path().join("git-owner-shim");
+    std::fs::create_dir(&wrapper_dir).unwrap();
+    let orig_path = std::env::var_os("PATH").unwrap_or_default();
+    let real_git = std::env::split_paths(&orig_path)
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .expect("git on PATH");
+    let shim = wrapper_dir.join("git");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nGIT_TEST_ASSUME_DIFFERENT_OWNER=1 exec '{}' \"$@\"\n",
+            real_git.to_string_lossy().replace('\'', "'\\''")
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let joined_path =
+        std::env::join_paths(std::iter::once(wrapper_dir).chain(std::env::split_paths(&orig_path)))
+            .unwrap();
+    env.set("PATH", &joined_path);
     env.set("GIT_CONFIG_NOSYSTEM", "1");
     env.set("GIT_CONFIG_GLOBAL", &empty_cfg);
     env.remove("GIT_CONFIG_SYSTEM");
-    env.set("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
 
     // Unscoped public git_head must fail closed under different-owner git check.
     assert_eq!(
@@ -214,6 +235,10 @@ const CHILD_ENV_FLAG: &str = "BROKKR_SNAPSHOT_ENV_CHILD_1571";
 const CHILD_ENV_DIR: &str = "BROKKR_SNAPSHOT_ENV_DIR_1571";
 
 fn run_test_in_subprocess(test_name: &str, dir: &Path, envs: &[(&str, &OsStr)]) {
+    // Hold the process environment stable while the child is spawned: a
+    // sibling test's guarded PATH or Git config write must not leak into the
+    // child's inherited environment.
+    let _env = EnvGuard::lock();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
         .env_remove("GIT_TEST_ASSUME_DIFFERENT_OWNER")

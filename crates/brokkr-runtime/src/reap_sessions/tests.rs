@@ -500,6 +500,7 @@ fn locked_agy_conversation_is_kept() {
     assert_eq!(report.kept[0].reason, KeptReason::LockHeld);
     assert_eq!(report.failed.len(), 2);
 
+    flock(&held_fd, FlockOperation::Unlock).unwrap();
     drop(held_fd);
     let second = reap(&ReapOptions {
         home: &home,

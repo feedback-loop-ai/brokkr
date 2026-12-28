@@ -9,7 +9,13 @@ use std::process::Command;
 
 use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::gate_moved_head;
+use brokkr_hands::hands::{
+    git_answer, ArmRefusal, ArmRefusalKind, CanonicalPath, DataQuestion, EngineQuestion,
+    GitPinError, Question, Unanswered,
+};
 use serde::Serialize;
+
+use super::super::worktree::{command_from_pins, resolve_pins, GitTrust};
 
 pub(crate) const PATH_LIMIT: usize = 50;
 
@@ -52,6 +58,7 @@ impl Snapshot {
 /// Parameters for reading the tracked tree against a boxed seat's private Git
 /// store without ever letting `git` load box-writable config or `commondir`.
 pub(super) struct PrivateTreeContext<'a> {
+    pub(super) program: std::ffi::OsString,
     pub(super) git_dir: &'a Path,
     pub(super) common_dir: &'a Path,
     pub(super) work_tree: &'a Path,
@@ -60,9 +67,70 @@ pub(super) struct PrivateTreeContext<'a> {
     pub(super) head_oid: &'a str,
 }
 
-pub(super) fn read(repo: &Path, safe_directory: bool) -> Option<Snapshot> {
-    let make = || git(repo, safe_directory);
-    read_with(&make, repo, "HEAD")
+/// Why a tracked tree did not read. Every reader stops at the first.
+enum Unread {
+    /// The checkout's pin refused, or Git gave no answer, and why.
+    Refused(GitPinError),
+    /// Git, or a file it names, answered with what is no tree.
+    NoTree,
+}
+
+impl From<GitPinError> for Unread {
+    fn from(error: GitPinError) -> Self {
+        Self::Refused(error)
+    }
+}
+
+/// A reading for the span that asked: a tree that did not read is none, and
+/// a refusal keeps its cause.
+fn reading(read: Result<Snapshot, Unread>) -> Result<Option<Snapshot>, GitPinError> {
+    match read {
+        Ok(tree) => Ok(Some(tree)),
+        Err(Unread::NoTree) => Ok(None),
+        Err(Unread::Refused(error)) => Err(error),
+    }
+}
+
+pub(super) fn read(repo: &Path, trust: GitTrust) -> Result<Option<Snapshot>, GitPinError> {
+    let pins = resolve_pins(repo, trust)?;
+    reading(read_with_pins(&pins, trust, repo, "HEAD"))
+}
+
+/// Read the host tree through an arm-time checkout pin: a replaced `.git`
+/// entry refuses through the one check before any content-filter preflight
+/// or diff read.
+pub(super) fn read_pinned(
+    repo: &Path,
+    trust: GitTrust,
+    pinned: &super::PinnedCheckout,
+) -> Result<Option<Snapshot>, GitPinError> {
+    pinned.verify_entry()?;
+    reading(read_with_pins(pinned.pins(), trust, repo, "HEAD"))
+}
+
+fn read_with_pins(
+    pins: &brokkr_hands::hands::GitPins,
+    trust: GitTrust,
+    repo: &Path,
+    rev: &str,
+) -> Result<Snapshot, Unread> {
+    preflight(pins, trust, repo)?;
+    let make = || git_from_pins(pins, trust);
+    read_with(&make, repo, rev)
+}
+
+/// The content-filter preflight of a tree read. A filter it refuses leaves
+/// no tree to read; a Git that gave it no answer refuses with the cause.
+fn preflight(
+    pins: &brokkr_hands::hands::GitPins,
+    trust: GitTrust,
+    repo: &Path,
+) -> Result<(), Unread> {
+    let checked = super::super::worktree::preflight_content_filters(pins, trust);
+    checked.map_err(|error| match error.unanswered() {
+        Some(cause) => GitPinError::unanswered(repo, cause.clone()).into(),
+        None => Unread::NoTree,
+    })
 }
 
 struct TempIndexFile(PathBuf);
@@ -76,38 +144,54 @@ impl Drop for TempIndexFile {
 /// Read the tracked tree using the private store's index (copied into a
 /// trusted temporary file) and private objects as a read-only alternate while
 /// anchoring `GIT_DIR` / `GIT_COMMON_DIR` on the trusted host repository.
-pub(super) fn read_private(ctx: &PrivateTreeContext<'_>, safe_directory: bool) -> Option<Snapshot> {
+pub(super) fn read_private(
+    ctx: &PrivateTreeContext<'_>,
+    trust: GitTrust,
+) -> Result<Option<Snapshot>, GitPinError> {
     let index_path =
         std::env::temp_dir().join(format!("brokkr-gate-index-{}.idx", uuid::Uuid::new_v4()));
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&index_path)
-        .ok()?;
-    let _guard = TempIndexFile(index_path.clone());
-    file.write_all(ctx.index_bytes).ok()?;
-    file.flush().ok()?;
-    drop(file);
-    let make = || git_in_private(ctx, &index_path, safe_directory);
-    read_with(&make, ctx.work_tree, ctx.head_oid)
+    read_private_with_index_path(ctx, trust, index_path)
 }
 
-fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Option<Snapshot> {
-    Some(Snapshot {
-        worktree: read_diff(make, &[], rev)?,
-        index: read_diff(make, &["--cached"], rev)?,
+fn read_private_with_index_path(
+    ctx: &PrivateTreeContext<'_>,
+    trust: GitTrust,
+    index_path: PathBuf,
+) -> Result<Option<Snapshot>, GitPinError> {
+    let _guard = TempIndexFile(index_path.clone());
+    if copy_index(&index_path, ctx.index_bytes).is_err() {
+        return Ok(None);
+    }
+    let pins = brokkr_hands::hands::GitPins::from_dirs(
+        ctx.work_tree,
+        Some(ctx.work_tree),
+        ctx.git_dir,
+        ctx.common_dir,
+    )
+    .with_program(ctx.program.clone());
+    let make = || git_in_private(ctx, &index_path, trust, &pins);
+    let read = preflight(&pins, trust, ctx.work_tree)
+        .and_then(|()| read_with(&make, ctx.work_tree, ctx.head_oid));
+    reading(read)
+}
+
+fn copy_index(to: &Path, bytes: &[u8]) -> io::Result<()> {
+    let mut options = fs::OpenOptions::new();
+    let mut file = options.write(true).create_new(true).open(to)?;
+    file.write_all(bytes)?;
+    file.flush()
+}
+
+fn read_with(make: &dyn Fn() -> Command, repo: &Path, rev: &str) -> Result<Snapshot, Unread> {
+    Ok(Snapshot {
+        worktree: read_diff(make, repo, &[], rev)?,
+        index: read_diff(make, repo, &["--cached"], rev)?,
         flagged: read_flags(make, repo)?,
     })
 }
 
-fn git(repo: &Path, safe_directory: bool) -> Command {
-    let mut command = if safe_directory {
-        crate::snapshot::git_in_worktree(repo)
-    } else {
-        let mut cmd = Command::new("git");
-        cmd.current_dir(repo);
-        cmd
-    };
+fn git_from_pins(pins: &brokkr_hands::hands::GitPins, trust: GitTrust) -> Command {
+    let mut command = command_from_pins(pins, trust);
     apply_tree_flags(&mut command);
     command
 }
@@ -115,9 +199,10 @@ fn git(repo: &Path, safe_directory: bool) -> Command {
 fn git_in_private(
     ctx: &PrivateTreeContext<'_>,
     index_path: &Path,
-    safe_directory: bool,
+    trust: GitTrust,
+    pins: &brokkr_hands::hands::GitPins,
 ) -> Command {
-    let mut command = git(ctx.work_tree, safe_directory);
+    let mut command = git_from_pins(pins, trust);
     command
         .arg("-c")
         .arg("core.commitGraph=false")
@@ -148,16 +233,22 @@ fn apply_tree_flags(command: &mut Command) {
     ]);
 }
 
-fn stdout(command: &mut Command) -> Option<Vec<u8>> {
-    let output = command.output().ok()?;
-    output.status.success().then_some(output.stdout)
+/// A success's answer. A Git that gave none refuses with its cause.
+fn stdout(repo: &Path, command: &mut Command) -> Result<Vec<u8>, Unread> {
+    git_answer(repo, command)?.ok_or(Unread::NoTree)
 }
 
 /// One diff supplies both the NUL-delimited paths and the corresponding
 /// binary-capable patches. Hashing each patch separately lets us name changes
 /// to an already dirty tree, including paths restored to HEAD.
-fn read_diff(make: &dyn Fn() -> Command, options: &[&str], rev: &str) -> Option<Diff> {
+fn read_diff(
+    make: &dyn Fn() -> Command,
+    repo: &Path,
+    options: &[&str],
+    rev: &str,
+) -> Result<Diff, Unread> {
     let bytes = stdout(
+        repo,
         make()
             .args([
                 "diff",
@@ -176,7 +267,7 @@ fn read_diff(make: &dyn Fn() -> Command, options: &[&str], rev: &str) -> Option<
             .args(options)
             .args([rev, "--"]),
     )?;
-    parse(&bytes)
+    parse(&bytes).ok_or(Unread::NoTree)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,22 +295,24 @@ enum FileReading {
     Missing,
 }
 
-fn read_flags(make: &dyn Fn() -> Command, repo: &Path) -> Option<Flagged> {
-    let bytes = stdout(make().args(["ls-files", "-v", "-z", "--full-name", "--", ":/"]))?;
-    let paths = flagged_paths(&bytes)?;
+fn read_flags(make: &dyn Fn() -> Command, repo: &Path) -> Result<Flagged, Unread> {
+    let listing = ["ls-files", "-v", "-z", "--full-name", "--", ":/"];
+    let bytes = stdout(repo, make().args(listing))?;
+    let paths = flagged_paths(&bytes).ok_or(Unread::NoTree)?;
     if paths.is_empty() {
-        return Some(Flagged::new());
+        return Ok(Flagged::new());
     }
 
     // Git paths above are relative to the worktree even when the operated
     // directory is below it. Git names that worktree, skipping any invalid
     // .git on the way up.
-    let output = stdout(make().args(["rev-parse", "--show-toplevel"]));
-    let root = worktree_root(repo, output.as_deref())?;
-    paths
+    let output = git_answer(repo, make().args(["rev-parse", "--show-toplevel"]))?;
+    let root = worktree_root(repo, output.as_deref()).ok_or(Unread::NoTree)?;
+    let flagged = paths
         .into_iter()
         .map(|(path, flags)| Some((path.to_vec(), (flags, read_flagged_file(&root, path)?))))
-        .collect()
+        .collect::<Option<Flagged>>();
+    flagged.ok_or(Unread::NoTree)
 }
 
 /// The root Git printed, without its one trailing newline, resolved as
@@ -348,8 +441,184 @@ pub(crate) enum Unreadable {
 }
 
 #[derive(Serialize)]
+pub(crate) struct QuestionEvidence<'a> {
+    question: Question,
+    outcome: &'a Unanswered,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diagnostic: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum RefusalLocation<'a> {
+    Path(#[serde(serialize_with = "serialize_path")] &'a CanonicalPath),
+    RawPath(String),
+    Variable { variable: &'a str },
+}
+
+fn serialize_path<S: serde::Serializer>(
+    path: &CanonicalPath,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&show(path.as_path().as_os_str().as_bytes()))
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum ArmCause<'a> {
+    Numbered {
+        refusal: u8,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        precondition: Option<&'a str>,
+        #[serde(flatten)]
+        question: Option<QuestionEvidence<'a>>,
+    },
+    Decision0164 {
+        decision0164: &'a str,
+    },
+    Resolution {
+        errno: Option<i32>,
+    },
+    /// A read outside the direction questions that Git left unanswered.
+    Unanswered {
+        unanswered: &'a Unanswered,
+    },
+}
+
+pub(super) fn encode_arm_refused(reason: &ArmRefusal) -> serde_json::Value {
+    use brokkr_hands::hands::RouteOrigin;
+    let refusal = reason.kind().number();
+    let (arm_refused, question) = match reason {
+        ArmRefusal::Question {
+            repository,
+            question,
+            cause,
+            diagnostic,
+        } => (
+            RefusalLocation::Path(repository),
+            Some(QuestionEvidence {
+                question: question.clone(),
+                outcome: cause,
+                diagnostic: diagnostic.as_deref(),
+            }),
+        ),
+        ArmRefusal::Environment { variable, .. } => (
+            RefusalLocation::Variable {
+                variable: variable.name(),
+            },
+            None,
+        ),
+        ArmRefusal::UnsupportedRoute { origin, .. } => (
+            match origin {
+                RouteOrigin::File(path) => RefusalLocation::Path(path),
+                RouteOrigin::Command(name) => RefusalLocation::Variable { variable: name },
+            },
+            None,
+        ),
+        ArmRefusal::InvalidNestedEntry { path }
+        | ArmRefusal::DotGitAlias { path }
+        | ArmRefusal::BareRepository { path }
+        | ArmRefusal::NestedWorktree { path }
+        | ArmRefusal::WorktreeInCheckout { path }
+        | ArmRefusal::MainWorktreeUnnamed { path }
+        | ArmRefusal::MainWorktreeConfig { path }
+        | ArmRefusal::EscapingLink { path }
+        | ArmRefusal::MissingDestination { path } => (RefusalLocation::Path(path), None),
+    };
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused,
+        cause: ArmCause::Numbered {
+            refusal,
+            precondition: None,
+            question,
+        },
+    })
+}
+
+pub(super) fn encode_non_regular_index(path: &CanonicalPath) -> serde_json::Value {
+    encode_value(&TreeEvidence::NonRegularIndex {
+        non_regular_index: show(path.as_path().as_os_str().as_bytes()),
+    })
+}
+
+pub(super) fn encode_arm_decision(path: &CanonicalPath, kind: &str) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(path),
+        cause: ArmCause::Decision0164 { decision0164: kind },
+    })
+}
+
+pub(super) fn encode_arm_precondition(path: &CanonicalPath) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(path),
+        cause: ArmCause::Numbered {
+            refusal: ArmRefusalKind::Refusal10.number(),
+            precondition: Some("non-regular-index"),
+            question: None,
+        },
+    })
+}
+
+pub(super) fn encode_arm_budget(path: &Path) -> serde_json::Value {
+    let cause = || ArmCause::Numbered {
+        refusal: ArmRefusalKind::Refusal11.number(),
+        precondition: None,
+        question: None,
+    };
+    match CanonicalPath::of(path) {
+        Ok(path) => encode_value(&TreeEvidence::ArmRefused {
+            arm_refused: RefusalLocation::Path(&path),
+            cause: cause(),
+        }),
+        Err(_) => encode_value(&TreeEvidence::ArmRefused {
+            arm_refused: RefusalLocation::RawPath(show(path.as_os_str().as_bytes())),
+            cause: cause(),
+        }),
+    }
+}
+
+pub(super) fn encode_arm_resolution(path: &CanonicalPath, errno: Option<i32>) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(path),
+        cause: ArmCause::Resolution { errno },
+    })
+}
+
+pub(super) fn encode_arm_unanswered(
+    repository: &CanonicalPath,
+    cause: &Unanswered,
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::ArmRefused {
+        arm_refused: RefusalLocation::Path(repository),
+        cause: ArmCause::Unanswered { unanswered: cause },
+    })
+}
+
+pub(super) fn encode_close_unanswered(
+    repository: &CanonicalPath,
+    cause: &Unanswered,
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::CloseUnanswered {
+        close_unanswered: show(repository.as_path().as_os_str().as_bytes()),
+        cause,
+    })
+}
+
+#[derive(Serialize)]
 #[serde(untagged)]
 pub(crate) enum TreeEvidence<'a> {
+    ArmRefused {
+        arm_refused: RefusalLocation<'a>,
+        cause: ArmCause<'a>,
+    },
+    CloseQuestion {
+        close_question: String,
+        cause: QuestionEvidence<'a>,
+    },
+    CloseUnanswered {
+        close_unanswered: String,
+        cause: &'a Unanswered,
+    },
     Changed {
         omitted: usize,
         paths: &'a [String],
@@ -358,6 +627,37 @@ pub(crate) enum TreeEvidence<'a> {
         end_unreadable: bool,
         start_unreadable: bool,
     },
+    EntryChanged {
+        entry_changed: String,
+    },
+    DirectionChanged {
+        direction_changed: String,
+    },
+    NearerGit {
+        nearer_git: String,
+    },
+    DirectionManifestTooLarge {
+        direction_manifest_too_large: String,
+    },
+    NonRegularIndex {
+        non_regular_index: String,
+    },
+}
+
+pub(super) fn encode_close_question(
+    repository: &Path,
+    question: DataQuestion,
+    outcome: &Unanswered,
+    diagnostic: Option<&str>,
+) -> serde_json::Value {
+    encode_value(&TreeEvidence::CloseQuestion {
+        close_question: show(repository.as_os_str().as_bytes()),
+        cause: QuestionEvidence {
+            question: Question::Engine(EngineQuestion::Data(question)),
+            outcome,
+            diagnostic,
+        },
+    })
 }
 
 pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
@@ -367,8 +667,50 @@ pub(crate) fn encode_tree_unreadable(unreadable: Unreadable) -> String {
     })
 }
 
+pub(crate) fn tree_unreadable_value(unreadable: Unreadable) -> serde_json::Value {
+    encode_value(&TreeEvidence::Unreadable {
+        end_unreadable: matches!(unreadable, Unreadable::End | Unreadable::Both),
+        start_unreadable: matches!(unreadable, Unreadable::Start | Unreadable::Both),
+    })
+}
+
+/// The typed evidence for a checkout whose physical `.git` entry changed
+/// since it was pinned, kept distinct from an unreadable tree.
+pub(crate) fn encode_entry_changed(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::EntryChanged {
+        entry_changed: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a direction-bearing entry added, removed, retyped
+/// or changed since the span was pinned, naming the path to remove.
+pub(crate) fn encode_direction_changed(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::DirectionChanged {
+        direction_changed: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a nearer `.git` entry planted between the operated
+/// directory and its pinned toplevel since the span armed.
+pub(crate) fn encode_nearer_git(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::NearerGit {
+        nearer_git: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
+/// The typed evidence for a direction manifest that outgrew its cap.
+pub(crate) fn encode_direction_manifest_too_large(path: &Path) -> serde_json::Value {
+    encode_value(&TreeEvidence::DirectionManifestTooLarge {
+        direction_manifest_too_large: show(path.as_os_str().as_encoded_bytes()),
+    })
+}
+
 pub(crate) fn encode(evidence: &TreeEvidence<'_>) -> String {
     gate_moved_head::encode_tree(evidence)
+}
+
+fn encode_value(evidence: &TreeEvidence<'_>) -> serde_json::Value {
+    serde_json::to_value(evidence).expect("gate evidence always serializes")
 }
 
 fn show(path: &[u8]) -> String {
@@ -379,36 +721,4 @@ fn show(path: &[u8]) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn an_incomplete_or_inconsistent_diff_is_unreadable() {
-        for bytes in [
-            &b"missing separator"[..],
-            b":header M\0\0diff --git a/file b/file\n",
-            b":header M\0file\0\0missing patch",
-            b":header T\0file\0\0diff --git a/file b/file\n",
-            b":header M\0file\0\0diff --git a/file b/file\ndiff --git a/extra b/extra\n",
-        ] {
-            assert_eq!(parse(bytes), None, "{bytes:?}");
-        }
-        let dir = tempfile::tempdir().unwrap();
-        let absent = dir.path().join("missing");
-        assert_eq!(read(&absent, false).map(|_| ()), None);
-        assert_eq!(read_flagged_file(dir.path(), b"../outside"), None);
-        assert_eq!(missing(io::ErrorKind::PermissionDenied.into()), None);
-    }
-
-    #[test]
-    fn the_root_is_the_one_line_git_printed() {
-        let dir = tempfile::tempdir().unwrap();
-        let resolved = dir.path().canonicalize().unwrap();
-        let mut line = resolved.as_os_str().as_bytes().to_vec();
-        assert_eq!(worktree_root(dir.path(), Some(&line)), None);
-        line.push(b'\n');
-        assert_eq!(worktree_root(dir.path(), Some(&line)), Some(resolved));
-        assert_eq!(worktree_root(dir.path(), Some(b"missing\n")), None);
-        assert_eq!(worktree_root(dir.path(), None), None);
-    }
-}
+mod tests;

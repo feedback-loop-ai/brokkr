@@ -1032,7 +1032,7 @@ impl BoxedFixture {
             binds: Vec::new(),
             max_cpus,
         };
-        let facts = crate::hands::git_facts(&work);
+        let facts = crate::hands::git_facts(&work).unwrap();
         let reach = crate::hands::seal(&spec, &home, &work, &facts, None);
         Self {
             dir,

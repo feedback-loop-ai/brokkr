@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
 use brokkr_hands::hands::{
-    snapshot_workspace_with_ledger, ContainerHandsPolicy, ContainerProfile, ContainerProfileError,
-    HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions, SnapshotError,
-    WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
+    snapshot_workspace_with_git_dirs, ContainerHandsPolicy, ContainerProfile,
+    ContainerProfileError, HandsBoundary, NetworkIsolation, SealedContainer, ServeOptions,
+    SnapshotError, SnapshotGitScope, WorkspaceSnapshot, CONTAINER_PROFILE_FILE,
 };
 use thiserror::Error;
 
@@ -429,16 +429,71 @@ pub fn ensure_workspace_work_dir(workdir: &Path) -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// Take the deterministic full-tree workspace snapshot for read-only seat
-/// enforcement under `boundary: container` (decision 0142 ruling 4),
-/// excluding only the exact caller-configured active scratch/state paths.
+/// The full-tree read-only guard retains the paths it observed at arm time
+/// so a seat cannot change where the verification reads Git metadata.
+#[derive(Debug)]
+pub(crate) struct ReadOnlyStart {
+    workdir: PathBuf,
+    excludes: Vec<PathBuf>,
+    ledger: Option<PathBuf>,
+    git_scope: SnapshotGitScope,
+    before: Result<WorkspaceSnapshot, SnapshotError>,
+}
+
+/// Arm the deterministic read-only workspace snapshot (decision 0142 ruling 4).
 pub(crate) fn snapshot_for_ro_guard(
+    workdir: PathBuf,
+    excludes: Vec<PathBuf>,
+    ledger: Option<PathBuf>,
+) -> Result<ReadOnlyStart, SnapshotError> {
+    if !workdir.is_dir() {
+        return Err(SnapshotError::NotADirectory { path: workdir });
+    }
+    let git_scope = crate::engine::worktree::git_dirs_for_ro_guard(&workdir)?;
+    let before = read_ro_snapshot(&workdir, &excludes, ledger.as_deref(), &git_scope);
+    Ok(ReadOnlyStart {
+        workdir,
+        excludes,
+        ledger,
+        git_scope,
+        before,
+    })
+}
+
+fn read_ro_snapshot(
     workdir: &Path,
     excludes: &[PathBuf],
     ledger: Option<&Path>,
+    git_scope: &SnapshotGitScope,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
     let refs: Vec<&Path> = excludes.iter().map(PathBuf::as_path).collect();
-    snapshot_workspace_with_ledger(workdir, &refs, ledger)
+    snapshot_workspace_with_git_dirs(workdir, &refs, ledger, Some(git_scope))
+}
+
+pub(crate) fn check_ro_guard(start: Result<ReadOnlyStart, SnapshotError>) -> Option<String> {
+    check_ro_guard_with(start, crate::engine::worktree::git_dirs_for_ro_guard)
+}
+
+fn check_ro_guard_with(
+    start: Result<ReadOnlyStart, SnapshotError>,
+    discover: impl FnOnce(&Path) -> Result<SnapshotGitScope, SnapshotError>,
+) -> Option<String> {
+    let Ok(start) = start else {
+        return Some(encode_tree_unreadable(Unreadable::Start));
+    };
+    let after = read_ro_snapshot(
+        &start.workdir,
+        &start.excludes,
+        start.ledger.as_deref(),
+        &start.git_scope,
+    );
+    if let Some(defect) = encode_ro_tree_defect(start.before, after) {
+        return Some(defect);
+    }
+    match discover(&start.workdir) {
+        Ok(after_scope) if after_scope == start.git_scope => None,
+        Ok(_) | Err(_) => Some(encode_tree_unreadable(Unreadable::End)),
+    }
 }
 
 /// Compare before- and after-snapshots and encode any workspace mutation or

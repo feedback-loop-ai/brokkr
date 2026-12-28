@@ -1257,6 +1257,75 @@ mod bundle_tests {
         );
     }
 
+    /// Commission 1088b14 finding 1: recovery-bundle collection asks
+    /// `cat-file -t` for each cited object; a partial clone whose missing
+    /// object is promised by a repository-configured transport must leave the
+    /// marker absent and record the object unavailable.
+    #[test]
+    fn bundle_collect_never_lazy_fetches_through_repository_transport() {
+        for (name, variant) in [
+            ("ext", crate::git_lazy_fetch_fixture::LazyFetchVariant::Ext),
+            (
+                "helper",
+                crate::git_lazy_fetch_fixture::LazyFetchVariant::RemoteHelperAlias,
+            ),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let fx = crate::git_lazy_fetch_fixture::plant(dir.path(), name, variant);
+            let db = dir.path().join("forge.db");
+            plant_cited_run(&db, "run-a", &[], &[&fx.deleted_commit]);
+            let store = Store::open_read_only(&db).unwrap();
+            let out = dir.path().join("bundle");
+            let manifest =
+                take_bundle_at(&store, &out, "2026-12-01T10:00:00Z", None, Some(&fx.repo));
+            assert!(
+                !fx.marker.exists(),
+                "{variant:?}: bundle collection must never run the promised transport"
+            );
+            assert!(
+                manifest.unavailable_references.iter().any(|entry| {
+                    entry.reference == fx.deleted_commit
+                        && entry.reason == UnavailableReason::MissingInRepository
+                }),
+                "{variant:?}: expected MissingInRepository, got {:?}",
+                manifest.unavailable_references
+            );
+        }
+    }
+
+    #[test]
+    fn bundle_collect_refuses_poisoned_commondir_with_typed_pin_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let (repo, head) = init_repo_with_commit(dir.path());
+        std::fs::write(repo.join(".git/commondir"), "evil\n").unwrap();
+        let db = dir.path().join("forge.db");
+        plant_cited_run(&db, "run-a", &[], &[&head]);
+        let store = Store::open_read_only(&db).unwrap();
+        let out = dir.path().join("bundle");
+        let err = take_bundle(
+            &store,
+            BundleOptions {
+                to: &out,
+                now: "2026-12-01T10:00:00Z",
+                projection: brokkr_view::VIEW_VERSION,
+                artifacts_root: None,
+                repo: Some(&repo),
+                max_artifact_bytes: DEFAULT_MAX_ARTIFACT_BYTES,
+                sign_key: None,
+            },
+        )
+        .unwrap_err();
+        let expected = repo.canonicalize().unwrap().join(".git/commondir");
+        assert!(
+            matches!(
+                err,
+                BundleError::Pin(brokkr_hands::hands::GitPinError::PrimaryCommonDir { ref path })
+                    if path.as_path() == expected
+            ),
+            "expected typed commondir pin refusal, got {err:?}"
+        );
+    }
+
     pub(super) fn advance_run_and_anchor(
         db_n: &Path,
         db_n1: &Path,
@@ -1415,6 +1484,49 @@ mod bundle_tests {
         let drill = run_restore_drill(&out, None, None).unwrap();
         assert_eq!(drill.git_anchors_verified, 1);
         assert_eq!(drill.git_refs_verified, 2);
+    }
+
+    #[test]
+    fn resolve_git_common_dir_handles_relative_primary_and_absolute_worktree() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        git_cmd(&repo, &["init", "-q"], None).unwrap();
+        git_cmd(
+            &repo,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-q",
+                "-m",
+                "init",
+            ],
+            None,
+        )
+        .unwrap();
+        let expected = repo.join(".git").canonicalize().unwrap();
+        assert_eq!(
+            super::super::git::resolve_git_common_dir(&repo).unwrap(),
+            expected
+        );
+
+        let wt = dir.path().join("wt");
+        git_cmd(
+            &repo,
+            &["worktree", "add", "-q", wt.to_str().unwrap()],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            super::super::git::resolve_git_common_dir(&wt).unwrap(),
+            expected
+        );
     }
 }
 

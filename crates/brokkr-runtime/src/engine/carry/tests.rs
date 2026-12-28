@@ -1072,3 +1072,23 @@ fn assert_source(facts: &CarryFacts, source: &str) {
         source
     );
 }
+
+/// A tree Git gives no answer of holds no carry, and its head is not asked
+/// for. Mutation: `read_end` reading the head of a tree that did not run.
+#[test]
+fn a_stalled_repository_is_read_once_for_a_carry() {
+    crate::engine::tests::own_engine!();
+    use crate::engine::worktree::TreeReading;
+    use brokkr_hands::hands::corpus::{stall_included_config, stalled};
+    use brokkr_hands::hands::HandsBoundary;
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap();
+    git_commit(&repo, "base");
+    stall_included_config(&repo);
+    let read = || super::record::read_end(&repo, HandsBoundary::Namespace, None);
+    let ((tree, head), waited) = stalled(read);
+    assert_eq!(
+        (tree, head.is_none(), waited),
+        (TreeReading::Unrun, true, 1)
+    );
+}

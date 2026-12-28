@@ -3,6 +3,7 @@ pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
 pub(super) mod fixture;
+pub(super) mod git_helpers;
 pub(super) use fixture::{bundle, fs_journal, journal_over, set_site_hands};
 mod park_cause;
 mod supersede;
@@ -27,11 +28,12 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::decision::{Decision, PhaseResult, ReviewedHeads};
 use brokkr_core::{fold::Status, policy::Machine};
 use entry::fixture_seat;
+use git_helpers::git_dirty;
 use panel::Stamped;
 pub(in crate::engine) use supersede::published_args;
 // A test whose sites get real hands plays in an engine of its own (#403),
 // so no other test's orphan reads as a stray of its attempt.
-pub(super) use brokkr_protocol::process::in_its_own_engine;
+pub(crate) use brokkr_protocol::process::in_its_own_engine;
 use brokkr_protocol::{Body, Message, ResultStatus};
 use brokkr_store::StoreError;
 use std::collections::BTreeMap;
@@ -55,7 +57,13 @@ macro_rules! own_engine {
     }};
 }
 
-pub(super) use own_engine;
+pub(crate) use own_engine;
+
+/// A Git question deadline for tests that must let the arm's questions
+/// finish but still reach a deadline against a FIFO: short beside
+/// production's 120 seconds, long beside the arm queries of a loaded
+/// full-suite host, which a few hundred milliseconds did not outlast.
+pub(super) const FIFO_QUESTION_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 fn machine() -> Machine {
     Machine::from_table(&json!({
@@ -2160,6 +2168,7 @@ pub(crate) fn git_commit(repo: &Path, message: &str) -> String {
         .unwrap()
         .success());
     assert!(Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(["commit", "-q", "-m", message])
         .current_dir(repo)
         .status()
@@ -4905,6 +4914,7 @@ fn chief_synthesis_carries_a_panel_security_hold_to_the_machine() {
 
 fn git(repo: &Path, args: &[&str]) -> String {
     let out = Command::new("git")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(repo)
         .output()

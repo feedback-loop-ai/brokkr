@@ -1223,7 +1223,7 @@ impl Repo {
         let base = git(&main, &["rev-parse", "HEAD"]);
         git(&main, &["update-ref", "refs/heads/loose-sibling", &base]);
 
-        let facts = crate::hands::git_facts(&worktree);
+        let facts = crate::hands::git_facts(&worktree).unwrap();
         let scope = GitScope {
             workspace: worktree.clone(),
             git_dir: facts.git_dir.clone().unwrap(),
@@ -1791,7 +1791,7 @@ fn a_linked_worktree_commits_under_the_dsh_profile_and_the_boundary_holds() {
         format!("{}\n", hostile.join(".git").display()),
     )
     .unwrap();
-    let hostile_facts = crate::hands::git_facts(&hostile);
+    let hostile_facts = crate::hands::git_facts(&hostile).unwrap();
     let hostile_scope = GitScope {
         workspace: hostile.clone(),
         git_dir: hostile_facts.git_dir.clone().unwrap(),
@@ -1825,7 +1825,7 @@ fn a_linked_worktree_commits_under_the_dsh_profile_and_the_boundary_holds() {
     let alias = dir.path().join("alias seat");
     std::fs::create_dir_all(&alias).unwrap();
     std::os::unix::fs::symlink(worktree.join(".git"), alias.join(".git")).unwrap();
-    let alias_facts = crate::hands::git_facts(&alias);
+    let alias_facts = crate::hands::git_facts(&alias).unwrap();
     let alias_scope = GitScope {
         workspace: alias.clone(),
         git_dir: alias_facts.git_dir.clone().unwrap(),
@@ -1859,7 +1859,7 @@ fn a_linked_worktree_commits_under_the_dsh_profile_and_the_boundary_holds() {
         &standalone,
         &["config", "user.email", "host@example.invalid"],
     );
-    let facts = crate::hands::git_facts(&standalone);
+    let facts = crate::hands::git_facts(&standalone).unwrap();
     let scope = GitScope {
         workspace: standalone.clone(),
         git_dir: facts.git_dir.clone().unwrap(),

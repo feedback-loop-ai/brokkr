@@ -61,10 +61,18 @@ case \"$last\" in\n\
   *) exit \"$last\" ;;\n\
 esac\n";
 
-/// A `git` that prints two absolute directories, as `rev-parse` does, and
-/// then exits with `status`.
+/// A `git` that prints the requested absolute directory and exits with `status`.
 fn git(status: u8) -> String {
-    format!("#!/bin/sh\nprintf '/stand-in/git-dir\\n/stand-in/common-dir\\n'\nexit {status}\n")
+    format!(
+        "#!/bin/sh\n\
+         for last do :; done\n\
+         case \"$last\" in\n\
+           --git-dir) printf '/stand-in/git-dir\\n' ;;\n\
+           --git-common-dir) printf '/stand-in/common-dir\\n' ;;\n\
+           *) exit 1 ;;\n\
+         esac\n\
+         exit {status}\n"
+    )
 }
 
 /// A directory holding the two stand-ins, for a PATH of its own.
@@ -94,7 +102,13 @@ fn artifact_root(dir: &Path) -> PathBuf {
 /// in force (U8a2c). Its HOME, `home`, stands outside `dir`: a box whose
 /// writable view holds HOME is refused before it spawns (#1091 ar14, W4).
 fn sealed(dir: &Path, home: &Path) -> Sealed {
-    seal(&HandsSpec::default(), home, dir, &git_facts(dir), None)
+    seal(
+        &HandsSpec::default(),
+        home,
+        dir,
+        &git_facts(dir).unwrap(),
+        None,
+    )
 }
 
 /// A box killed by a signal has no exit code, and says so as `-1`, both
@@ -216,7 +230,7 @@ fn a_failed_rev_parse_names_no_git_directory() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 0));
-    let facts = git_facts(dir.path());
+    let facts = git_facts(dir.path()).unwrap();
     assert_eq!(
         (facts.git_dir, facts.common_dir),
         (
@@ -226,5 +240,5 @@ fn a_failed_rev_parse_names_no_git_directory() {
         "the stand-in is the git the facts are read from"
     );
     env.set("PATH", stand_ins(dir.path(), 1));
-    assert_eq!(git_facts(dir.path()), GitFacts::default());
+    assert_eq!(git_facts(dir.path()).unwrap(), GitFacts::default());
 }

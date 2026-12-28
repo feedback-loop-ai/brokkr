@@ -28,6 +28,29 @@ const NAMED: [&str; 5] = [
 /// mounts, and not the Git directory's, which it opened and does not mount.
 /// The private home and tmp are mounted from the descriptors the walk that
 /// made them returned, by `--bind-fd` too (#1091 ar3).
+fn handle_fd(boxed: &Boxed, path: &Path) -> std::os::fd::RawFd {
+    let held = boxed.held().iter().find(|(host, _)| host == path).unwrap();
+    held.1.as_raw_fd()
+}
+
+fn assert_mount_argv(
+    text: &str,
+    checked: &[(&str, &Path)],
+    absent: &Path,
+    home: &Path,
+    tmp: &Path,
+) {
+    for (flag, source) in checked {
+        let mounted = format!("{flag} {s} {s}", s = source.display());
+        assert!(text.contains(&mounted), "{mounted}: {text}");
+    }
+    assert!(!text.contains(&absent.display().to_string()), "{text}");
+    for (source, target) in [(home, SANDBOX_HOME), (tmp, "/tmp")] {
+        let mounted = format!("--bind-fd {} {target} ", source.display());
+        assert!(text.contains(&mounted), "{mounted}: {text}");
+    }
+}
+
 #[test]
 fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let (dir, root, _) = fixture();
@@ -49,10 +72,15 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         &artifact_root(dir.path()),
         &reach,
         dir.path(),
-    );
-    let boxed = boxed.unwrap();
+    )
+    .unwrap();
     let common = main.join(".git");
     let config = common.join("config");
+    let info = common.join("info");
+    let git_dir = common.join("worktrees/linked");
+    let wt_commondir = git_dir.join("commondir");
+    let wt_gitdir = git_dir.join("gitdir");
+    let worktrees = common.join("worktrees");
     let (home, tmp) = (
         dir.path().join("scratch/home"),
         dir.path().join("scratch/tmp"),
@@ -62,19 +90,47 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     // through, in the call's held scratch (#1091 ar7).
     let etc = ["passwd", "group", "hosts", "nsswitch.conf"]
         .map(|name| dir.path().join("scratch/etc").join(name));
-    let mounted = [&linked, &common, &tools, &pad, &layer, &config, &home, &tmp];
+    let mounted = [
+        &linked,
+        &git_dir,
+        &common,
+        &tools,
+        &pad,
+        &layer,
+        &config,
+        &linked.join(".git"),
+        &info,
+        &worktrees,
+        &wt_commondir,
+        &wt_gitdir,
+        &home,
+        &tmp,
+    ];
     let mounted: Vec<&PathBuf> = mounted.into_iter().chain(&etc).collect();
     assert_eq!(held, mounted);
     let raw = boxed.argv().join(" ");
-    let n = boxed.held()[4].1.as_raw_fd();
+    let n = handle_fd(&boxed, &layer);
     let lower = format!(
         "--ro-bind-fd {n} {l} --overlay-src /proc/self/fd/{n} ",
         l = layer.display()
     );
     assert!(raw.contains(&lower), "{lower}: {raw}");
-    let git_dir = common.join("worktrees/linked");
     let sealed = [
-        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config, &home, &tmp,
+        &linked,
+        &git_dir,
+        &common,
+        &tools,
+        &pad,
+        &absent,
+        &layer,
+        &config,
+        &info,
+        &worktrees,
+        &wt_commondir,
+        &wt_gitdir,
+        &linked.join(".git"),
+        &home,
+        &tmp,
     ];
     let sealed: Vec<&PathBuf> = sealed.into_iter().chain(&etc).collect();
     let named: Vec<PathBuf> = (boxed.argv().windows(2))
@@ -83,24 +139,20 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         .filter(|source| sealed.contains(&source))
         .collect();
     assert_eq!(named, Vec::<PathBuf>::new(), "{raw}");
-    let argv = described(boxed);
-    let text = argv.join(" ");
-    let mounts = [
-        ("--bind-fd", &linked),
-        ("--bind-fd", &common),
-        ("--ro-bind-fd", &tools),
-        ("--bind-fd", &pad),
-        ("--ro-bind-fd", &config),
-    ];
-    for (flag, source) in mounts {
-        let mounted = format!("{flag} {s} {s}", s = source.display());
-        assert!(text.contains(&mounted), "{mounted}: {text}");
-    }
-    assert!(!text.contains(&absent.display().to_string()), "{text}");
-    for (source, target) in [(&home, SANDBOX_HOME), (&tmp, "/tmp")] {
-        let mounted = format!("--bind-fd {} {target} ", source.display());
-        assert!(text.contains(&mounted), "{mounted}: {text}");
-    }
+    let text = described(boxed).join(" ");
+    assert_mount_argv(
+        &text,
+        &[
+            ("--bind-fd", &linked),
+            ("--bind-fd", &common),
+            ("--ro-bind-fd", &tools),
+            ("--bind-fd", &pad),
+            ("--ro-bind-fd", &config),
+        ],
+        &absent,
+        &home,
+        &tmp,
+    );
 }
 
 /// An overlay over a source sealed where nothing stood refuses before any

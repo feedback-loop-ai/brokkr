@@ -39,3 +39,12 @@ mod namespace;
 #[cfg(test)]
 #[path = "../../../tests/support/reaped.rs"]
 mod reaped;
+
+// Shared Git fixtures: a signed repository, the poisoned commondir fixture
+// and the partial-clone lazy-fetch fixture, each loaded once per crate.
+#[cfg(test)]
+#[path = "../../../tests/support/git_lazy_fetch_fixture.rs"]
+mod git_lazy_fetch_fixture;
+#[cfg(test)]
+#[path = "../../../tests/support/git_signed_fixture.rs"]
+mod git_signed_fixture;

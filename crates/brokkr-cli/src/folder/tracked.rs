@@ -7,6 +7,7 @@ use std::fmt;
 use std::path::Path;
 
 use brokkr_runtime::places::LIBRARY_STATE;
+use brokkr_runtime::worktree::refuse_active_content_filters;
 
 use super::{entry, forged, unreadable, FolderError};
 
@@ -115,6 +116,11 @@ fn unread(root: &Path, verb: &'static str, record: &[u8]) -> FolderError {
 /// which `git mv` refuses. A status git will not give, or that this cannot
 /// read, refuses as an unlisted repository does.
 fn committed(root: &Path) -> Result<(), FolderError> {
+    // `git status` inspects worktree content, so run the shared
+    // content-filter preflight immediately before it: no filter a repository
+    // configures can run from this readout (commission 1088b15 item 2). The
+    // ls-files and config asks above never read worktree content.
+    refuse_active_content_filters(root, brokkr_hands::hands::HandsBoundary::Namespace)?;
     let args = ["--porcelain=v1", "-z", "--untracked-files=no", "--"];
     let status = ask_git(root, "status", &[&args[..], &[LIBRARY_STATE]].concat())?;
     let changes = changes(root, &status)?;
@@ -143,12 +149,15 @@ fn sparse(root: &Path) -> Result<bool, FolderError> {
 }
 
 /// What `git -C root <verb> <args>` prints. A git that cannot be run, or
-/// that fails, refuses by name, with what it said.
+/// that fails, refuses by name, with what it said. Only `committed`'s
+/// `status` reads worktree content, so it runs the shared content-filter
+/// refusal before asking; `ls-files` and `config` run no filter.
 fn ask_git(root: &Path, verb: &'static str, args: &[&str]) -> Result<Vec<u8>, FolderError> {
-    let git = Path::new("git");
-    let mut asked = std::process::Command::new(git);
-    asked.arg("-C").arg(root).arg(verb).args(args);
-    let asked = asked.output().map_err(unreadable(git))?;
+    let trust = brokkr_hands::hands::GitPinTrust::Namespace;
+    let pins = brokkr_hands::hands::GitPins::resolve(root, trust)?;
+    let mut asked = brokkr_hands::hands::git_command_for(&pins, trust);
+    asked.arg(verb).args(args);
+    let asked = asked.output().map_err(unreadable(Path::new("git")))?;
     match asked.status.success() {
         true => Ok(asked.stdout),
         false => Err(FolderError::Untracked {

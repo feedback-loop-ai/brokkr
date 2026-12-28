@@ -694,6 +694,9 @@ impl DescendantGuard<'_> {
         let _ = rustix::process::kill_process(pid, rustix::process::Signal::KILL);
         let until = MonoInstant::now().saturating_add(Duration::from_secs(2));
         while MonoInstant::now() < until {
+            // Another test's Git question makes this process a subreaper, and
+            // the descendant is then its own zombie to reap (#1088).
+            let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::NOHANG);
             match test_kill_process(pid) {
                 Err(rustix::io::Errno::SRCH) => break,
                 _ => std::thread::sleep(Duration::from_millis(10)),

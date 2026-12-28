@@ -152,7 +152,7 @@ pub use crate::adapter_data::{
 };
 
 use crate::dsh_sandbox;
-use crate::hands::GitFacts;
+use crate::hands::{GitFacts, GitPinError};
 use crate::overrides::{Override, OverrideError};
 use crate::secret;
 use crate::transcript::{dsh_transcript_root_under, Kind as TranscriptKind, Locator, Transcript};
@@ -2606,6 +2606,9 @@ enum DshPlanRefusal {
     Home(#[from] crate::transcript::DshHomeError),
     #[error(transparent)]
     Hands(#[from] dsh_hands::Refusal),
+    /// Git gave no answer of the seat's worktree.
+    #[error("dsh driver: {0}")]
+    Git(#[from] GitPinError),
     #[error(transparent)]
     Version(crate::drivers::DriverError),
     #[error(transparent)]
@@ -2623,6 +2626,7 @@ impl DshPlanRefusal {
             | Self::Route(_)
             | Self::Home(_)
             | Self::Hands(_)
+            | Self::Git(_)
             | Self::Overlay(_)
             | Self::Transcript(_)) => DriverError::LaunchComposition(secret::mask_text(
                 error.to_string().as_bytes(),
@@ -2654,7 +2658,7 @@ fn dsh_launch_with_gate<'a>(
     let route = route_overlay::claim(input, workdir, argv.model.as_deref(), argv.route.as_deref())?;
     let served = argv.isolation.home(workdir)?;
     let home = served.path().to_path_buf();
-    let (facts, git_config) = dsh_launch::git_context(workdir, input);
+    let (facts, git_config) = dsh_launch::git_context(workdir, input)?;
     let hands_server = dsh_hands::resolve_hands_server(workdir, input)?;
     let (standing, gate) = resume_gate(input, argv.isolation, hands_server.is_some());
     let env = dsh_launch::dsh_child_env_for(&served, &facts, git_config.as_deref());

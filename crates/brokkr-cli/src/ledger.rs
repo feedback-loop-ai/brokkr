@@ -1,20 +1,65 @@
 //! Deterministic delivery ledger rendered from journal evidence and git.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result};
 use brokkr_core::{EventEnvelope, EventType};
-use brokkr_hands::hands::{git_command_for, HandsBoundary};
+use brokkr_hands::hands::{git_answer, git_command_for, GitPinError, GitPinTrust, GitPins};
 use brokkr_view::{applied_events, result_notes, ResultNotes};
 use serde_json::Value;
 
-fn git(repo: &Path, boundary: HandsBoundary, args: &[&str]) -> Option<String> {
-    let output = git_command_for(repo, boundary).args(args).output().ok()?;
-    output
-        .status
-        .success()
-        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_string())
+/// What Git reads out for one ledger. Once the pins refuse the repository,
+/// or a Git gives no answer, nothing more is asked of it, and the ledger
+/// states that refusal.
+struct Readout<'a> {
+    repo: &'a Path,
+    trust: GitPinTrust,
+    pins: Option<GitPins>,
+    refusal: OnceCell<GitPinError>,
+}
+
+impl<'a> Readout<'a> {
+    fn of(repo: &'a Path, trust: GitPinTrust) -> Self {
+        let (pins, refusal) = match GitPins::resolve(repo, trust) {
+            Ok(pins) => (Some(pins), OnceCell::new()),
+            Err(refusal) => (None, OnceCell::from(refusal)),
+        };
+        Readout {
+            repo,
+            trust,
+            pins,
+            refusal,
+        }
+    }
+
+    fn ask(&self, args: &[&str]) -> Option<String> {
+        if self.refusal.get().is_some() {
+            return None;
+        }
+        let mut git = git_command_for(self.pins.as_ref()?, self.trust);
+        match git_answer(self.repo, git.args(args)) {
+            Ok(answer) => answer.map(|bytes| String::from_utf8_lossy(&bytes).trim().to_string()),
+            Err(refusal) => {
+                self.refusal.get_or_init(|| refusal);
+                None
+            }
+        }
+    }
+
+    /// The commit's line, never calling one absent from a repository that
+    /// refused to say.
+    fn summary(&self, commit: &str) -> String {
+        if !is_commit_id(commit) {
+            return format!("{commit} (not a valid commit id)");
+        }
+        let shown = self.ask(&["show", "-s", "--format=%h %s", "--end-of-options", commit]);
+        shown.unwrap_or_else(|| match self.refusal.get() {
+            Some(_) => format!("{commit} (presence unverified: repository readout refused)"),
+            None => format!("{commit} (not present in this repository)"),
+        })
+    }
 }
 
 fn phase_results(
@@ -93,12 +138,12 @@ fn indented(text: &str, indent: &str) -> String {
     out
 }
 
-fn commit_ids(events: &[EventEnvelope], repo: &Path, boundary: HandsBoundary) -> Vec<String> {
+fn commit_ids(events: &[EventEnvelope], git: &Readout) -> Vec<String> {
     let mut seen = BTreeSet::new();
     let mut commits = Vec::new();
     if let Some(started_at) = events.first().map(|event| event.recorded_at.as_str()) {
         let since = format!("--since={started_at}");
-        if let Some(log) = git(repo, boundary, &["log", "--format=%H", &since]) {
+        if let Some(log) = git.ask(&["log", "--format=%H", &since]) {
             for commit in log.lines().filter(|line| !line.is_empty()) {
                 seen.insert(commit.to_string());
                 commits.push(commit.to_string());
@@ -152,9 +197,14 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
         .and_then(Value::as_str)
         .unwrap_or("no delivery description recorded");
     let boundary = brokkr_runtime::container::manifest_boundary(events);
-    let head =
-        git(repo, boundary, &["rev-parse", "HEAD"]).unwrap_or_else(|| "unavailable".to_string());
-    let commits = commit_ids(events, repo, boundary);
+    let git = Readout::of(repo, GitPinTrust::from(boundary));
+    let head = git
+        .ask(&["rev-parse", "HEAD"])
+        .unwrap_or_else(|| "unavailable".to_string());
+    let commits: Vec<String> = commit_ids(events, &git)
+        .iter()
+        .map(|commit| git.summary(commit))
+        .collect();
     let stages = brokkr_core::chain::StageIndex::of_events(events);
     let verify = phase_results(events, &stages, "verify", &["pass", "fail"]);
     let review = phase_results(
@@ -168,24 +218,15 @@ pub(crate) fn render(run_id: &str, events: Vec<EventEnvelope>, repo: &Path) -> R
         "# Delivery ledger — {run_id}\n\n## Delivered\n\n{feature}\n\n\
          Repository head: `{head}`\n\n## Commits\n\n"
     );
-    if commits.is_empty() {
-        ledger.push_str(
+    match git.refusal.get() {
+        Some(refusal) => ledger.push_str(&format!("Git readout refused: {refusal}\n")),
+        None if commits.is_empty() => ledger.push_str(
             "Git records no commits since the run began, and the journal records no explicit implementation commit IDs.\n",
-        );
-    } else {
-        for commit in commits {
-            let summary = if is_commit_id(&commit) {
-                git(
-                    repo,
-                    boundary,
-                    &["show", "-s", "--format=%h %s", "--end-of-options", &commit],
-                )
-                .unwrap_or_else(|| format!("{commit} (not present in this repository)"))
-            } else {
-                format!("{commit} (not a valid commit id)")
-            };
-            ledger.push_str(&format!("- {summary}\n"));
-        }
+        ),
+        None => {}
+    }
+    for summary in commits {
+        ledger.push_str(&format!("- {summary}\n"));
     }
     ledger.push_str("\n## Verify evidence\n\n");
     if verify.is_empty() {

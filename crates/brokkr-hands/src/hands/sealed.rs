@@ -34,7 +34,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::evidence::{Exclusion, Protected};
-use super::git::git_dirs_for;
+use super::git::{git_dirs_for, GitPinError};
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
 use super::private_common::{
@@ -62,7 +62,7 @@ pub(super) use hidden::{placed, Held, Mounted, Unhidden, TABLE};
 pub use hidden::{store_place, UNHIDDEN_STORE};
 /// Each source opened at the box's last observation, to mount (U8k).
 pub(super) mod opened;
-use opened::Expected;
+pub(super) use opened::Expected;
 /// The run state's seat scratch roots, masked from every workspace box.
 mod masked;
 pub(in crate::hands) use masked::{Masked, Masks};
@@ -148,6 +148,10 @@ pub(super) enum Drifted {
         .0.display()
     )]
     UnheldDir(PathBuf),
+    /// Git gave no answer of the directories it names in the worktree, so
+    /// whether they resolve as sealed is unknown.
+    #[error("{}: the box's Git directories went unobserved: {}", Refusal::Identity, .0)]
+    Unobserved(#[from] GitPinError),
     /// The reach seals no absolute HOME its binds' `~/` and the protected
     /// run-state root stand under (#1091 ar17, L4).
     #[error(transparent)]
@@ -201,8 +205,13 @@ pub fn seal(
 /// place, or, where only the observation names a path there, that one;
 /// none where every one resolves as sealed. A reach that seals no absolute
 /// HOME cannot be observed again under it, so it never rechecks clean: its
-/// worktree is the one named (#1091 ar17, L4).
-pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<PathBuf> {
+/// worktree is the one named (#1091 ar17, L4). Where Git gives no answer
+/// the reach is neither: that refuses, with its cause.
+pub fn drifted(
+    sealed: &Sealed,
+    spec: &HandsSpec,
+    workdir: &Path,
+) -> Result<Option<PathBuf>, GitPinError> {
     drifted_for(sealed, spec, workdir, HandsBoundary::Namespace)
 }
 
@@ -212,10 +221,10 @@ pub fn drifted_for(
     spec: &HandsSpec,
     workdir: &Path,
     boundary: HandsBoundary,
-) -> Option<PathBuf> {
+) -> Result<Option<PathBuf>, GitPinError> {
     match sealed.absolute_home() {
         Ok(home) => drifted_under(sealed, home, spec, workdir, boundary),
-        Err(_) => Some(sealed.worktree().path().to_path_buf()),
+        Err(_) => Ok(Some(sealed.worktree().path().to_path_buf())),
     }
 }
 
@@ -226,8 +235,8 @@ fn drifted_under(
     spec: &HandsSpec,
     workdir: &Path,
     boundary: HandsBoundary,
-) -> Option<PathBuf> {
-    let (git_dir, common_dir) = git_dirs_for(workdir, boundary);
+) -> Result<Option<PathBuf>, GitPinError> {
+    let (git_dir, common_dir) = git_dirs_for(workdir, boundary)?;
     let git = GitFacts {
         git_dir,
         common_dir,
@@ -241,9 +250,9 @@ fn drifted_under(
         ));
     }
     let (was, now) = (sealed.sources(), now.sources());
-    let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at))?;
-    let moved = was.get(at).or(now.get(at));
-    moved.map(|source| source.path().to_path_buf())
+    let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at));
+    let moved = at.and_then(|at| was.get(at).or(now.get(at)));
+    Ok(moved.map(|source| source.path().to_path_buf()))
 }
 
 /// The canonical place of the secrets store `sealed` seals, where it seals
@@ -296,7 +305,7 @@ impl SealedExt for Sealed {
             & private_ok;
         covered.then_some(()).ok_or(Drifted::Unsealed)?;
         let home = self.absolute_home()?;
-        if let Some(moved) = drifted_under(self, home, spec, workdir, HandsBoundary::Namespace) {
+        if let Some(moved) = drifted_under(self, home, spec, workdir, HandsBoundary::Namespace)? {
             return Err(Drifted::Moved(moved));
         }
         #[cfg(test)]

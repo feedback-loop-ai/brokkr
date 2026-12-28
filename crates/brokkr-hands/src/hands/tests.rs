@@ -27,6 +27,7 @@ mod sealed;
 mod server;
 #[cfg(target_os = "linux")]
 mod sources;
+mod stalled;
 #[cfg(target_os = "linux")]
 mod store;
 mod tmpdir;
@@ -52,7 +53,7 @@ fn artifact_root(dir: &Path) -> PathBuf {
 /// `home` as admission seals it, Git asked where its directories are
 /// (U8a2c).
 fn sealed(spec: &HandsSpec, work: &Path, home: &Path) -> Sealed {
-    seal(spec, home, work, &git_facts(work), None)
+    seal(spec, home, work, &git_facts(work).unwrap(), None)
 }
 
 /// A canonical temporary root holding an existing worktree, `work`. The
@@ -486,14 +487,19 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     assert!(scratch.join("etc/passwd").is_file());
     assert!(scratch.join("home").is_dir());
 
-    // A primary checkout: the git dir sits inside the worktree, so it is
-    // not bound again, but its hooks are hidden and its config read-only.
+    // A primary checkout: `.git` is a read-write self bind (so the seat
+    // cannot rename or replace it), its hooks are hidden and its config
+    // read-only.
     let primary = dir.path().join("main");
     committed(&primary);
     let identity = [("GIT_AUTHOR_NAME".to_string(), "Seat".to_string())];
     let argv = build(&spec, &primary, &scratch, &identity, None).unwrap();
     let text = argv.join(" ");
-    assert!(!text.contains(&format!("{g} {g}", g = primary.join(".git").display())));
+    assert!(text.contains(&format!(
+        "--bind-fd {} {}",
+        real(&primary).join(".git").display(),
+        primary.join(".git").display()
+    )));
     assert!(text.contains(&format!("--tmpfs {}", primary.join(".git/hooks").display())));
     assert!(text.contains(&format!(
         "--ro-bind-fd {s} {c}",
@@ -686,8 +692,11 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --ro-bind-fd <fd> /etc/hosts \
                  --ro-bind-fd <fd> /etc/nsswitch.conf \
                  --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
-                 {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
-                 --ro-bind-fd <fd> {c}/config --bind-fd <fd> {w}/.forge {overlay} \
+                 {bundle} --bind-fd <fd> {c} --ro-bind-fd <fd> {w}/.git --tmpfs {c}/hooks \
+                 --ro-bind-fd <fd> {c}/config --ro-bind-fd <fd> {c}/info \
+                 --bind-fd <fd> {c}/worktrees --bind-fd <fd> {c}/worktrees/work \
+                 --ro-bind-fd <fd> {c}/worktrees/work/commondir \
+                 --ro-bind-fd <fd> {c}/worktrees/work/gitdir --bind-fd <fd> {w}/.forge {overlay} \
                  --ro-bind /dev/null {k}/credentials.toml --ro-bind-fd <fd> {h}/tools \
                  --bind-fd <fd> {h}/pad {exec} \
                  --ro-bind-fd <fd> {w}/.forge/artifacts --setenv HOME {SANDBOX_HOME} \
@@ -1372,7 +1381,7 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
     std::fs::create_dir_all(&hooks).unwrap();
     std::fs::write(hooks.join("pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
 
-    let facts = git_facts(&worktree);
+    let facts = git_facts(&worktree).unwrap();
     // Git names the common directory by its canonical path.
     let common = std::fs::canonicalize(main.join(".git")).unwrap();
     assert_eq!(facts.common_dir.as_deref(), Some(common.as_path()));
@@ -1387,14 +1396,15 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
         .any(|(k, v)| k == "GIT_COMMITTER_EMAIL" && v == "host@example.invalid"));
     git(&main, &["config", "user.name", ""]);
     assert!(!git_facts(&worktree)
+        .unwrap()
         .identity
         .iter()
         .any(|(key, _)| key == "GIT_AUTHOR_NAME"));
     git(&main, &["config", "user.name", "Host Operator"]);
     // Not a repository: no git dir to mask (the identity is the host's
     // global one either way).
-    assert_eq!(git_facts(dir.path()).git_dir, None);
-    assert_eq!(git_facts(dir.path()).common_dir, None);
+    assert_eq!(git_facts(dir.path()).unwrap().git_dir, None);
+    assert_eq!(git_facts(dir.path()).unwrap().common_dir, None);
 
     let spec = HandsSpec::default();
     let owner = Session::placed_under(dir.path(), &worktree, "git");
@@ -1519,59 +1529,34 @@ fn a_required_boundary_proof_may_not_skip() {
     skip_boundary_proof(true, "no bubblewrap here");
 }
 
-/// Decision 0054: the two git paths arrive one per line, so a path that
-/// itself spans a line makes the answer ambiguous — and an ambiguous git
-/// directory is no git directory. The box then has no git to bind, which
-/// is the fail-closed reading.
-#[cfg(unix)]
 #[test]
-fn a_git_directory_whose_path_spans_a_line_is_not_a_git_directory() {
+fn git_directory_facts_preserve_newlines_in_checkout_paths() {
     let dir = tempfile::tempdir().unwrap();
-    let weird = dir.path().join("line\nbreak");
+    let weird = dir.path().join("line\nbreak\n");
     std::fs::create_dir_all(&weird).unwrap();
-    let out = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(&weird)
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
+    git(&weird, &["init", "-q", "-b", "main"]);
+    let expected = weird.canonicalize().unwrap().join(".git");
+    let facts = git_facts(&weird).unwrap();
+    assert_eq!(facts.git_dir.as_ref(), Some(&expected));
+    assert_eq!(facts.common_dir, Some(expected));
+    assert_eq!(
+        git_facts(&dir.path().join("missing")).unwrap(),
+        GitFacts::default()
     );
-    let facts = git_facts(&weird);
-    assert_eq!(facts.git_dir, None);
-    assert_eq!(facts.common_dir, None);
 }
 
-/// The same ambiguity read directly, so every arm of the parse is a plain
-/// test: two non-empty lines and nothing else is the only shape that names
-/// a git directory.
 #[test]
-fn two_non_empty_lines_and_nothing_else_are_a_git_directory() {
-    let two = |reported: &str| {
-        let (git_dir, common_dir) = parse_git_dirs(reported);
-        (git_dir.map(|p| p.display().to_string()), common_dir)
-    };
+fn git_directory_facts_require_two_absolute_answers() {
     assert_eq!(
-        two("/repo/.git\n/repo/.git"),
+        parse_git_dirs(b"/repo/.git \n", b"/repo\nroot/.git\n"),
         (
-            Some("/repo/.git".to_string()),
-            Some(PathBuf::from("/repo/.git"))
+            Some(PathBuf::from("/repo/.git ")),
+            Some(PathBuf::from("/repo\nroot/.git"))
         )
     );
-    // No trim: a path may end in a space.
-    assert_eq!(
-        two("/repo/.git \n/repo/.git \n"),
-        (
-            Some("/repo/.git ".to_string()),
-            Some(PathBuf::from("/repo/.git "))
-        )
-    );
-    // An empty line on either side, a missing line, or a third line makes
-    // the answer ambiguous and both stay absent.
-    for reported in ["", "\n", "/repo/.git\n\n", "\n/repo/.git\n", "/a\n/b\n/c\n"] {
-        assert_eq!(two(reported), (None, None), "{reported:?}");
+    for malformed in [b"".as_slice(), b"\n", b"/a", b"relative\n"] {
+        assert_eq!(parse_git_dirs(malformed, b"/b\n"), (None, None));
+        assert_eq!(parse_git_dirs(b"/a\n", malformed), (None, None));
     }
 }
 

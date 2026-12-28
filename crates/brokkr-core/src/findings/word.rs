@@ -158,12 +158,26 @@ pub enum WordRefusal {
          (decision 0109 ruling 2)"
     )]
     Unreadable { word: String, input: ResidualInput },
+    #[error("declared '{input}' is absent or unreadable with findings (decision 0109 ruling 5)")]
+    MissingFindingInput { input: ResidualInput },
+    #[error(
+        "declared max_residual_severity '{reported}' is below blocking finding severity '{required}' (decision 0109 ruling 5)",
+        reported = reported.name(), required = required.name()
+    )]
+    UnderstatedSeverity {
+        reported: Severity,
+        required: Severity,
+    },
+    #[error(
+        "declared has_security_residual is false with a security finding (decision 0109 ruling 5)"
+    )]
+    UnderstatedSecurity,
     #[error("the result's findings are not the engine's stamped records")]
     Findings,
 }
 
 /// Whether `finding` blocks: a severity above `low`, or a security flag.
-fn blocking(finding: &Finding) -> bool {
+pub(crate) fn blocking(finding: &Finding) -> bool {
     finding.severity() > Severity::Low || finding.security()
 }
 
@@ -269,14 +283,93 @@ pub fn bind_journaled(
     word: &str,
     pair: ResidualPair,
 ) -> Result<(), WordRefusal> {
-    let findings = match result.get("findings") {
-        None => Vec::new(),
-        Some(findings) => {
-            Vec::<Finding>::deserialize(findings).map_err(|_| WordRefusal::Findings)?
+    bind_journaled_result(result, word, pair)?;
+    Ok(())
+}
+
+/// Bind the declared aggregate of a gate that adopts return reads to the
+/// findings it reported on this visit. Engine-carried follow-ups are excluded.
+pub fn bind_gate_read(
+    result: &Map<String, Value>,
+    word: &str,
+    pair: ResidualPair,
+) -> Result<(), WordRefusal> {
+    let BoundJournaled { findings, inputs } = bind_journaled_result(result, word, pair)?;
+    if findings.is_empty() {
+        return Ok(());
+    }
+    for input in ResidualInput::ALL
+        .into_iter()
+        .filter(|input| pair.includes(*input))
+    {
+        let value = inputs.and_then(|inputs| inputs.get(input.name()));
+        let bound = value.map_or(Declared::Unreadable, |value| Declared::read(input, value));
+        bind_finding_input(input, bound, &findings)?;
+    }
+    Ok(())
+}
+
+fn bind_finding_input(
+    input: ResidualInput,
+    declared: Declared,
+    findings: &[Finding],
+) -> Result<(), WordRefusal> {
+    match (input, declared) {
+        (ResidualInput::MaxResidualSeverity, Declared::Clear) => {
+            bind_finding_severity(Severity::None, findings)
         }
-    };
+        (ResidualInput::MaxResidualSeverity, Declared::Severity(severity)) => {
+            bind_finding_severity(severity, findings)
+        }
+        (ResidualInput::HasSecurityResidual, Declared::Security) => Ok(()),
+        (ResidualInput::HasSecurityResidual, Declared::Clear) => {
+            if findings.iter().any(Finding::security) {
+                Err(WordRefusal::UnderstatedSecurity)
+            } else {
+                Ok(())
+            }
+        }
+        (_, Declared::Unreadable | Declared::Security | Declared::Severity(_)) => {
+            Err(WordRefusal::MissingFindingInput { input })
+        }
+    }
+}
+
+fn bind_finding_severity(reported: Severity, findings: &[Finding]) -> Result<(), WordRefusal> {
+    if let Some(required) = findings
+        .iter()
+        .filter(|finding| blocking(finding))
+        .map(Finding::severity)
+        .max()
+    {
+        if reported < required {
+            return Err(WordRefusal::UnderstatedSeverity { reported, required });
+        }
+    }
+    Ok(())
+}
+
+struct BoundJournaled<'a> {
+    findings: Vec<Finding>,
+    inputs: Option<&'a Map<String, Value>>,
+}
+
+fn bind_journaled_result<'a>(
+    result: &'a Map<String, Value>,
+    word: &str,
+    pair: ResidualPair,
+) -> Result<BoundJournaled<'a>, WordRefusal> {
+    let findings = journaled_findings(result)?;
     let inputs = result.get("inputs").and_then(Value::as_object);
-    bind(word, &findings, inputs, pair)
+    bind(word, &findings, inputs, pair)?;
+    Ok(BoundJournaled { findings, inputs })
+}
+
+fn journaled_findings(result: &Map<String, Value>) -> Result<Vec<Finding>, WordRefusal> {
+    match result.get("findings") {
+        None => Ok(Vec::new()),
+        Some(findings) => Vec::<Finding>::deserialize(findings).map_err(|_| WordRefusal::Findings),
+    }
 }
 
 #[cfg(test)]

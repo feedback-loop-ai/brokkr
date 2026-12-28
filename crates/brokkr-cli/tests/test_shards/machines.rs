@@ -10,32 +10,32 @@ use super::*;
 /// place in [`NAMES`]: every shard sits on exactly one machine of each.
 const MACHINES: [(&str, &[usize]); 13] = [
     ("linux/1", &[0]),
-    ("linux/2", &[10, 14]),
-    ("linux/3", &[8, 9]),
-    ("linux/4", &[6, 7]),
-    ("linux/5", &[2, 15]),
-    ("linux/6", &[5, 12]),
-    ("linux/7", &[3, 4, 13]),
-    ("linux/8", &[1, 11]),
-    ("macos/1", &[0, 4, 10, 15]),
-    ("macos/2", &[1, 3]),
-    ("macos/3", &[5, 7]),
-    ("macos/4", &[2, 8]),
-    ("macos/5", &[6, 9]),
+    ("linux/2", &[4, 13, 17]),
+    ("linux/3", &[11, 12]),
+    ("linux/4", &[9, 10, 19]),
+    ("linux/5", &[2, 18]),
+    ("linux/6", &[6, 8, 15]),
+    ("linux/7", &[5, 7, 16]),
+    ("linux/8", &[1, 3, 14]),
+    ("macos/1", &[0, 7, 13, 18]),
+    ("macos/2", &[5]),
+    ("macos/3", &[6, 8, 10]),
+    ("macos/4", &[2, 4, 11]),
+    ("macos/5", &[1, 3, 9, 12]),
 ];
 
 /// The exact coverage gate's machines, Linux's alone, and the shards each
 /// measures, by their place in [`NAMES`]: every shard but the doctests,
 /// which cargo-llvm-cov never runs, sits on exactly one.
 const COVERAGE_MACHINES: [(&str, &[usize]); 8] = [
-    ("linux/1", &[14]),
-    ("linux/2", &[2]),
+    ("linux/1", &[4, 17]),
+    ("linux/2", &[2, 3]),
     ("linux/3", &[0]),
-    ("linux/4", &[6, 9]),
-    ("linux/5", &[1, 8]),
-    ("linux/6", &[5, 15]),
-    ("linux/7", &[7, 11, 12]),
-    ("linux/8", &[3, 4, 13]),
+    ("linux/4", &[9, 12]),
+    ("linux/5", &[1, 11, 19]),
+    ("linux/6", &[6, 8, 18]),
+    ("linux/7", &[10, 14, 15]),
+    ("linux/8", &[5, 7, 16]),
 ];
 
 /// A run whose BROKKR_TEST_MACHINE names a machine builds every binary and
@@ -167,11 +167,10 @@ const COVERAGE_MODES: [&[&str]; 3] = [
 fn a_layout_with_an_empty_machine_or_an_unnumbered_one_is_refused() {
     let real = metadata();
     let table = script();
-    // The libraries' rest is linux/1's one shard in the test layout, the
-    // broker's enabled rest coverage's linux/1's, and the broker's skipped
+    // The libraries' rest is linux/1's one shard in the test layout and
+    // linux/3's one shard in the coverage layout, and the broker's skipped
     // suite's line names a macOS machine.
     let libraries = "skipped' 1 3 1 lib";
-    let rest = "the rest of it, alone\" 2 1 - test:it";
     let line = "skipped, alone\" 5 6 1 test:it";
     for (line, planted, refusal, modes) in [
         (
@@ -181,9 +180,9 @@ fn a_layout_with_an_empty_machine_or_an_unnumbered_one_is_refused() {
             TEST_MODES,
         ),
         (
-            rest,
-            "the rest of it, alone\" 2 9 - test:it",
-            "test shards: the linux layout leaves machine 1 with no shard\n",
+            libraries,
+            "skipped' 1 9 1 lib",
+            "test shards: the linux layout leaves machine 3 with no shard\n",
             COVERAGE_MODES,
         ),
         (

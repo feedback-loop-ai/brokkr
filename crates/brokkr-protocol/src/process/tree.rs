@@ -24,9 +24,9 @@
 //! orphan of the tree goes to its driver while the driver runs, where the
 //! tracker records it as a descendant, and to the engine once the driver
 //! is gone, whatever its session or group. Every running child of the
-//! engine outside the engine's own group that no live attempt leads,
-//! records or began after is a stray. A child the engine spawns stays in
-//! that group, and nothing of an attempt can join it: the driver's
+//! engine outside the engine's own group and session that no live attempt
+//! leads, records or began after is a stray. A child the engine spawns stays
+//! in that session, and nothing of an attempt can join either: the driver's
 //! session is its own, and `setpgid` refuses a group in another session.
 //! A stray is attributed to the attempts that could have left it: those
 //! it does not predate, whose leader no longer runs, and that had not yet
@@ -44,6 +44,21 @@
 //! refuses the engine the subreaper or a pidfd leaves the second means
 //! absent: a kill that saw any descendant then parks, naming the means
 //! that was missing.
+//!
+//! A Git question (`Launched::question`, #1088) keeps all of that on fewer
+//! reads, since a dispatch asks many. Its leader's exit hands whatever is
+//! left of its tree to the engine before the exit can be seen, so a leader
+//! that exited, with no child of the engine unaccounted for, left nothing:
+//! those children, read whole, prove it with no read of the full table. A
+//! child that is not accounted for, a listing that was not whole, a leader
+//! that has to be killed and a host that refused a means all take the full
+//! reads and kills above. What ran before a question is what was born before
+//! its leader, and the engine's children read before the spawn. What began
+//! beside it is told by a hard limit the question's leader lowers and nothing
+//! in its tree can raise (`mark`): a child above it is another's, so a driver
+//! a dispatcher's other thread starts, or adopts, is neither ended nor reaped
+//! with the question. Where an engine runs under that limit already, an
+//! orphan of its own born after the question's leader is ended with it.
 //!
 //! Two Linux residuals remain, both accepted by the operator's rulings of
 //! 2026-09-28 and closed by construction only by per-attempt cgroup
@@ -130,7 +145,7 @@
 //! Nothing is ever chosen by working directory or repository, so a
 //! concurrent run in the same checkout is never touched.
 
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::time::{Duration, Instant};
 
 use rustix::io::Errno;
@@ -174,6 +189,10 @@ pub(super) struct Host {
     /// settlement. It names what ran before the attempt, so the tracker's
     /// narrower tick can never add a process this read excluded (#918).
     pub table: fn() -> Result<Vec<Entry>, TableError>,
+    /// The engine's own row and its children's, for a Git question's spawn
+    /// and end (`attempts::Registry::over`). `None` where they could not be
+    /// read whole, and always on macOS, which has no subreaper.
+    pub children: fn() -> Option<Vec<Entry>>,
     /// The tracker's periodic read, once per 100 ms while an attempt is
     /// live. On Linux it is a walk of the engine's own subtree that only
     /// says whether the full table needs reading; on macOS it is the full
@@ -193,6 +212,7 @@ impl Host {
         // Admission and the kill read the whole table, as on main; only
         // the tick takes the engine's own subtree on Linux (#918).
         table: table::snapshot,
+        children: table::own_children,
         #[cfg(target_os = "linux")]
         tick: table::own_tree,
         #[cfg(not(target_os = "linux"))]
@@ -257,8 +277,9 @@ pub(super) fn exited(group: Pid) -> bool {
     matches!(waitid(WaitId::Pid(group), options), Ok(Some(_)))
 }
 
-/// End the tree: wait until `grace` for the leader to exit on its own,
-/// read the table and kill the group and every identity the attempt owns,
+/// End the tree: wait until `grace` for the leader to exit on its own. A
+/// Git question of which that leaves nothing (`Attempt::over`) is reaped
+/// and over. For everything else, read the table and kill the group and every identity the attempt owns,
 /// reap the leader, wait up to `settle` for the table to read every part
 /// of it gone, and then refuse what still casts doubt on it.
 pub(super) fn end(
@@ -267,23 +288,30 @@ pub(super) fn end(
     grace: Instant,
     bounds: &Bounds,
     host: Host,
-) -> Result<(), Unsettled> {
+) -> Result<ExitStatus, Unsettled> {
     let group = Pid::from_child(child);
     while !exited(group) && Instant::now() < grace {
         std::thread::sleep(POLL);
+    }
+    if exited(group) && attempt.over(host) {
+        return reap(child, Instant::now() + bounds.settle);
     }
     let closed = attempt.close(host);
     let settle = Instant::now() + bounds.settle;
     let reaped = reap(child, settle);
     closed?;
-    reaped?;
+    let status = reaped?;
     wait(settle, || attempt.survivors(host))?;
-    attempt.doubts((host.missing)())
+    attempt.doubts((host.missing)())?;
+    Ok(status)
 }
 
 /// Reap the killed leader, waiting no later than `until`.
-fn reap(child: &mut Child, until: Instant) -> Result<(), Unsettled> {
-    while !matches!(child.try_wait(), Ok(Some(_))) {
+fn reap(child: &mut Child, until: Instant) -> Result<ExitStatus, Unsettled> {
+    loop {
+        if let Ok(Some(status)) = child.try_wait() {
+            return Ok(status);
+        }
         if Instant::now() >= until {
             return Err(Unsettled::Reap {
                 pid: Pid::from_child(child).as_raw_pid(),
@@ -291,7 +319,6 @@ fn reap(child: &mut Child, until: Instant) -> Result<(), Unsettled> {
         }
         std::thread::sleep(POLL);
     }
-    Ok(())
 }
 
 /// Look until `until` for `settled` to hold, and return what it last

@@ -61,6 +61,7 @@ fn carried(argv: &[String]) -> String {
 /// would differ; hands then refuses the box by that source.
 #[test]
 fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
+    crate::engine::tests::own_engine!();
     let host = Host::new();
     for leased in [true, false] {
         let (_dir, mut engine, spec, pad) = boxed_seat();
@@ -91,7 +92,7 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
             &spec,
             &host.home,
             &work,
-            &hands::git_facts(&work),
+            &hands::git_facts(&work).unwrap(),
             Some(store.sealed()),
         );
         assert_ne!(now, held, "a reach sealed now differs");
@@ -111,7 +112,7 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
             "{leased}"
         );
         assert_eq!(
-            hands::drifted(&held, &spec, &work),
+            hands::drifted(&held, &spec, &work).unwrap(),
             Some(pad.clone()),
             "{leased}"
         );
@@ -134,12 +135,14 @@ fn admission_seals_and_rechecks_foreign_git_only_under_container() {
         module_path!(),
         "::admission_seals_and_rechecks_foreign_git_only_under_container"
     );
+    let bin_dir = tempfile::tempdir().unwrap();
+    let foreign_path = crate::engine::worktree::tests::foreign_owner_git_path(bin_dir.path());
     let out = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", test.split_once("::").unwrap().1, "--nocapture"])
         .env(REPO, repo)
+        .env("PATH", foreign_path)
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
         .env_remove("GIT_CONFIG_PARAMETERS")
         .env_remove("GIT_CONFIG_COUNT")
         .output()
@@ -219,6 +222,7 @@ fn reach_from(writers: &[(HandsSpec, Reach)]) -> &hands::Sealed {
 /// never a box that hides nothing.
 #[test]
 fn a_reservation_sealed_without_the_store_no_longer_reads() {
+    crate::engine::tests::own_engine!();
     for older in [None, Some("/sealed/before/ruling-17/secrets.env")] {
         let host = Host::new();
         let (_dir, mut engine, _, _) = boxed_seat();

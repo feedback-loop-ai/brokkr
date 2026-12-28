@@ -14,7 +14,7 @@ use rustix::fs::{open, Mode, OFlags};
 
 use super::errors::{oid_or_absent, staging_failed, KeptStore, StoreError};
 use super::fs_ops::copy_file_nofollow;
-use super::git::{git, git_with_stdin, run_git_with_env};
+use super::git::{git, git_bytes, git_with_env, git_with_stdin, run_git_with_env};
 use super::scope::GitScope;
 use super::store::{
     head_branch, head_symref_target, keep_store, list_run_anchors, other_checkout_on,
@@ -196,19 +196,7 @@ fn promote(
     let branch = planned.iter().find(|update| update.is_branch);
     validate_branch_owner(program, scope, branch)?;
     validate_planned_updates(program, scope, &common, &planned)?;
-    let guard = fetch_to_temp_refs(program, &private, &common, &planned)?;
-    let prepared_index = match branch {
-        Some(update) if store.refresh_index => {
-            Some(prepare_merged_index(program, scope, &common, update)?)
-        }
-        _ => None,
-    };
-    validate_branch_owner(program, scope, branch)?;
-    commit_ref_transaction(program, &common, &planned)?;
-    if let Some(prepared) = prepared_index {
-        prepared.install().map_err(PromotionFailure::AfterCommit)?;
-    }
-    guard.finish().map_err(PromotionFailure::AfterCommit)?;
+    fetch_and_commit(program, store, scope, &private, &common, &planned, branch)?;
     let branch = planned
         .into_iter()
         .find(|u| u.is_branch)
@@ -218,6 +206,35 @@ fn promote(
             to: u.to,
         });
     Ok(branch)
+}
+
+fn fetch_and_commit(
+    program: &str,
+    store: &SeatGitStore,
+    scope: &GitScope,
+    private: &str,
+    common: &str,
+    planned: &[PlannedUpdate],
+    branch: Option<&PlannedUpdate>,
+) -> Result<(), PromotionFailure> {
+    let refresh = match branch {
+        Some(_) if store.refresh_index => !refresh_blocked_by_content_filter(program, scope)?,
+        _ => false,
+    };
+    let guard = fetch_to_temp_refs(program, private, common, planned)?;
+    let prepared_index = match branch {
+        Some(update) if store.refresh_index => Some(prepare_merged_index(
+            program, scope, common, update, refresh,
+        )?),
+        _ => None,
+    };
+    validate_branch_owner(program, scope, branch)?;
+    commit_ref_transaction(program, common, planned)?;
+    if let Some(prepared) = prepared_index {
+        prepared.install().map_err(PromotionFailure::AfterCommit)?;
+    }
+    guard.finish().map_err(PromotionFailure::AfterCommit)?;
+    Ok(())
 }
 
 /// Compute the delta set of refs the seat actually changed relative to its
@@ -376,6 +393,14 @@ fn fetch_to_temp_refs<'a>(
     let mut fetch_args: Vec<&str> = vec![
         "--git-dir",
         common,
+        // The shared invocation denies every transport by default through
+        // `GIT_ALLOW_PROTOCOL=`; the promotion fetch reads this run's own
+        // engine-created private store over the local file transport only,
+        // never a repository-configured remote. The environment variable
+        // outranks repository config, so the single allowed protocol is
+        // passed as environment beside the config pin.
+        "-c",
+        "protocol.file.allow=always",
         "-c",
         "fetch.fsckObjects=true",
         "-c",
@@ -391,7 +416,11 @@ fn fetch_to_temp_refs<'a>(
         private,
     ];
     fetch_args.extend(refspecs.iter().map(String::as_str));
-    git(program, &fetch_args)?;
+    git_with_env(
+        program,
+        &fetch_args,
+        &[("GIT_ALLOW_PROTOCOL", std::ffi::OsStr::new("file"))],
+    )?;
     Ok(guard)
 }
 
@@ -490,6 +519,41 @@ impl PreparedIndex {
     }
 }
 
+/// Whether the promotion's `update-index --refresh` must be skipped: a
+/// worktree-scoped config or an active content filter in the exact
+/// configuration the refresh invocation (`--git-dir <git_dir> --work-tree
+/// <work_tree>`) reads. The check uses the same directories, working tree
+/// and shared classifier as the runtime preflight, so `includeIf.gitdir` and
+/// `extensions.worktreeConfig` cannot make the check and the refresh see
+/// different filters (commission 1088b16 item 2).
+fn refresh_blocked_by_content_filter(program: &str, scope: &GitScope) -> Result<bool, StoreError> {
+    let git_dir = scope.git_dir.to_string_lossy().into_owned();
+    let work_tree = scope.workspace.to_string_lossy().into_owned();
+    let args = [
+        "--git-dir",
+        &git_dir,
+        "--work-tree",
+        &work_tree,
+        "config",
+        "--show-scope",
+        "--null",
+        "--list",
+    ];
+    let listed = git_bytes(program, &args)?;
+    let listed =
+        crate::hands::ConfigListing::guard(&listed).map_err(|shape| StoreError::GitFailed {
+            args: vec!["config".into()],
+            stderr: shape.to_string(),
+        })?;
+    if listed.refuses_worktree_config() {
+        return Ok(true);
+    }
+    Ok(!matches!(
+        crate::hands::classify_content_filters(&listed),
+        crate::hands::ContentFilterCheck::Clear
+    ))
+}
+
 /// Stage the merged host worktree index into a temporary copy of the host
 /// index using `git read-tree -i -m <from> <to>` BEFORE committing the ref
 /// transaction.
@@ -504,6 +568,7 @@ fn prepare_merged_index(
     scope: &GitScope,
     common: &str,
     update: &PlannedUpdate,
+    refresh: bool,
 ) -> Result<PreparedIndex, StoreError> {
     let git_dir = scope.git_dir.to_string_lossy().into_owned();
     let work_tree = scope.workspace.to_string_lossy().into_owned();
@@ -555,20 +620,24 @@ fn prepare_merged_index(
     // Refresh stat cache for worktree files matching the updated index;
     // exit status 1 merely indicates dirty worktree entries (expected when
     // the host has unrelated unstaged changes), while preserving unrelated
-    // host-staged index entries.
-    let _ = run_git_with_env(
-        program,
-        &[
-            "--git-dir",
-            &git_dir,
-            "--work-tree",
-            &work_tree,
-            "update-index",
-            "--refresh",
-            "-q",
-        ],
-        &index_env,
-    )?;
+    // host-staged index entries. Never refresh through an active content
+    // filter: `update-index --refresh` compares worktree content and runs a
+    // configured clean filter on the host (commission 1088b16 item 2).
+    if refresh {
+        let _ = run_git_with_env(
+            program,
+            &[
+                "--git-dir",
+                &git_dir,
+                "--work-tree",
+                &work_tree,
+                "update-index",
+                "--refresh",
+                "-q",
+            ],
+            &index_env,
+        )?;
+    }
     Ok(PreparedIndex {
         _lock: lock,
         _temp_dir: temp_dir,
@@ -579,3 +648,30 @@ fn prepare_merged_index(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod coverage_c_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn refresh_blocked_surfaces_git_and_malformed_config_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = GitScope {
+            git_dir: dir.path().join(".git"),
+            common_dir: dir.path().join(".git"),
+            workspace: dir.path().to_path_buf(),
+        };
+        assert!(matches!(
+            refresh_blocked_by_content_filter("false", &scope),
+            Err(StoreError::GitFailed { .. })
+        ));
+
+        let fake_git = dir.path().join("fake-git.sh");
+        std::fs::write(&fake_git, "#!/bin/sh\nprintf 'malformed-without-nul'\n").unwrap();
+        std::fs::set_permissions(&fake_git, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let err =
+            refresh_blocked_by_content_filter(fake_git.to_str().unwrap(), &scope).unwrap_err();
+        assert!(matches!(err, StoreError::GitFailed { .. }));
+    }
+}

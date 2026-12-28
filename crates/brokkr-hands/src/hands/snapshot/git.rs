@@ -5,43 +5,138 @@
 //! ref names are parsed from raw bytes via [`OsStr::from_bytes`] so non-UTF-8
 //! paths and branch names are preserved losslessly without `from_utf8_lossy`.
 
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
+    path::{Component, Path, PathBuf},
+};
 
 use super::{
-    optional_hash_entry, optional_sorted_dir_names, optional_symlink_metadata,
+    io_err, optional_hash_entry, optional_sorted_dir_names, optional_symlink_metadata,
     read_optional_loose_ref_bytes, read_optional_regular_file_bytes,
-    read_optional_regular_file_with_mode, sha256_slice, EntryDigest, SnapshotError, SnapshotKey,
-    PERM_MODE_MASK,
+    read_optional_regular_file_with_mode, sha256_slice, sorted_dir_names, EntryDigest,
+    SnapshotError, SnapshotKey, PERM_MODE_MASK,
 };
+use crate::hands::git::route::{parse_gitfile_target, strip_line_ending};
 
 /// Maximum number of symbolic-ref hops followed before failing closed on a
 /// cycle or excessive indirection depth (#1570).
 const MAX_SYMREF_DEPTH: usize = 16;
 
-/// Integrity-critical files inside a primary `.git` directory watched for
-/// read-only seat mutations (`git reset --soft`, `git config`,
-/// `.git/info/exclude`, etc.).
-const GIT_INTEGRITY_FILES: [&str; 4] = ["HEAD", "packed-refs", "config", "info/exclude"];
+/// Top-level entries inside any Git directory excluded from integrity
+/// snapshotting because Git itself rewrites them during engine reads or
+/// routine object/reflog maintenance:
+/// - `objects`: Git object store (large and rewritten by packing/gc/commits).
+/// - `index`: stat cache refreshed by read-only `git status`.
+/// - `logs`: reflogs rewritten on ref updates and gc.
+/// - `FETCH_HEAD`: rewritten by fetches.
+/// - `ORIG_HEAD`: rewritten by reset/merge/worktree operations.
+///
+/// Transient `*.lock` files at any depth are also skipped because read-side
+/// index refreshes create and remove lock files such as `index.lock`. Every
+/// other file and directory (`config.worktree`, `info/attributes`,
+/// `info/sparse-checkout`, `worktrees/*/config.worktree`, hooks, refs, etc.)
+/// is hashed so any future file Git reads is covered by default.
+const GIT_READ_VOLATILE_ENTRIES: [&str; 5] =
+    ["objects", "index", "logs", "FETCH_HEAD", "ORIG_HEAD"];
 
-/// Integrity-critical directories inside a primary `.git` directory watched
-/// recursively for read-only seat mutations (ref moves, planted hooks, etc.).
-const GIT_INTEGRITY_DIRS: [&str; 2] = ["refs", "hooks"];
+/// Additional top-level entries skipped when walking a linked worktree's own
+/// gitdir: `HEAD` and `commondir` are hashed explicitly to preserve symref
+/// resolution and common-dir agreement checks, and `refs` is scoped to the
+/// worktree's resolved `HEAD` branch ref (decision 0142 ruling 4).
+const LINKED_WORKTREE_SKIP_ENTRIES: [&str; 3] = ["HEAD", "commondir", "refs"];
 
-/// Per-worktree files watched in a linked worktree's gitdir beside `HEAD` and
-/// `commondir`.
-const WORKTREE_INTEGRITY_FILES: [&str; 1] = ["config.worktree"];
+/// Additional top-level entries skipped when walking the shared `commondir`
+/// for a linked worktree so concurrent commits or `git pack-refs --all` in
+/// the main checkout or sibling worktrees never trigger false mutations
+/// (decision 0142 ruling 4, decision 0164 ruling 1):
+/// - `HEAD`, `refs`, `packed-refs`: main/sibling refs; this worktree's own
+///   resolved branch ref is hashed under `SnapshotKey::GitBranchRef`.
+/// - `worktrees`: sibling per-worktree gitdirs; this worktree's own gitdir
+///   is walked under `SnapshotKey::GitWorktree`.
+/// - `COMMIT_EDITMSG`, `MERGE_*`, `CHERRY_PICK_HEAD`, `REVERT_HEAD`,
+///   `REBASE_HEAD`, `rebase-merge`, `rebase-apply`, `SQUASH_MSG`,
+///   `AUTO_MERGE`: main checkout's commit/merge/rebase state.
+const LINKED_COMMON_SKIP_ENTRIES: [&str; 15] = [
+    "HEAD",
+    "refs",
+    "packed-refs",
+    "worktrees",
+    "COMMIT_EDITMSG",
+    "MERGE_HEAD",
+    "MERGE_MSG",
+    "MERGE_MODE",
+    "CHERRY_PICK_HEAD",
+    "REVERT_HEAD",
+    "REBASE_HEAD",
+    "rebase-merge",
+    "rebase-apply",
+    "SQUASH_MSG",
+    "AUTO_MERGE",
+];
 
-/// Shared common-dir files watched for a linked worktree (never common `HEAD`
-/// or unrelated sibling `refs/`).
-const COMMON_INTEGRITY_FILES: [&str; 2] = ["config", "info/exclude"];
+/// Canonical paths fixed when the read-only guard arms (decision 0164).
+#[derive(Debug, PartialEq, Eq)]
+pub struct SnapshotGitScope {
+    workdir: PathBuf,
+    checkout: Option<CheckoutGit>,
+}
 
-/// Shared common-dir directories watched recursively for a linked worktree.
-const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
+#[derive(Debug, PartialEq, Eq)]
+struct CheckoutGit {
+    toplevel: PathBuf,
+    git_dir: PathBuf,
+    common_dir: PathBuf,
+}
+
+impl SnapshotGitScope {
+    /// Record the operated directory before resolving a checkout there.
+    pub fn new(workdir: &Path) -> Result<Self, SnapshotError> {
+        Ok(Self {
+            workdir: io_err(workdir, fs::canonicalize(workdir))?,
+            checkout: None,
+        })
+    }
+
+    /// Canonical operated directory fixed when this scope was constructed.
+    pub fn workdir(&self) -> &Path {
+        &self.workdir
+    }
+
+    /// Pin the checkout and metadata directories reported by Git.
+    pub fn with_checkout(
+        mut self,
+        toplevel: &Path,
+        git_dir: &Path,
+        common_dir: &Path,
+    ) -> Result<Self, SnapshotError> {
+        let toplevel = io_err(toplevel, fs::canonicalize(toplevel))?;
+        if !self.workdir.starts_with(&toplevel) {
+            return Err(git_path_error(
+                &toplevel,
+                "Git checkout does not contain workspace",
+            ));
+        }
+        self.checkout = Some(CheckoutGit {
+            toplevel,
+            git_dir: io_err(git_dir, fs::canonicalize(git_dir))?,
+            common_dir: io_err(common_dir, fs::canonicalize(common_dir))?,
+        });
+        Ok(self)
+    }
+}
+
+fn git_path_error(path: &Path, detail: &'static str) -> SnapshotError {
+    SnapshotError::Io {
+        path: path.to_path_buf(),
+        source: std::io::Error::new(std::io::ErrorKind::InvalidData, detail),
+    }
+}
 
 /// Capture integrity-critical `.git` metadata for primary checkouts, symlinked
 /// `.git` directories or gitfiles, and linked git worktrees so read-only
@@ -57,13 +152,137 @@ const COMMON_INTEGRITY_DIRS: [&str; 1] = ["hooks"];
 /// (#1570).
 pub(super) fn snapshot_git_integrity(
     workdir: &Path,
+    scope: Option<&SnapshotGitScope>,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    let Some(scope) = scope else {
+        return snapshot_local_dot_git(workdir, entries);
+    };
+    if workdir != scope.workdir {
+        return Err(git_path_error(
+            workdir,
+            "workspace changed its canonical path",
+        ));
+    }
+    let checkout = scope.checkout.as_ref();
+    for dir in workdir
+        .ancestors()
+        .take_while(|dir| checkout.is_none_or(|checkout| dir.starts_with(&checkout.toplevel)))
+    {
+        snapshot_local_dot_git_pointer(dir, entries)?;
+    }
+    if let Some(checkout) = checkout {
+        snapshot_explicit_git_dirs(&checkout.git_dir, &checkout.common_dir, entries)?;
+    }
+    Ok(())
+}
+
+type DotGitHandler = fn(
+    &Path,
+    &Path,
+    &fs::Metadata,
+    &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError>;
+
+fn snapshot_local_dot_git_with(
+    workdir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+    handler: DotGitHandler,
 ) -> Result<(), SnapshotError> {
     let dot_git = workdir.join(".git");
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
         return Ok(());
     };
-    snapshot_dot_git_meta(workdir, &dot_git, &meta, entries)
+    handler(workdir, &dot_git, &meta, entries)
+}
+
+fn snapshot_local_dot_git_pointer(
+    workdir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    snapshot_local_dot_git_with(workdir, entries, snapshot_dot_git_marker)
+}
+
+fn snapshot_dot_git_marker(
+    workdir: &Path,
+    dot_git: &Path,
+    meta: &fs::Metadata,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    if meta.is_symlink() {
+        return Err(git_path_error(
+            dot_git,
+            "symlinked .git marker is not permitted for read-only guard",
+        ));
+    }
+    let digest = if meta.is_dir() {
+        Some(EntryDigest::GitMarkerDirectory {
+            mode: meta.permissions().mode() & PERM_MODE_MASK,
+            bounds_discovery: crate::hands::has_local_git(workdir),
+            device: meta.dev(),
+            inode: meta.ino(),
+        })
+    } else if meta.file_type().is_file() {
+        read_optional_regular_file_with_mode(dot_git)?.map(|(bytes, mode)| {
+            EntryDigest::GitMarkerFile {
+                sha256: sha256_slice(&bytes),
+                mode,
+                device: meta.dev(),
+                inode: meta.ino(),
+            }
+        })
+    } else {
+        optional_hash_entry(dot_git, meta)?
+    };
+    if let Some(digest) = digest {
+        entries.insert(SnapshotKey::GitMarker(dot_git.to_path_buf()), digest);
+    }
+    Ok(())
+}
+
+fn snapshot_explicit_git_dirs(
+    git_dir: &Path,
+    common_dir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    for (path, key) in [
+        (git_dir, SnapshotKey::GitWorktree(PathBuf::new())),
+        (common_dir, SnapshotKey::GitCommon(PathBuf::new())),
+    ] {
+        if io_err(path, fs::canonicalize(path))? != path {
+            return Err(git_path_error(
+                path,
+                "pinned Git directory changed its canonical path",
+            ));
+        }
+        entries.insert(
+            key,
+            EntryDigest::GitDirectory {
+                canonical: path.to_path_buf(),
+            },
+        );
+    }
+    if let Some(resolved_common) = resolve_commondir(git_dir, entries)? {
+        let marker = git_dir.join("commondir");
+        if io_err(&marker, fs::canonicalize(&resolved_common))? != common_dir {
+            return Err(git_path_error(
+                &marker,
+                "commondir disagrees with Git's reported common directory",
+            ));
+        }
+    }
+    if git_dir == common_dir {
+        snapshot_primary_git_dir(git_dir, entries)
+    } else {
+        snapshot_linked_worktree_git(git_dir, common_dir, entries)
+    }
+}
+
+fn snapshot_local_dot_git(
+    workdir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    snapshot_local_dot_git_with(workdir, entries, snapshot_dot_git_meta)
 }
 
 pub(super) fn snapshot_dot_git_meta(
@@ -164,32 +383,17 @@ fn snapshot_resolved_git_dir(
     git_dir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    if let Some(common_dir) = resolve_commondir(git_dir, entries)? {
+    if let Some(common_dir) = resolve_commondir(git_dir, entries)?
+        .filter(|resolved| resolved.is_dir() && resolved != git_dir)
+    {
         snapshot_linked_worktree_git(git_dir, &common_dir, entries)
     } else {
         snapshot_primary_git_dir(git_dir, entries)
     }
 }
 
-fn strip_line_ending(mut bytes: &[u8]) -> &[u8] {
-    while let Some(&b'\n' | &b'\r') = bytes.last() {
-        bytes = &bytes[..bytes.len() - 1];
-    }
-    bytes
-}
-
 pub(super) fn parse_gitdir_bytes(workdir: &Path, bytes: &[u8]) -> Option<PathBuf> {
-    let target = strip_line_ending(bytes).strip_prefix(b"gitdir: ")?;
-    if target.is_empty() {
-        return None;
-    }
-    let path = PathBuf::from(OsStr::from_bytes(target));
-    let resolved = if path.is_absolute() {
-        path
-    } else {
-        workdir.join(path)
-    };
-    resolved.is_dir().then_some(resolved)
+    parse_gitfile_target(workdir, bytes).filter(|resolved| resolved.is_dir())
 }
 
 fn resolve_commondir(
@@ -213,7 +417,7 @@ fn resolve_commondir(
     } else {
         git_dir.join(path)
     };
-    Ok((resolved.is_dir() && resolved != git_dir).then_some(resolved))
+    Ok(Some(resolved))
 }
 
 pub(super) fn parse_symref_target(bytes: &[u8]) -> Option<Vec<u8>> {
@@ -326,16 +530,46 @@ fn resolve_linked_branch_ref(
     Err(symref_loop_err(initial_ref))
 }
 
-fn record_git_entries(
+fn is_git_lock_name(name: &OsStr) -> bool {
+    name.as_bytes().ends_with(b".lock")
+}
+
+/// Skip volatile per-worktree stat caches at `worktrees/<name>/index` just as
+/// the root `index` is skipped (decision 0164 ruling 4), so a timestamp-only
+/// refresh in a linked worktree does not trip the primary checkout's guard.
+fn is_nested_worktree_index(rel: &Path, name: &OsStr) -> bool {
+    if name.as_bytes() != b"index" {
+        return false;
+    }
+    let mut parts = rel.components();
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(Component::Normal(top)), Some(Component::Normal(_)), None)
+            if top.as_bytes() == b"worktrees"
+    )
+}
+
+fn is_skipped_top_level(name: &OsStr, extra_skips: &[&str]) -> bool {
+    let bytes = name.as_bytes();
+    is_git_lock_name(name)
+        || GIT_READ_VOLATILE_ENTRIES
+            .iter()
+            .chain(extra_skips.iter())
+            .any(|entry| bytes == entry.as_bytes())
+}
+
+fn walk_git_dir(
     base: &Path,
-    rels: &[&str],
+    extra_top_skips: &[&str],
     make_key: fn(PathBuf) -> SnapshotKey,
-    recurse: bool,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    for rel in rels {
-        let abs = base.join(rel);
-        record_git_entry(&abs, make_key, Path::new(rel), recurse, entries)?;
+    for name in sorted_dir_names(base)? {
+        if is_skipped_top_level(&name, extra_top_skips) {
+            continue;
+        }
+        let rel = PathBuf::from(&name);
+        record_git_entry(&base.join(&name), make_key, &rel, true, entries)?;
     }
     Ok(())
 }
@@ -344,9 +578,7 @@ fn snapshot_primary_git_dir(
     git_dir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    let k = SnapshotKey::GitWorktree;
-    record_git_entries(git_dir, &GIT_INTEGRITY_FILES, k, false, entries)?;
-    record_git_entries(git_dir, &GIT_INTEGRITY_DIRS, k, true, entries)
+    walk_git_dir(git_dir, &[], SnapshotKey::GitWorktree, entries)
 }
 
 fn record_worktree_head(
@@ -389,8 +621,8 @@ fn snapshot_linked_worktree_git(
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
     let symref = record_worktree_head(git_dir, entries)?;
-    let wt_key = SnapshotKey::GitWorktree;
-    record_git_entries(git_dir, &WORKTREE_INTEGRITY_FILES, wt_key, false, entries)?;
+    let skips = &LINKED_WORKTREE_SKIP_ENTRIES;
+    walk_git_dir(git_dir, skips, SnapshotKey::GitWorktree, entries)?;
     if let Some(refname) = symref {
         if let Some(target) = resolve_linked_branch_ref(git_dir, common_dir, &refname)? {
             entries.insert(
@@ -402,9 +634,12 @@ fn snapshot_linked_worktree_git(
             );
         }
     }
-    let k = SnapshotKey::GitCommon;
-    record_git_entries(common_dir, &COMMON_INTEGRITY_FILES, k, false, entries)?;
-    record_git_entries(common_dir, &COMMON_INTEGRITY_DIRS, k, true, entries)
+    walk_git_dir(
+        common_dir,
+        &LINKED_COMMON_SKIP_ENTRIES,
+        SnapshotKey::GitCommon,
+        entries,
+    )
 }
 
 fn record_git_entry(
@@ -444,6 +679,9 @@ pub(super) fn record_git_entry_meta(
             },
         );
         for name in children {
+            if is_git_lock_name(&name) || is_nested_worktree_index(rel, &name) {
+                continue;
+            }
             record_git_entry(&abs.join(&name), make_key, &rel.join(&name), true, entries)?;
         }
     } else if let Some(digest) = optional_hash_entry(abs, meta)? {
@@ -451,3 +689,7 @@ pub(super) fn record_git_entry_meta(
     }
     Ok(())
 }
+
+#[cfg(test)]
+#[path = "git_coverage_tests.rs"]
+mod coverage_c_tests;

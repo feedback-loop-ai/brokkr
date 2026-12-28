@@ -486,6 +486,7 @@ pub brokkr_runtime::agents::Agent::models: alloc::vec::Vec<alloc::string::String
 pub brokkr_runtime::agents::Agent::name: alloc::string::String
 pub brokkr_runtime::agents::Agent::results: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub brokkr_runtime::agents::Agent::sandbox: core::option::Option<brokkr_runtime::agents::Sandbox>
+pub brokkr_runtime::agents::Agent::security: bool
 pub brokkr_runtime::agents::Agent::source: serde_json::value::Value
 impl brokkr_runtime::agents::Agent
 pub fn brokkr_runtime::agents::Agent::charter_source(&self) -> brokkr_runtime::agents::CharterSource
@@ -656,7 +657,9 @@ pub brokkr_runtime::anchor::AnchorError::Git::detail: alloc::string::String
 pub brokkr_runtime::anchor::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::anchor::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::anchor::AnchorError::NoAnchor(alloc::string::String)
+pub brokkr_runtime::anchor::AnchorError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::anchor::AnchorError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::anchor::AnchorError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub struct brokkr_runtime::anchor::AnchorMessage
 pub brokkr_runtime::anchor::AnchorMessage::journal_head_hash: alloc::string::String
 pub brokkr_runtime::anchor::AnchorMessage::run_id: alloc::string::String
@@ -2446,9 +2449,12 @@ pub brokkr_runtime::engine::SettleRefusal::Unacknowledged::run: alloc::string::S
 pub brokkr_runtime::engine::SettleRefusal::Unadmitted(brokkr_runtime::engine::Unadmitted)
 pub enum brokkr_runtime::engine::Unadmitted
 pub brokkr_runtime::engine::Unadmitted::Evidence(brokkr_runtime::engine::Conflict)
+pub brokkr_runtime::engine::Unadmitted::Git(alloc::boxed::Box<brokkr_hands::hands::git::refusal::GitPinError>)
 pub brokkr_runtime::engine::Unadmitted::Identity(brokkr_runtime::engine::Unknown)
 pub brokkr_runtime::engine::Unadmitted::PrivateGit(brokkr_runtime::engine::PrivateGitError)
 pub brokkr_runtime::engine::Unadmitted::Unrooted(brokkr_runtime::engine::Unrooted)
+impl core::convert::From<brokkr_hands::hands::git::refusal::GitPinError> for brokkr_runtime::engine::Unadmitted
+pub fn brokkr_runtime::engine::Unadmitted::from(brokkr_hands::hands::git::refusal::GitPinError) -> Self
 impl core::convert::From<brokkr_runtime::engine::Unknown> for brokkr_runtime::engine::Unadmitted
 pub fn brokkr_runtime::engine::Unadmitted::from(brokkr_runtime::engine::Unknown) -> brokkr_runtime::engine::Unadmitted
 pub enum brokkr_runtime::engine::Unknown
@@ -2649,7 +2655,9 @@ pub enum brokkr_runtime::keep_refs::KeepRefsError
 pub brokkr_runtime::keep_refs::KeepRefsError::Git
 pub brokkr_runtime::keep_refs::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::keep_refs::KeepRefsError::Git::verb: &'static str
+pub brokkr_runtime::keep_refs::KeepRefsError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::keep_refs::KeepRefsError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::keep_refs::KeepRefsError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub brokkr_runtime::keep_refs::KeepRefsError::UnusableRunId(alloc::string::String)
 pub struct brokkr_runtime::keep_refs::Planted
 pub brokkr_runtime::keep_refs::Planted::absent: alloc::vec::Vec<alloc::string::String>
@@ -2915,6 +2923,8 @@ pub enum brokkr_runtime::places::SkipError
 pub brokkr_runtime::places::SkipError::Git
 pub brokkr_runtime::places::SkipError::Git::bundle: std::path::PathBuf
 pub brokkr_runtime::places::SkipError::Git::detail: alloc::string::String
+pub brokkr_runtime::places::SkipError::Git::kind: core::option::Option<core::io::error::ErrorKind>
+pub brokkr_runtime::places::SkipError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub struct brokkr_runtime::places::ComposedLayer
 pub brokkr_runtime::places::ComposedLayer::origin: brokkr_runtime::places::Origin
 pub brokkr_runtime::places::ComposedLayer::path: alloc::string::String
@@ -3187,6 +3197,13 @@ pub brokkr_runtime::worktree::BaseCommitError::Unresolvable
 pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::detail: alloc::string::String
 pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::repo: std::path::PathBuf
 pub brokkr_runtime::worktree::BaseCommitError::Unresolvable::rev: alloc::string::String
+pub enum brokkr_runtime::worktree::ContentFilterError
+pub brokkr_runtime::worktree::ContentFilterError::Configured
+pub brokkr_runtime::worktree::ContentFilterError::Configured::key: alloc::string::String
+pub brokkr_runtime::worktree::ContentFilterError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
+pub brokkr_runtime::worktree::ContentFilterError::Unreadable
+pub brokkr_runtime::worktree::ContentFilterError::Unreadable::detail: alloc::string::String
+pub brokkr_runtime::worktree::ContentFilterError::WorktreeConfigEnabled
 pub enum brokkr_runtime::worktree::FsKind
 pub brokkr_runtime::worktree::FsKind::Other
 pub brokkr_runtime::worktree::FsKind::Tmpfs
@@ -3228,6 +3245,7 @@ pub fn brokkr_runtime::worktree::check_branch_available(&std::path::Path, &str, 
 pub fn brokkr_runtime::worktree::check_branch_available_with(&std::path::Path, &str, &brokkr_core::worktree::TreeKey, core::option::Option<&brokkr_store::worktrees::TreeRecord>, impl core::ops::function::Fn(&std::path::Path, &str) -> core::result::Result<bool, brokkr_runtime::worktree::WorktreeBranchError>) -> core::result::Result<alloc::string::String, brokkr_runtime::worktree::WorktreeBranchError>
 pub fn brokkr_runtime::worktree::default_worktree_root(core::option::Option<std::ffi::os_str::OsString>, core::option::Option<std::ffi::os_str::OsString>, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
 pub fn brokkr_runtime::worktree::probe_fs_kind(&std::path::Path) -> core::io::error::Result<brokkr_runtime::worktree::FsKind>
+pub fn brokkr_runtime::worktree::refuse_active_content_filters(&std::path::Path, brokkr_protocol::hands_data::container::HandsBoundary) -> core::result::Result<(), brokkr_runtime::worktree::ContentFilterError>
 pub fn brokkr_runtime::worktree::resolve_base_commit(&std::path::Path, core::option::Option<&str>, core::option::Option<&str>) -> core::result::Result<core::option::Option<brokkr_core::worktree::CommitOid>, brokkr_runtime::worktree::BaseCommitError>
 pub fn brokkr_runtime::worktree::resolve_worktree_root(&alloc::collections::btree::map::BTreeMap<alloc::string::String, std::path::PathBuf>, core::option::Option<std::ffi::os_str::OsString>, core::option::Option<std::ffi::os_str::OsString>, &str) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
 pub fn brokkr_runtime::worktree::validate_worktree_root(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_runtime::worktree::WorktreeRootRefusal>
@@ -3242,7 +3260,9 @@ pub brokkr_runtime::AnchorError::Git::detail: alloc::string::String
 pub brokkr_runtime::AnchorError::Git::verb: &'static str
 pub brokkr_runtime::AnchorError::Mismatch(alloc::string::String)
 pub brokkr_runtime::AnchorError::NoAnchor(alloc::string::String)
+pub brokkr_runtime::AnchorError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::AnchorError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::AnchorError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub enum brokkr_runtime::ApprovalCompileError
 pub brokkr_runtime::ApprovalCompileError::InvalidRule
 pub brokkr_runtime::ApprovalCompileError::InvalidRule::detail: alloc::string::String
@@ -3431,7 +3451,9 @@ pub enum brokkr_runtime::KeepRefsError
 pub brokkr_runtime::KeepRefsError::Git
 pub brokkr_runtime::KeepRefsError::Git::detail: alloc::string::String
 pub brokkr_runtime::KeepRefsError::Git::verb: &'static str
+pub brokkr_runtime::KeepRefsError::Pin(brokkr_hands::hands::git::refusal::GitPinError)
 pub brokkr_runtime::KeepRefsError::Store(brokkr_store::error::StoreError)
+pub brokkr_runtime::KeepRefsError::Unanswered(brokkr_hands::hands::git::ask::Unanswered)
 pub brokkr_runtime::KeepRefsError::UnusableRunId(alloc::string::String)
 pub enum brokkr_runtime::LibraryError
 pub brokkr_runtime::LibraryError::Charter(brokkr_runtime::agents::charter_data::CharterRefusal)

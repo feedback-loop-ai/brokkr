@@ -502,14 +502,18 @@ fn agent_gate_with_hands_or_opaque_driver_passes_harness_gate_check() {
             "limits": {"max_attempts": 2, "timeout_seconds": 60}
         }),
     );
-    let custom_err = fixture
-        .compile(
-            json!({"agent": "custom-reviewer", "class": "gate", "results": ["clean"]}),
-            Boundary::Harness,
-        )
-        .expect_err("reaches the later MCP isolation check after passing harness_gate");
-    assert!(
-        matches!(custom_err, CompileError::Capability(ref msg) if msg.contains("strict MCP")),
-        "expected later MCP refusal, got: {custom_err}"
+    let compiled = fixture.compile(
+        json!({"agent": "custom-reviewer", "class": "gate", "results": ["clean"]}),
+        Boundary::Harness,
     );
+    if cfg!(target_os = "linux") {
+        let custom_err =
+            compiled.expect_err("reaches the later MCP isolation check after passing harness_gate");
+        assert!(
+            matches!(custom_err, CompileError::Capability(ref msg) if msg.contains("strict MCP")),
+            "expected later MCP refusal, got: {custom_err}"
+        );
+    } else {
+        compiled.expect("opaque custom driver passes harness_gate on macOS where SI2 is fenced");
+    }
 }

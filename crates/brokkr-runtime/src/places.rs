@@ -259,7 +259,13 @@ pub enum SkipError {
          skips a git-ignored tree only when git says so, never by guessing",
         .bundle.display()
     )]
-    Git { bundle: PathBuf, detail: String },
+    Git {
+        bundle: PathBuf,
+        detail: String,
+        kind: Option<std::io::ErrorKind>,
+    },
+    #[error(transparent)]
+    Pin(#[from] brokkr_hands::hands::GitPinError),
 }
 
 /// Why the walk of the layer at `dir`, its canonical directory, skips the

@@ -132,8 +132,8 @@ pub(super) fn driven_over(
 }
 
 /// The bundle's `work` seat given the default timeout in place of the
-/// fixture's two seconds, so scripted drivers have time on a loaded host
-/// in every drive the verdict harness makes.
+/// shared fixture's short bound, so scripted drivers have time on a loaded
+/// host in every drive the verdict harness makes.
 pub(super) fn unhurried(compiled: &mut crate::bundle::Bundle) {
     compiled
         .seats

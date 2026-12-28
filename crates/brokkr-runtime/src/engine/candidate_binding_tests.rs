@@ -4,9 +4,12 @@
 
 use super::*;
 use crate::engine::git_head;
-use crate::engine::tests::{engine, git_commit, single_body, state, CLASSES, DOCS_CLASS};
+use crate::engine::tests::git_helpers::{git_candidate, git_dirty};
+use crate::engine::tests::{
+    engine, git_commit, own_engine, single_body, state, CLASSES, DOCS_CLASS,
+};
 use crate::engine::verdict::covered_tests::reviewing_on;
-use crate::engine::worktree::{git_candidate, git_dirty, GitCandidate};
+use crate::engine::worktree::{read_tree_with_excludes_under_pinned, GitCandidate, Untracked};
 use brokkr_core::decision::PhaseResult;
 use brokkr_core::fold::Cursor;
 use brokkr_core::policy::Machine;
@@ -398,8 +401,8 @@ fn the_witness_survives_an_engine_restart_and_an_untracked_source_parks() {
     let source = resumed.repo.join("untracked-source.rs");
     std::fs::write(source, "fn unverified() {}\n").unwrap();
     assert!(
-        !git_dirty(&resumed.repo),
-        "hidden from the repository's own status"
+        git_dirty(&resumed.repo),
+        "engine status pins untracked visibility despite repository configuration"
     );
     assert!(judge(&mut resumed, &replayed)["next"].is_null());
 }
@@ -485,7 +488,13 @@ fn candidate_reading_refuses_checkout_during_status() {
                 "{}",
                 String::from_utf8_lossy(&out.stderr)
             );
-            read_tree_with_excludes_under(repo, Untracked::All, &[], HandsBoundary::Namespace)
+            read_tree_with_excludes_under_pinned(
+                repo,
+                Untracked::All,
+                &[],
+                HandsBoundary::Namespace,
+                None,
+            )
         },
     );
     assert_eq!(git_head(repo).as_deref(), Some(previous.as_str()));
@@ -505,10 +514,157 @@ fn candidate_reading_refuses_checkout_during_status() {
                 tree: tree.to_string(),
             }
         },
-        || TreeReading::Clean,
+        || Ok(TreeReading::Clean),
     );
     assert!(
         matches!(tree_drift, CandidateReading::Unclean),
         "{tree_drift:?}"
+    );
+}
+
+#[test]
+fn ownership_refusal_fails_verified_witness_check_and_parks_bind_and_hold() {
+    assert_eq!(
+        candidate_reading_with(|| GitCandidate::OwnershipRefused, || Ok(TreeReading::Clean)),
+        CandidateReading::OwnershipRefused
+    );
+
+    let mut bind_payload = json!({"next": "review", "severity": "soft", "inputs": {}});
+    apply_bind_reading(CandidateReading::OwnershipRefused, &mut bind_payload);
+    assert_eq!(
+        (&bind_payload["next"], &bind_payload["problem"]),
+        (&Value::Null, &json!(CANDIDATE_OWNERSHIP_REFUSED))
+    );
+
+    let (_dir, engine, verified_state) = fixture();
+    let no_witness = after_verify(&json!({"inputs": {}}));
+    let check_without =
+        engine.check_verified_witness("ship", &no_witness, || CandidateReading::OwnershipRefused);
+    assert_eq!(check_without, VerifiedWitnessCheck::OwnershipRefused);
+    assert_eq!(
+        engine.check_verified_witness("ship", &verified_state, || {
+            CandidateReading::OwnershipRefused
+        }),
+        VerifiedWitnessCheck::OwnershipRefused
+    );
+
+    let mut hold_payload = json!({"next": "done", "severity": "soft", "inputs": {}});
+    apply_witness_check(check_without, &mut hold_payload);
+    assert_eq!(
+        (&hold_payload["next"], &hold_payload["problem"]),
+        (&Value::Null, &json!(CANDIDATE_OWNERSHIP_REFUSED))
+    );
+}
+
+#[test]
+fn verified_witness_check_refuses_aliased_subdir_of_corrupt_checkout() {
+    let (dir, engine, _verified_state) = fixture();
+    let sub = engine.repo.join("packages/app");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::write(engine.repo.join(".git/HEAD"), "invalid\n").unwrap();
+    let alias = dir.path().join("outside-alias");
+    std::os::unix::fs::symlink(&sub, &alias).unwrap();
+
+    let no_witness = after_verify(&json!({"inputs": {}}));
+    let reading = candidate_reading(&alias, &[], HandsBoundary::Container, None);
+    assert_eq!(reading, CandidateReading::Unreadable);
+    assert_eq!(
+        engine.check_verified_witness("ship", &no_witness, || reading),
+        VerifiedWitnessCheck::Unreadable
+    );
+}
+
+/// A worktree Git gives no answer of is no dirty one and no drifted one: a
+/// verification, the judge and a ship each park with that cause, whichever
+/// read met it. Mutation: `decide` dropping the ship's refusal, or either
+/// candidate arm calling an unanswered read unclean.
+#[test]
+fn an_unanswered_git_parks_the_decision_with_its_cause() {
+    own_engine!();
+    use brokkr_hands::hands::corpus::{fifo, stall_branch, stalled};
+    let cause = "git question reached its deadline";
+    let stalls: [fn(&std::path::Path); 2] = [stall_branch, |repo| {
+        let index = repo.join(".git/index");
+        std::fs::remove_file(&index).unwrap();
+        fifo(&index, 0o600);
+    }];
+    for stall in stalls {
+        let (_dir, mut engine, verified) = fixture();
+        let head = git_head(&engine.repo).unwrap();
+        stall(&engine.repo);
+        let repo = engine.repo.clone();
+        let ship = engine.bundle.seats.get_mut("ship").unwrap();
+        ship.results.push("held".into());
+        let told = |decision: Value| (decision["next"].clone(), decision["problem"].clone());
+        let unread = json!(format!("verification candidate was not read: {cause}"));
+
+        let good = json!({"result": "checks-good"});
+        let (verify, waited) = stalled(|| decided(&mut engine, &verify_state(), good));
+        assert_eq!((told(verify), waited), ((Value::Null, unread.clone()), 1));
+
+        let (mut deciding, raw) = reviewing_on(&head, json!({"result": "clean"}));
+        deciding.phase_results = verified.phase_results.clone();
+        let (judged, waited) = stalled(|| decided(&mut engine, &deciding, raw));
+        assert_eq!((told(judged), waited), ((Value::Null, unread), 1));
+
+        // The facts miss the clean row, and match the dirty one.
+        for dirty in [false, true] {
+            engine.bundle.machine = Machine::from_table(&shipping_when(dirty)).unwrap();
+            let shipping = state(Some("ship"), Cursor::RequestEffect);
+            let shipped = json!({"result": "shipped"});
+            let (ship, waited) = stalled(|| decided(&mut engine, &shipping, shipped));
+            assert_eq!(ship["inputs"], json!({"dirty_worktrees": true}));
+            let repo_canonical = repo.canonicalize().unwrap_or_else(|_| repo.clone());
+            let refused = format!(
+                "ship facts were not read: git gave no answer at '{}': {cause}",
+                repo_canonical.display()
+            );
+            assert_eq!((told(ship), waited), ((Value::Null, json!(refused)), 1));
+        }
+        // A rule that parks on the word alone keeps its reason.
+        let shipping = state(Some("ship"), Cursor::RequestEffect);
+        let held = json!({"result": "held"});
+        let (held, _) = stalled(|| decided(&mut engine, &shipping, held));
+        assert_eq!(told(held), (Value::Null, json!("operator rules")));
+    }
+}
+
+/// [`table`], whose ship advances only where its worktree reads as `dirty`,
+/// and parks where it is held.
+fn shipping_when(dirty: bool) -> Value {
+    let mut table = table();
+    let rules = table["rules"].as_array_mut().unwrap();
+    rules.retain(|rule| rule["from"] != "ship");
+    rules.push(json!({
+        "id": "SHIPPED", "from": "ship", "result": "shipped",
+        "when": {"dirty_worktrees": dirty}, "next": "done", "reason": "ship"
+    }));
+    rules.push(json!({
+        "id": "HOLDING", "from": "ship", "result": "held", "park": true,
+        "reason": "operator rules"
+    }));
+    table
+}
+
+#[test]
+fn candidate_reading_with_returns_unanswered_on_second_read() {
+    let mut calls = 0;
+    let reading = candidate_reading_with(
+        || {
+            calls += 1;
+            if calls == 1 {
+                GitCandidate::Present {
+                    head: "a".repeat(40),
+                    tree: "b".repeat(40),
+                }
+            } else {
+                GitCandidate::Unanswered(brokkr_hands::hands::Unanswered::Deadline)
+            }
+        },
+        || Ok(TreeReading::Clean),
+    );
+    assert_eq!(
+        reading,
+        CandidateReading::Unanswered(brokkr_hands::hands::Unanswered::Deadline)
     );
 }

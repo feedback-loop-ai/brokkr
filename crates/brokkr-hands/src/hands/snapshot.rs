@@ -41,7 +41,9 @@ use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 mod git;
+pub use crate::hands::git::route::parse_gitfile_target;
 use git::snapshot_git_integrity;
+pub use git::SnapshotGitScope;
 #[cfg(test)]
 use git::{
     find_packed_ref_oid, is_per_worktree_ref, parse_gitdir_bytes, parse_symref_target,
@@ -61,6 +63,13 @@ pub enum SnapshotError {
     NotADirectory { path: PathBuf },
     #[error("workspace snapshot entry {} ceased to be a regular file before read", path.display())]
     NotRegularFile { path: PathBuf },
+    #[error(
+        "read-only guard refused because extensions.worktreeConfig is enabled at {}",
+        path.display()
+    )]
+    WorktreeConfigEnabled { path: PathBuf },
+    #[error(transparent)]
+    Pin(#[from] crate::hands::GitPinError),
     #[error("workspace snapshot I/O failure at {}: {source}", path.display())]
     Io {
         path: PathBuf,
@@ -105,6 +114,8 @@ pub(crate) enum SnapshotKey {
     GitBranchRef(Vec<u8>),
     /// External regular gitfile targeted by a symlinked top-level `.git`.
     GitLinkTarget,
+    /// Entry named `.git` on the discovery path to the checkout.
+    GitMarker(PathBuf),
 }
 
 impl SnapshotKey {
@@ -115,6 +126,7 @@ impl SnapshotKey {
             SnapshotKey::GitCommon(rel) => ("git-common", rel.as_os_str().as_bytes()),
             SnapshotKey::GitBranchRef(refname) => ("git-ref", refname.as_slice()),
             SnapshotKey::GitLinkTarget => ("git-link", b".git".as_slice()),
+            SnapshotKey::GitMarker(path) => ("git-marker", path.as_os_str().as_bytes()),
         }
     }
 
@@ -131,6 +143,7 @@ impl SnapshotKey {
                 Path::new("[git-ref]").join(OsStr::from_bytes(refname))
             }
             SnapshotKey::GitLinkTarget => PathBuf::from("[git-link]"),
+            SnapshotKey::GitMarker(path) => path.clone(),
         }
     }
 }
@@ -187,6 +200,21 @@ pub(crate) enum EntryDigest {
     Directory {
         mode: u32,
     },
+    GitDirectory {
+        canonical: PathBuf,
+    },
+    GitMarkerDirectory {
+        mode: u32,
+        bounds_discovery: bool,
+        device: u64,
+        inode: u64,
+    },
+    GitMarkerFile {
+        sha256: String,
+        mode: u32,
+        device: u64,
+        inode: u64,
+    },
     Symlink {
         target_sha256: String,
     },
@@ -202,6 +230,9 @@ impl EntryDigest {
         match self {
             EntryDigest::Regular { .. } => "file",
             EntryDigest::Directory { .. } => "dir",
+            EntryDigest::GitDirectory { .. } => "git-dir",
+            EntryDigest::GitMarkerDirectory { .. } => "git-marker-dir",
+            EntryDigest::GitMarkerFile { .. } => "git-marker-file",
             EntryDigest::Symlink { .. } => "link",
             EntryDigest::Special { kind, .. } => kind.tag(),
         }
@@ -214,6 +245,25 @@ impl EntryDigest {
             }
             EntryDigest::Directory { mode } => {
                 hasher.update(format!("{mode:04o}").as_bytes());
+            }
+            EntryDigest::GitDirectory { canonical } => {
+                hasher.update(canonical.as_os_str().as_bytes());
+            }
+            EntryDigest::GitMarkerDirectory {
+                mode,
+                bounds_discovery,
+                device,
+                inode,
+            } => {
+                hasher.update(format!("{mode:04o}:{bounds_discovery}:{device}:{inode}").as_bytes());
+            }
+            EntryDigest::GitMarkerFile {
+                sha256,
+                mode,
+                device,
+                inode,
+            } => {
+                hasher.update(format!("{mode:04o}:{sha256}:{device}:{inode}").as_bytes());
             }
             EntryDigest::Symlink { target_sha256 } => hasher.update(target_sha256.as_bytes()),
             EntryDigest::Special { mode, rdev, .. } => {
@@ -376,6 +426,18 @@ pub fn snapshot_workspace_with_ledger(
     extra_excludes: &[&Path],
     ledger: Option<&Path>,
 ) -> Result<WorkspaceSnapshot, SnapshotError> {
+    snapshot_workspace_with_git_dirs(workdir, extra_excludes, ledger, None)
+}
+
+/// Snapshot with an optional run ledger exemption and an armed Git scope
+/// (decisions 0142 ruling 4, 0162 ruling 4 and 0164). Without a scope it
+/// inspects only the workspace's local Git metadata.
+pub fn snapshot_workspace_with_git_dirs(
+    workdir: &Path,
+    extra_excludes: &[&Path],
+    ledger: Option<&Path>,
+    git_scope: Option<&SnapshotGitScope>,
+) -> Result<WorkspaceSnapshot, SnapshotError> {
     if !workdir.is_dir() {
         return Err(SnapshotError::NotADirectory {
             path: workdir.to_path_buf(),
@@ -398,7 +460,7 @@ pub fn snapshot_workspace_with_ledger(
     };
     let root_children = sorted_dir_names(workdir)?;
     walk_dir_entries(&ctx, Path::new(""), root_children, &mut entries)?;
-    snapshot_git_integrity(workdir, &mut entries)?;
+    snapshot_git_integrity(&resolved_root, git_scope, &mut entries)?;
     let root_sha256 = compute_root_sha256(&entries);
     Ok(WorkspaceSnapshot {
         root_sha256,

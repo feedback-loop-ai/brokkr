@@ -11,14 +11,25 @@ use super::*;
 use crate::bundle::CompileError;
 use crate::engine::SiteSpawn;
 
+/// Test-only construction of the production snapshot Git command: resolve
+/// the pin under verify-snapshot trust, then build the one shared
+/// invocation in `git_in_worktree_pinned`.
+fn git_in_worktree(repo: &Path) -> Result<Command, SnapshotError> {
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust)?;
+    Ok(git_in_worktree_pinned(&pins, trust))
+}
+
 fn test_tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").unwrap()
 }
 
 pub(crate) fn git_ok(repo: &Path, args: &[&str]) -> String {
     let out = git_in_worktree(repo)
+        .unwrap()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .output()
         .unwrap();
@@ -351,7 +362,7 @@ fn git_in_worktree_scopes_safe_directory_without_wildcard() {
     std::fs::create_dir_all(&real).unwrap();
     std::os::unix::fs::symlink(&real, &link).unwrap();
 
-    let cmd = git_in_worktree(&link);
+    let cmd = git_in_worktree(&link).unwrap();
     let args: Vec<String> = cmd
         .get_args()
         .map(|arg| arg.to_string_lossy().into_owned())
@@ -386,12 +397,35 @@ fn git_in_worktree_scopes_safe_directory_without_wildcard() {
     }
     let envs: Vec<_> = cmd.get_envs().collect();
     assert!(
-        envs.contains(&(OsStr::new("GIT_INDEX_FILE"), None)),
-        "must explicitly remove ambient GIT_INDEX_FILE: {envs:?}"
+        envs.contains(&(OsStr::new("GIT_CONFIG_NOSYSTEM"), Some(OsStr::new("1")))),
+        "must pin GIT_CONFIG_NOSYSTEM=1: {envs:?}"
     );
+    assert!(
+        envs.contains(&(
+            OsStr::new("GIT_CONFIG_GLOBAL"),
+            Some(OsStr::new("/dev/null"))
+        )),
+        "must pin GIT_CONFIG_GLOBAL=/dev/null: {envs:?}"
+    );
+    assert!(
+        !envs.iter().any(|(k, _)| *k == OsStr::new("GIT_INDEX_FILE")),
+        "must exclude ambient GIT_INDEX_FILE: {envs:?}"
+    );
+    let mut restored = git_in_worktree(dir.path()).unwrap();
+    restore_host_git_config_with(&mut restored, |k| {
+        (k == "GIT_CONFIG_GLOBAL").then(|| OsString::from("/tmp/custom.gitconfig"))
+    });
+    let restored_envs: Vec<_> = restored.get_envs().collect();
+    assert!(restored_envs.contains(&(
+        OsStr::new("GIT_CONFIG_GLOBAL"),
+        Some(OsStr::new("/tmp/custom.gitconfig"))
+    )));
+    assert!(!restored_envs
+        .iter()
+        .any(|(k, _)| *k == OsStr::new("GIT_CONFIG_NOSYSTEM")));
 
     // Non-existent path still constructs a command cleanly (canonicalize Err branch).
-    let missing_cmd = git_in_worktree(&dir.path().join("does-not-exist"));
+    let missing_cmd = git_in_worktree(&dir.path().join("does-not-exist")).unwrap();
     assert!(missing_cmd
         .get_args()
         .any(|arg| arg == "core.fsmonitor=false"));
@@ -636,6 +670,7 @@ fn snapshot_refuses_unborn_head_with_only_excluded_scratch() {
     let err = run(repo, &SnapshotConfig::default()).unwrap_err();
     assert!(matches!(err, SnapshotError::UnbornHead { ref path } if path == repo));
     let head_check = git_in_worktree(repo)
+        .unwrap()
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .args(["rev-parse", "--verify", "-q", "HEAD"])
@@ -889,10 +924,11 @@ fn snapshot_refuses_held_index_lock_before_advancing_head() {
     let lock_path = repo.join(".git/index.lock");
     std::fs::write(&lock_path, "held-by-other-git").unwrap();
 
+    let canonical_lock = std::fs::canonicalize(repo).unwrap().join(".git/index.lock");
     let err = run(repo, &SnapshotConfig::default()).unwrap_err();
     assert!(
-        matches!(err, SnapshotError::IndexLocked { ref path } if path == &lock_path),
-        "expected IndexLocked, got {err:?}"
+        matches!(err, SnapshotError::IndexLocked { ref path } if path == &canonical_lock),
+        "expected IndexLocked at the canonical pinned git dir path, got {err:?}"
     );
     assert_eq!(
         git_ok(repo, &["rev-parse", "HEAD"]),
@@ -969,6 +1005,22 @@ fn snapshot_unborn_head_unstages_modified_prestaged_scratch_without_touching_wor
 }
 
 #[test]
+fn snapshot_corrupt_index_diff_reports_git_failed() {
+    let dir = test_tempdir();
+    let repo = dir.path();
+    init_repo_without_identity(repo);
+    let outside = test_tempdir();
+    let bad_index = outside.path().join("corrupt.idx");
+    std::fs::write(&bad_index, "not-a-git-index").unwrap();
+    let trust = GitPinTrust::VerifySnapshot;
+    let pins = GitPins::resolve(repo, trust).unwrap();
+    assert!(matches!(
+        has_staged_changes(&pins, trust, &bad_index, None),
+        Err(SnapshotError::GitFailed { step: "diff", .. })
+    ));
+}
+
+#[test]
 fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
     let dir = test_tempdir();
     let repo = dir.path();
@@ -1007,12 +1059,12 @@ fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
     );
     assert!(matches!(
         run(&dir.path().join("missing-repo"), &SnapshotConfig::default()),
-        Err(SnapshotError::Spawn {
+        Err(SnapshotError::Unanswered {
             step: "rev-parse",
             ..
         })
     ));
-    let mut bad_cmd = git_in_worktree(repo);
+    let mut bad_cmd = git_in_worktree(repo).unwrap();
     bad_cmd
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
@@ -1024,13 +1076,6 @@ fn snapshot_temp_index_lock_lifecycle_and_linked_worktree() {
             ..
         })
     ));
-    let bad_index = outside.path().join("corrupt.idx");
-    std::fs::write(&bad_index, "not-a-git-index").unwrap();
-    assert!(matches!(
-        has_staged_changes(repo, &bad_index, None),
-        Err(SnapshotError::GitFailed { step: "diff", .. })
-    ));
-
     // TempIndex mtime preservation, missing real index, and cleanup on drop.
     let real_index = repo.join(".git/index");
     let real_mtime = std::fs::metadata(&real_index).unwrap().modified().unwrap();
@@ -1159,6 +1204,8 @@ fn verify_temp_dir_preserves_non_utf8_and_absolutizes_relative_roots() {
 
 #[test]
 fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
+    let classify_content_filters =
+        |bytes: &[u8]| classify_content_filters(&ConfigListing::guard(bytes).unwrap());
     assert_eq!(classify_content_filters(b""), ContentFilterCheck::Clear);
     assert_eq!(
         classify_content_filters(
@@ -1206,7 +1253,10 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
         ContentFilterCheck::CheckAmbient(expected_ambient.clone())
     );
     assert_eq!(
-        first_bound_ambient_filter(b"a.txt\0filter\0unspecified\0", &expected_ambient),
+        first_bound_ambient_filter(
+            b"a.txt\0text\0auto\0a.txt\0filter\0unspecified\0",
+            &expected_ambient
+        ),
         None
     );
     assert_eq!(
@@ -1218,7 +1268,7 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
     );
     assert!(matches!(
         git_stdout_with_stdin(Command::new("/nonexistent-git-1571"), b"", "check-attr"),
-        Err(SnapshotError::Spawn {
+        Err(SnapshotError::Unanswered {
             step: "check-attr",
             ..
         })
@@ -1226,7 +1276,11 @@ fn classify_content_filters_handles_scopes_sentinels_and_non_utf8_keys() {
     let empty_dir = test_tempdir();
     git_ok(empty_dir.path(), &["init", "-q"]);
     assert_eq!(
-        bound_ambient_filter(|| git_in_worktree(empty_dir.path()), &expected_ambient).unwrap(),
+        bound_ambient_filter(
+            || git_in_worktree(empty_dir.path()).unwrap(),
+            &expected_ambient
+        )
+        .unwrap(),
         None
     );
 }
@@ -1300,13 +1354,13 @@ fn snapshot_refuses_active_content_filters_without_executing_them() {
     // Bound ambient filter lookup works directly on a real repo with `.gitattributes`.
     let lfs_ambient = BTreeMap::from([(b"lfs".to_vec(), b"filter.lfs.clean".to_vec())]);
     assert_eq!(
-        bound_ambient_filter(|| git_in_worktree(repo), &lfs_ambient).unwrap(),
+        bound_ambient_filter(|| git_in_worktree(repo).unwrap(), &lfs_ambient).unwrap(),
         None
     );
     std::fs::write(repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
     std::fs::write(repo.join("asset.bin"), "payload\n").unwrap();
     assert_eq!(
-        bound_ambient_filter(|| git_in_worktree(repo), &lfs_ambient).unwrap(),
+        bound_ambient_filter(|| git_in_worktree(repo).unwrap(), &lfs_ambient).unwrap(),
         Some("filter.lfs.clean".to_string())
     );
 
@@ -1315,7 +1369,7 @@ fn snapshot_refuses_active_content_filters_without_executing_them() {
     let broken = broken_dir.path();
     init_repo_without_identity(broken);
     std::fs::write(broken.join(".git/config"), "[broken\n").unwrap();
-    let err = refuse_active_content_filters(|| git_in_worktree(broken)).unwrap_err();
+    let err = refuse_active_content_filters(|| git_in_worktree(broken).unwrap()).unwrap_err();
     assert!(
         matches!(err, SnapshotError::GitFailed { step: "config", .. }),
         "expected GitFailed for corrupt config, got {err:?}"
@@ -1543,10 +1597,11 @@ fn snapshot_refuses_preexisting_index_lock_on_clean_worktree() {
     let lock_path = repo.join(".git/index.lock");
     std::fs::write(&lock_path, "stale-or-active-lock").unwrap();
 
+    let canonical_lock = std::fs::canonicalize(repo).unwrap().join(".git/index.lock");
     let err = run(repo, &SnapshotConfig::default()).unwrap_err();
     assert!(
-        matches!(err, SnapshotError::IndexLocked { ref path } if path == &lock_path),
-        "expected IndexLocked on clean worktree with pre-existing index.lock, got {err:?}"
+        matches!(err, SnapshotError::IndexLocked { ref path } if path == &canonical_lock),
+        "expected IndexLocked at the canonical pinned git dir path on clean worktree with pre-existing index.lock, got {err:?}"
     );
     assert_eq!(git_ok(repo, &["rev-parse", "HEAD"]), base_head);
     assert_eq!(
@@ -1646,4 +1701,348 @@ fn snapshot_preserves_live_index_permissions_after_concurrent_chmod() {
         0o600,
         "snapshot must preserve live .git/index permissions read under index.lock"
     );
+}
+
+#[test]
+fn ambient_content_filter_preflight_from_subdirectory_refuses_sibling_lfs_driver() {
+    let dir = test_tempdir();
+    let repo = dir.path().join("checkout");
+    let sub = repo.join("packages/app");
+    let sibling = repo.join("sibling");
+    std::fs::create_dir_all(&sub).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    init_repo_without_identity(&repo);
+    std::fs::write(sub.join("note.txt"), "v1\n").unwrap();
+    std::fs::write(sibling.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(sibling.join("big.bin"), "payload-v1\n").unwrap();
+    git_ok(&repo, &["add", "."]);
+    git_ok(
+        &repo,
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@local",
+            "commit",
+            "-m",
+            "add subdir and sibling lfs asset",
+        ],
+    );
+    // Modify the tracked sibling file so a subsequent `git status` would invoke the filter.
+    std::fs::write(sibling.join("big.bin"), "payload-v2\n").unwrap();
+
+    let marker = dir.path().join("lfs-clean-ran");
+    let global_cfg = dir.path().join("global.gitconfig");
+    std::fs::write(
+        &global_cfg,
+        format!(
+            "[filter \"lfs\"]\n\tclean = sh -c 'touch \"{}\"' --\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+
+    let err = refuse_active_content_filters(|| {
+        let mut cmd = git_in_worktree(&sub).unwrap();
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", &global_cfg);
+        cmd
+    })
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.lfs.clean"),
+        "expected ambient filter.lfs.clean refusal from subdirectory, got {err:?}"
+    );
+    assert!(
+        !marker.exists(),
+        "preflight must refuse sibling-bound ambient filter without executing it"
+    );
+}
+
+#[test]
+fn preflight_refuses_local_clean_filter_under_ambient_git_config_dev_null() {
+    const FLAG_REPO: &str = "BROKKR_TEST_GIT_CONFIG_SPLIT_REPO";
+    const FLAG_MARKER: &str = "BROKKR_TEST_GIT_CONFIG_SPLIT_MARKER";
+    if std::env::var_os(FLAG_REPO).is_none() {
+        let dir = test_tempdir();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir(&repo).unwrap();
+        init_repo_without_identity(&repo);
+        std::fs::write(repo.join(".gitattributes"), "*.txt filter=evil\n").unwrap();
+        std::fs::write(repo.join("tracked.txt"), "before\n").unwrap();
+        git_ok(&repo, &["add", "."]);
+        git_ok(
+            &repo,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@local",
+                "commit",
+                "-m",
+                "seed tracked",
+            ],
+        );
+
+        let marker = dir.path().join("filter-ran");
+        git_ok(
+            &repo,
+            &[
+                "config",
+                "--local",
+                "filter.evil.clean",
+                &format!("sh -c 'touch \"{}\" && cat'", marker.display()),
+            ],
+        );
+        std::fs::write(repo.join("tracked.txt"), "after-edit\n").unwrap();
+
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                concat!(
+                    module_path!(),
+                    "::preflight_refuses_local_clean_filter_under_ambient_git_config_dev_null"
+                )
+                .strip_prefix("brokkr_runtime::")
+                .unwrap(),
+            ])
+            .env(FLAG_REPO, &repo)
+            .env(FLAG_MARKER, &marker)
+            .env("GIT_CONFIG", "/dev/null")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{stdout}\n{stderr}");
+        assert!(stdout.contains("1 passed"), "{stdout}");
+        assert!(!marker.exists(), "local clean filter must not execute");
+        return;
+    }
+
+    let repo = PathBuf::from(std::env::var_os(FLAG_REPO).unwrap());
+    let marker = PathBuf::from(std::env::var_os(FLAG_MARKER).unwrap());
+    let err = preflight(&repo).unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.evil.clean"),
+        "expected local clean filter refusal despite GIT_CONFIG=/dev/null, got: {err:?}"
+    );
+    assert!(!marker.exists(), "local clean filter must not execute");
+}
+
+#[test]
+fn preflight_ignores_invalid_host_config_without_bound_filter_and_refuses_typed_when_bound() {
+    let dir = test_tempdir();
+    let bad_cfg = dir.path().join("invalid.gitconfig");
+    std::fs::write(&bad_cfg, "[broken-host-config\n").unwrap();
+
+    let empty_cfg = dir.path().join("empty.gitconfig");
+    std::fs::write(&empty_cfg, "").unwrap();
+
+    let lfs_cfg = dir.path().join("lfs.gitconfig");
+    std::fs::write(&lfs_cfg, "[filter \"lfs\"]\n\tclean = cat\n").unwrap();
+
+    let sentinel_cfg = dir.path().join("sentinel.gitconfig");
+    std::fs::write(&sentinel_cfg, "[filter \"set\"]\n\tclean = cat\n").unwrap();
+
+    let host_cmd = |repo: &Path, cfg: &Path| {
+        let mut cmd = git_in_worktree(repo).unwrap();
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", cfg);
+        cmd
+    };
+
+    // 1. Empty repo (no tracked/untracked files) succeeds even with invalid host config.
+    let empty_repo = dir.path().join("empty-repo");
+    std::fs::create_dir(&empty_repo).unwrap();
+    init_repo_without_identity(&empty_repo);
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&empty_repo).unwrap(),
+        || host_cmd(&empty_repo, &bad_cfg),
+    )
+    .is_ok());
+
+    // 2. Plain repo (files present, no filter attr) succeeds even with invalid host config.
+    let plain_repo = dir.path().join("plain-repo");
+    std::fs::create_dir(&plain_repo).unwrap();
+    init_repo_without_identity(&plain_repo);
+    std::fs::write(plain_repo.join(".gitattributes"), "*.txt text=auto\n").unwrap();
+    std::fs::write(plain_repo.join("app.txt"), "hello\n").unwrap();
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&plain_repo).unwrap(),
+        || host_cmd(&plain_repo, &bad_cfg),
+    )
+    .is_ok());
+
+    // 3. Repo with bound `*.bin filter=lfs`:
+    //    - invalid host config -> HostConfigUnreadable (NOT exit-128 GitFailed),
+    //    - host config defining filter.lfs.clean -> ContentFilterConfigured,
+    //    - clean host config with no filters -> Ok(()).
+    let lfs_repo = dir.path().join("lfs-repo");
+    std::fs::create_dir(&lfs_repo).unwrap();
+    init_repo_without_identity(&lfs_repo);
+    std::fs::write(lfs_repo.join(".gitattributes"), "*.bin filter=lfs\n").unwrap();
+    std::fs::write(lfs_repo.join("asset.bin"), "data\n").unwrap();
+
+    let err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo).unwrap(),
+        || host_cmd(&lfs_repo, &bad_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(err, SnapshotError::HostConfigUnreadable { ref detail } if !detail.is_empty()),
+        "expected HostConfigUnreadable, got {err:?}"
+    );
+    assert!(
+        err.to_string()
+            .starts_with("snapshot refused because host git config could not be read: "),
+        "unexpected Display text: {err}"
+    );
+
+    let bound_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo).unwrap(),
+        || host_cmd(&lfs_repo, &lfs_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(bound_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.lfs.clean"),
+        "expected ContentFilterConfigured(filter.lfs.clean), got {bound_err:?}"
+    );
+
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&lfs_repo).unwrap(),
+        || host_cmd(&lfs_repo, &empty_cfg),
+    )
+    .is_ok());
+
+    // 4. Repo binding `*.bin filter=other` while host defines only `lfs` -> Ok(()).
+    let other_repo = dir.path().join("other-repo");
+    std::fs::create_dir(&other_repo).unwrap();
+    init_repo_without_identity(&other_repo);
+    std::fs::write(other_repo.join(".gitattributes"), "*.bin filter=other\n").unwrap();
+    std::fs::write(other_repo.join("asset.bin"), "data\n").unwrap();
+    assert!(refuse_bound_host_content_filters_with(
+        || git_in_worktree(&other_repo).unwrap(),
+        || host_cmd(&other_repo, &lfs_cfg),
+    )
+    .is_ok());
+
+    // 5. Repo with boolean `*.bin filter` (`set`) and host `filter.set.clean` -> refused.
+    let set_repo = dir.path().join("set-repo");
+    std::fs::create_dir(&set_repo).unwrap();
+    init_repo_without_identity(&set_repo);
+    std::fs::write(set_repo.join(".gitattributes"), "*.bin filter\n").unwrap();
+    std::fs::write(set_repo.join("asset.bin"), "data\n").unwrap();
+    let set_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&set_repo).unwrap(),
+        || host_cmd(&set_repo, &sentinel_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(set_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.set.clean"),
+        "expected ContentFilterConfigured(filter.set.clean), got {set_err:?}"
+    );
+}
+
+#[test]
+fn preflight_refuses_sentinel_filter_driver_names_unset_and_unspecified() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_cmd = |repo: &Path, cfg: &Path| {
+        let mut cmd = git_in_worktree(repo).unwrap();
+        cmd.env_remove("GIT_CONFIG_SYSTEM")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", cfg);
+        cmd
+    };
+
+    // Repo with literal `asset.bin filter=unset` and global `filter.unset.clean` -> refused.
+    let unset_cfg = dir.path().join("unset.gitconfig");
+    std::fs::write(&unset_cfg, "[filter \"unset\"]\n\tclean = cat\n").unwrap();
+    let unset_repo = dir.path().join("unset-repo");
+    std::fs::create_dir(&unset_repo).unwrap();
+    init_repo_without_identity(&unset_repo);
+    std::fs::write(
+        unset_repo.join(".gitattributes"),
+        "asset.bin filter=unset\n",
+    )
+    .unwrap();
+    std::fs::write(unset_repo.join("asset.bin"), "data\n").unwrap();
+    let unset_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&unset_repo).unwrap(),
+        || host_cmd(&unset_repo, &unset_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(unset_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.unset.clean"),
+        "expected ContentFilterConfigured(filter.unset.clean), got {unset_err:?}"
+    );
+
+    // 7. Repo with literal `asset.bin filter=unspecified` and global `filter.unspecified.clean` -> refused.
+    let unspec_cfg = dir.path().join("unspec.gitconfig");
+    std::fs::write(&unspec_cfg, "[filter \"unspecified\"]\n\tclean = cat\n").unwrap();
+    let unspec_repo = dir.path().join("unspec-repo");
+    std::fs::create_dir(&unspec_repo).unwrap();
+    init_repo_without_identity(&unspec_repo);
+    std::fs::write(
+        unspec_repo.join(".gitattributes"),
+        "asset.bin filter=unspecified\n",
+    )
+    .unwrap();
+    std::fs::write(unspec_repo.join("asset.bin"), "data\n").unwrap();
+    let unspec_err = refuse_bound_host_content_filters_with(
+        || git_in_worktree(&unspec_repo).unwrap(),
+        || host_cmd(&unspec_repo, &unspec_cfg),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(unspec_err, SnapshotError::ContentFilterConfigured { ref key } if key == "filter.unspecified.clean"),
+        "expected ContentFilterConfigured(filter.unspecified.clean), got {unspec_err:?}"
+    );
+}
+
+/// Where a stall meets the snapshot, it is that step's unanswered question
+/// and no other is asked: no commit, and no `HEAD` taken for unborn.
+/// Mutation: `head_in_snapshot` reading an unanswered question as unborn.
+#[test]
+fn a_stalled_repository_refuses_the_snapshot_at_the_step_that_waited() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{
+        fifo, stall_alternate_chain, stall_alternates, stall_branch, stall_included_config, stalled,
+    };
+    type Stall = fn(&Path);
+    let stalls: [(Stall, usize, &str); 5] = [
+        (
+            |repo| drop(stall_included_config(repo)),
+            1,
+            "git gave no answer at",
+        ),
+        (
+            |repo| drop(stall_alternates(repo)),
+            0,
+            "objects/info/alternates",
+        ),
+        (stall_branch, 1, "snapshot git `rev-parse` gave no answer"),
+        (stall_alternate_chain, 1, "gave no answer"),
+        (
+            |repo| {
+                std::fs::create_dir_all(repo.join(".git/info")).unwrap();
+                fifo(&repo.join(".git/info/attributes"), 0o600);
+            },
+            1,
+            "snapshot git `check-attr` gave no answer",
+        ),
+    ];
+    for (stall, waits, told) in stalls {
+        let dir = test_tempdir();
+        let repo = dir.path().canonicalize().unwrap();
+        crate::engine::tests::git_commit(&repo, "base");
+        std::fs::write(repo.join("new.txt"), "new").unwrap();
+        stall(&repo);
+        let (outcome, waited) = stalled(|| run(&repo, &SnapshotConfig::default()));
+        let error = outcome.unwrap_err().to_string();
+        assert!(error.contains(told), "{told}: {error}");
+        assert_eq!(waited, waits, "{told}: {error}");
+        assert!(!repo.join(".git/index.lock").exists(), "{told}");
+    }
 }

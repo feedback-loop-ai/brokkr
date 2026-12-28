@@ -2,6 +2,7 @@
 //! (decision 0109; decision 0154; #1088 Slice 1).
 
 use brokkr_core::envelope::EventType;
+use brokkr_hands::hands::GitPinError;
 
 use super::GateReadDispatchRefusal;
 use crate::engine::{heads, payloads, Engine, EngineError};
@@ -35,14 +36,20 @@ impl Engine {
         let brokkr_core::gate_read::GateReadPlan::Delta { current_head, .. } = plan else {
             return Ok(());
         };
-        let live = self.heads.read(&self.repo);
+        let unread = |error| GateReadDispatchRefusal::Unread {
+            planned: current_head.clone(),
+            source: Box::new(error),
+        };
+        let live = self.heads.observe(&self.repo).map_err(unread)?;
         if live.as_deref() != Some(current_head.as_str()) {
             return Err(GateReadDispatchRefusal::HeadMoved {
                 planned: current_head.clone(),
                 observed: format_observed_head(live.as_deref()),
             });
         }
-        if !super::is_worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle)) {
+        let clean = super::worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle))
+            .map_err(|cause| unread(GitPinError::unanswered(&self.repo, cause)))?;
+        if !clean {
             return Err(GateReadDispatchRefusal::WorktreeDirty {
                 planned: current_head.clone(),
             });
@@ -52,8 +59,10 @@ impl Engine {
 
     pub(in crate::engine) fn observe_active_gate_read_cleanliness(&mut self) {
         if let Some(active) = &mut self.active_gate_read {
-            active.worktree_dirty |=
-                !super::is_worktree_clean(&self.repo, super::GitTrust::for_bundle(&self.bundle));
+            let trust = super::GitTrust::for_bundle(&self.bundle);
+            let clean = super::worktree_clean(&self.repo, trust);
+            active.worktree_dirty |= clean != Ok(true);
+            active.unread = clean.err();
         }
     }
 
@@ -74,6 +83,12 @@ impl Engine {
                     observed: format_observed_head(armed),
                 });
             }
+        }
+        if let Some(cause) = &active.unread {
+            return Err(GateReadDispatchRefusal::Unread {
+                planned: planned.to_string(),
+                source: Box::new(GitPinError::unanswered(&self.repo, cause.clone())),
+            });
         }
         if active.worktree_dirty {
             return Err(GateReadDispatchRefusal::WorktreeDirty {

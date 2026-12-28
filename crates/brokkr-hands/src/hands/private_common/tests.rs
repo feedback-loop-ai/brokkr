@@ -41,7 +41,7 @@ pub(crate) fn git_cmd(cwd: &Path, args: &[&str]) -> Command {
 
 /// Build a `GitScope` for a worktree from `git_facts`.
 pub(crate) fn scope_of(worktree: &Path) -> GitScope {
-    let facts = crate::hands::git_facts(worktree);
+    let facts = crate::hands::git_facts(worktree).unwrap();
     GitScope {
         workspace: worktree.to_path_buf(),
         git_dir: facts.git_dir.unwrap(),
@@ -930,6 +930,39 @@ fn a_promotion_that_cannot_happen_keeps_the_store_and_names_it() {
     assert_eq!(promote_seat_commits(staged, &repo.scope).unwrap(), None);
 }
 
+/// A Git of the staging or the promotion that stalls on a repository's own
+/// file is ended at the question deadline and named with that cause, with
+/// and without bytes on its stdin. Mutation: either runner asking through
+/// a deadline of its own.
+#[test]
+fn a_stalled_git_step_is_named_with_its_deadline() {
+    use crate::hands::git::corpus::{stall_included_config, stalled, Layout, Ordinary};
+    let f = Layout::Ordinary(Ordinary::Plain).build();
+    stall_included_config(&f.repo);
+    let store = f.repo.join(".git");
+    let refs = ["--git-dir", store.to_str().unwrap(), "for-each-ref"];
+    let update = [
+        "--git-dir",
+        store.to_str().unwrap(),
+        "update-ref",
+        "--stdin",
+    ];
+    let steps: [&dyn Fn() -> Result<String, StoreError>; 2] =
+        [&|| super::git::git("git", &refs), &|| {
+            super::git::git_with_stdin("git", &update, b"start\n")
+        }];
+    for step in steps {
+        let (answer, waited) = stalled(step);
+        match answer {
+            Err(StoreError::CouldNotRun { cause, .. }) => {
+                assert_eq!(cause, "git question reached its deadline");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(waited, 1);
+    }
+}
+
 /// A `git` that refuses exactly ONE step of the promotion: each of the
 /// three is the failure that travels, and each keeps the seat's store.
 ///
@@ -990,7 +1023,7 @@ fn a_promotion_step_that_refuses_keeps_the_store_and_names_that_step() {
                 break;
             }
             let busy = matches!(problem, StoreError::CouldNotRun { cause, .. }
-                if cause.contains("Text file busy"));
+                if cause.contains("executable file busy"));
             assert!(busy && attempts < 3, "{needle}: {refused}");
             // The busy spawn kept its store through the same keep path; sweep
             // it here so the retry starts clean, then back off briefly.

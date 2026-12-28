@@ -1613,3 +1613,77 @@ fn remote_dispatch_state_uses_an_external_host_root() {
         matches!(error, PlacesError::RemoteDispatchedStateInsideTree { tree: path } if path == tree)
     );
 }
+
+/// Commission 1088b14 finding 2: a directory below a checkout root carrying
+/// a FIFO `.git` entry must refuse through the shared resolver instead of
+/// falling back to an unpinned read that Git discovers upward into the
+/// enclosing repository's redirected `commondir`.
+#[test]
+fn git_ignored_refuses_unclassifiable_git_entry_and_poisoned_commondir() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    test_repository(&repo);
+    let evil = repo.join(".git/evil");
+    std::fs::create_dir(&evil).unwrap();
+    std::fs::write(evil.join("config"), "[user]\n\tname = from-evil\n").unwrap();
+    let commondir = repo.join(".git/commondir");
+    std::fs::write(&commondir, "evil\n").unwrap();
+
+    let root_outcome = super::git_ignored(&repo, "file");
+    assert!(
+        matches!(
+            root_outcome,
+            Err(crate::places::SkipError::Pin(
+                brokkr_hands::hands::GitPinError::PrimaryCommonDir { .. }
+            ))
+        ),
+        "expected typed commondir pin refusal, got {root_outcome:?}"
+    );
+
+    let sub = repo.join("sub");
+    std::fs::create_dir(&sub).unwrap();
+    let mkfifo = std::process::Command::new("mkfifo")
+        .arg(sub.join(".git"))
+        .status()
+        .unwrap();
+    assert!(mkfifo.success());
+    let expected = sub.canonicalize().unwrap().join(".git");
+    let outcome = super::git_ignored(&sub, "file");
+    assert!(
+        matches!(
+            outcome,
+            Err(crate::places::SkipError::Pin(
+                brokkr_hands::hands::GitPinError::UnresolvableEntry { ref path, cause: brokkr_hands::hands::EntryCause::WrongKind }
+            )) if path.as_path() == expected
+        ),
+        "expected typed FIFO pin refusal, got {outcome:?}"
+    );
+}
+
+/// A stalled bundle repository is refused by name, before or at the ignore
+/// question, and never read as "not ignored". Mutation: `run` answering
+/// a stall with a failed status.
+#[test]
+fn a_stalled_bundle_repository_refuses_the_ignore_question_after_one_wait() {
+    crate::engine::tests::own_engine!();
+    use brokkr_hands::hands::corpus::{fifo, stall_included_config, stalled};
+    let stalls: [fn(&Path); 2] = [
+        |repo| drop(stall_included_config(repo)),
+        |repo| {
+            let exclude = repo.join(".git/info/exclude");
+            let _ = std::fs::remove_file(&exclude);
+            std::fs::create_dir_all(exclude.parent().unwrap()).unwrap();
+            fifo(&exclude, 0o600);
+        },
+    ];
+    for stall in stalls {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().canonicalize().unwrap();
+        crate::engine::tests::git_commit(&repo, "base");
+        stall(&repo);
+        let (ignored, waited) = stalled(|| super::git_ignored(&repo, "file"));
+        let told = ignored.unwrap_err().to_string();
+        assert!(told.contains("git question reached its deadline"), "{told}");
+        assert_eq!(waited, 1, "{told}");
+    }
+}

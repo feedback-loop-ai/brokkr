@@ -2,10 +2,21 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use brokkr_core::findings::ResidualPair;
-use brokkr_core::gate_read::GateReadPolicyMode;
+use brokkr_core::gate_read::{GateReadPolicy, GateReadPolicyMode};
 use serde_json::json;
 
-use super::{parse_seat_gate_read, GateReadCompileError};
+use super::GateReadCompileError;
+use serde_json::Value;
+
+fn parse_seat_gate_read(
+    phase: &str,
+    raw: &Value,
+    gate: &GateAssessment,
+    results: &[String],
+    body: &SeatBody,
+) -> Result<Option<GateReadPolicy>, CompileError> {
+    super::parse_seat_gate_read(phase, raw, gate, results, body, |_| false)
+}
 use crate::bundle::aggregate::{Aggregate, MemberLaw};
 use crate::bundle::gate::{GateAssessment, WorkSite};
 use crate::bundle::{
@@ -419,4 +430,23 @@ fn sequence_panel_members_can_make_a_select_default_security_class() {
             phase, reason: "sole review gate seat",
         }) if phase == "review"
     ));
+
+    let dialect_seq = SeatBody::Sequence {
+        steps: vec![SequenceStep {
+            name: "check".into(),
+            class: SeatClass::Work,
+            body: StepBody::Dialect {
+                execution: crate::bundle::DialectExecution {
+                    argv: vec!["true".into()],
+                    state: None,
+                },
+            },
+            results: vec!["ok".into()],
+            ends_on: Vec::new(),
+            hard_results: Vec::new(),
+            residual: ResidualPair::declared_in::<&str>(&[]),
+            declares_change: false,
+        }],
+    };
+    assert!(!super::body_has_security_agent(&dialect_seq, &|_| true));
 }

@@ -31,6 +31,18 @@ fn drifted_of(built: std::io::Result<Vec<String>>) -> Drifted {
     *error.into_inner().unwrap().downcast::<Drifted>().unwrap()
 }
 
+/// The typed Git arm refusal a box build returned.
+fn arm_refusal_of(
+    built: std::io::Result<Vec<String>>,
+) -> super::super::namespace::workspace::GitArmRefusal {
+    let error = built.expect_err("the box was built");
+    error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<super::super::namespace::workspace::GitArmRefusal>())
+        .cloned()
+        .unwrap_or_else(|| panic!("expected GitArmRefusal, got {error}"))
+}
+
 /// The argv of a box of `spec` in `work`, built from `reach`, its private
 /// tree and session under `dir`.
 fn built(
@@ -129,10 +141,9 @@ fn the_git_directories_a_box_binds_are_those_sealed() {
     assert!(text.contains(&config), "{text}");
 }
 
-/// Git is never asked where a box's Git directories are: where the
-/// worktree's `commondir` names another repository between the reach's
-/// observation and the box's mounts, and its own again before the argv is
-/// final, the box binds the common directory sealed, not Git's answer.
+/// A worktree `commondir` redirected at another repository between the
+/// reach's observation and the box's mounts is refused at arm with the
+/// typed primary-commondir refusal, never followed and never bound.
 #[test]
 fn a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile() {
     let (dir, root, _) = fixture();
@@ -145,12 +156,21 @@ fn a_box_binds_the_sealed_common_directory_whatever_git_answers_meanwhile() {
     super::super::sealed::CONFIRMED.set(Some(Box::new(move || {
         std::fs::write(redirected.0, redirected.1).unwrap()
     })));
+    let restored = (commondir.clone(), was.clone());
     CONFIRMING.set(Some(Box::new(move || {
-        std::fs::write(commondir, was).unwrap()
+        std::fs::write(restored.0, restored.1).unwrap()
     })));
-    let text = built(&spec, &linked, &reach, dir.path()).unwrap().join(" ");
-    assert!(binds_in_place(&text, &main.join(".git")), "{text}");
-    assert!(!text.contains(&elsewhere.display().to_string()), "{text}");
+    let outcome = built(&spec, &linked, &reach, dir.path());
+    std::fs::write(&commondir, was).unwrap();
+    let expected = main
+        .canonicalize()
+        .unwrap()
+        .join(".git/worktrees/linked/commondir");
+    assert_eq!(
+        arm_refusal_of(outcome),
+        super::super::namespace::workspace::GitArmRefusal::PrimaryCommonDir { path: expected }
+    );
+    let _ = &elsewhere;
 }
 
 /// A reach that does not seal each bind the box declares, or that seals
@@ -225,7 +245,14 @@ fn a_reach_that_no_longer_resolves_as_sealed_refuses_before_the_box_starts() {
         format!("{}\n", other.join(".git").display()),
     )
     .unwrap();
-    assert_eq!(drifted_of(build()), Drifted::Moved(main.join(".git")));
+    // The build preflight runs before the drift observation (design DD12), so
+    // a `commondir` naming another repository refuses as decision 0164's
+    // primary-commondir error at the canonical file, never followed.
+    let expected = std::fs::canonicalize(git_dir.join("commondir")).unwrap();
+    assert_eq!(
+        arm_refusal_of(build()),
+        super::super::namespace::workspace::GitArmRefusal::PrimaryCommonDir { path: expected }
+    );
 }
 
 /// The reach is observed again once the box's argv is final, as U8a's
@@ -489,12 +516,12 @@ fn a_hard_link_toward_protected_evidence_or_coordination_fails_in_the_box() {
     assert_eq!(writer.protected(), before);
 }
 
-/// In real namespaces (MB3's proof): a writer's own box rewrites the
-/// worktree's Git pointer, and then its per-worktree `commondir`, to name
-/// another repository's Git directory; its next workspace call and the
-/// following exec each refuse before spawn with MB3's exact cause, by the
-/// Git directory, then the Git common directory, sealed, the other
-/// repository unchanged.
+/// In real namespaces (MB3's proof): a writer's own box cannot rewrite the
+/// worktree's Git pointer or its per-worktree `commondir` to name another
+/// repository's Git directory. Both are read-only self binds, so each write
+/// is refused inside the box with `EROFS`, neither file changes, and the
+/// next workspace call and the following exec run with the original pointer
+/// (no later box is redirected). The other repository is unchanged.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
@@ -507,17 +534,47 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
         writer.root.join("other/.git"),
     );
     let git_dir = main.join("worktrees/linked");
-    writer.attacks(&format!("printf 'gitdir: {}\\n' > .git", other.display()));
-    writer.refused(&git_dir, "the Git pointer");
-    let pointer = format!("gitdir: {}\n", git_dir.display());
-    std::fs::write(writer.linked.join(".git"), pointer).unwrap();
+    let pointer_path = writer.linked.join(".git");
+    let pointer_before = std::fs::read(&pointer_path).unwrap();
+    let refused = writer
+        .call(&format!("printf 'gitdir: {}\n' > .git", other.display()))
+        .unwrap();
+    assert_eq!(refused.exit_code, 1, "{}", refused.render());
+    assert!(
+        refused.stderr.contains("Read-only file system"),
+        "the gitfile bind must refuse the write with EROFS: {}",
+        refused.render()
+    );
+    assert_eq!(
+        std::fs::read(&pointer_path).unwrap(),
+        pointer_before,
+        "the git pointer must stay unchanged"
+    );
+    assert_eq!(writer.call("true").unwrap().exit_code, 0);
+    assert_eq!(writer.exec(), Ok(0));
+
     let commondir = git_dir.join("commondir");
-    writer.attacks(&format!(
-        "printf '{}\\n' > {}",
-        other.display(),
-        commondir.display()
-    ));
-    writer.refused(&main, "its commondir");
+    let commondir_before = std::fs::read(&commondir).unwrap();
+    let refused = writer
+        .call(&format!(
+            "printf '{}\n' > {}",
+            other.display(),
+            commondir.display()
+        ))
+        .unwrap();
+    assert_eq!(refused.exit_code, 1, "{}", refused.render());
+    assert!(
+        refused.stderr.contains("Read-only file system"),
+        "the commondir bind must refuse the write with EROFS: {}",
+        refused.render()
+    );
+    assert_eq!(
+        std::fs::read(&commondir).unwrap(),
+        commondir_before,
+        "the commondir must stay unchanged"
+    );
+    assert_eq!(writer.call("true").unwrap().exit_code, 0);
+    assert_eq!(writer.exec(), Ok(0));
     assert_eq!(writer.protected(), before, "the other repository unchanged");
 }
 
@@ -603,12 +660,12 @@ fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
         let built = built(&spec, &work, &reach, &dir);
         assert_eq!(drifted_of(built), Drifted::Rootless(refused), "{spelled:?}");
         assert_eq!(
-            super::super::drifted(&reach, &spec, &work),
+            super::super::drifted(&reach, &spec, &work).unwrap(),
             Some(work.clone())
         );
     }
     let under = sealed(&spec, &work, &home);
-    assert_eq!(super::super::drifted(&under, &spec, &work), None);
+    assert_eq!(super::super::drifted(&under, &spec, &work).unwrap(), None);
 }
 
 #[test]
