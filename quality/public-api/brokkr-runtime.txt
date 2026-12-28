@@ -937,9 +937,15 @@ pub const brokkr_runtime::bundle::compose::COMPOSE_PREFIX: &str
 pub fn brokkr_runtime::bundle::compose::resolve(&std::path::Path) -> core::result::Result<brokkr_runtime::bundle::compose::Resolved, brokkr_runtime::bundle::CompileError>
 pub mod brokkr_runtime::bundle::crew
 pub enum brokkr_runtime::bundle::crew::CrewError
+pub brokkr_runtime::bundle::crew::CrewError::ConflictingModelAndCrew
+pub brokkr_runtime::bundle::crew::CrewError::ConflictingModelAndCrew::seat: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::ConflictingModelAndSeatFlag
+pub brokkr_runtime::bundle::crew::CrewError::ConflictingModelAndSeatFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::ContainerSite
 pub brokkr_runtime::bundle::crew::CrewError::ContainerSite::shape: &'static str
 pub brokkr_runtime::bundle::crew::CrewError::ContainerSite::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::DuplicateModelFlag
+pub brokkr_runtime::bundle::crew::CrewError::DuplicateModelFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::DuplicateSeatFlag
 pub brokkr_runtime::bundle::crew::CrewError::DuplicateSeatFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::EmptyBinding
@@ -956,6 +962,9 @@ pub brokkr_runtime::bundle::crew::CrewError::InvalidField
 pub brokkr_runtime::bundle::crew::CrewError::InvalidField::origin: &'static str
 pub brokkr_runtime::bundle::crew::CrewError::InvalidField::reason: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::InvalidField::site: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidModelFlag
+pub brokkr_runtime::bundle::crew::CrewError::InvalidModelFlag::raw: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::InvalidModelFlag::reason: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag
 pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag::raw: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::InvalidSeatFlag::reason: alloc::string::String
@@ -976,6 +985,11 @@ pub brokkr_runtime::bundle::crew::CrewError::ReadCrewFile::source: core::io::err
 pub brokkr_runtime::bundle::crew::CrewError::StrictJson
 pub brokkr_runtime::bundle::crew::CrewError::StrictJson::path: std::path::PathBuf
 pub brokkr_runtime::bundle::crew::CrewError::StrictJson::reason: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::UndeclaredModelOverride
+pub brokkr_runtime::bundle::crew::CrewError::UndeclaredModelOverride::agent: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::UndeclaredModelOverride::declared: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::crew::CrewError::UndeclaredModelOverride::model: alloc::string::String
+pub brokkr_runtime::bundle::crew::CrewError::UndeclaredModelOverride::site: alloc::string::String
 pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats
 pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats::known: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::bundle::crew::CrewError::UnknownSeats::unknown: alloc::vec::Vec<alloc::string::String>
@@ -990,10 +1004,11 @@ impl brokkr_runtime::bundle::crew::CrewSource
 pub fn brokkr_runtime::bundle::crew::CrewSource::parse(&str) -> core::result::Result<brokkr_runtime::bundle::crew::CrewSource, brokkr_runtime::bundle::crew::CrewError>
 pub struct brokkr_runtime::bundle::crew::CrewRequest
 pub brokkr_runtime::bundle::crew::CrewRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewSource>
+pub brokkr_runtime::bundle::crew::CrewRequest::models: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_runtime::bundle::crew::CrewRequest::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::crew::CrewSeatSpec>
 impl brokkr_runtime::bundle::crew::CrewRequest
 pub fn brokkr_runtime::bundle::crew::CrewRequest::anchor(&self, &std::path::Path) -> brokkr_runtime::bundle::crew::CrewRequest
-pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
+pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String], &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
 pub fn brokkr_runtime::bundle::crew::CrewRequest::is_empty(&self) -> bool
 pub struct brokkr_runtime::bundle::crew::CrewSeatSpec
 pub brokkr_runtime::bundle::crew::CrewSeatSpec::agent: core::option::Option<alloc::string::String>
@@ -1258,9 +1273,15 @@ pub brokkr_runtime::bundle::CompileError::Shelf(brokkr_runtime::places::ShelfRef
 impl core::convert::From<brokkr_runtime::bundle::ChainError> for brokkr_runtime::bundle::CompileError
 pub fn brokkr_runtime::bundle::CompileError::from(brokkr_runtime::bundle::ChainError) -> Self
 pub enum brokkr_runtime::bundle::CrewError
+pub brokkr_runtime::bundle::CrewError::ConflictingModelAndCrew
+pub brokkr_runtime::bundle::CrewError::ConflictingModelAndCrew::seat: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::ConflictingModelAndSeatFlag
+pub brokkr_runtime::bundle::CrewError::ConflictingModelAndSeatFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::ContainerSite
 pub brokkr_runtime::bundle::CrewError::ContainerSite::shape: &'static str
 pub brokkr_runtime::bundle::CrewError::ContainerSite::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::DuplicateModelFlag
+pub brokkr_runtime::bundle::CrewError::DuplicateModelFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::DuplicateSeatFlag
 pub brokkr_runtime::bundle::CrewError::DuplicateSeatFlag::seat: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::EmptyBinding
@@ -1277,6 +1298,9 @@ pub brokkr_runtime::bundle::CrewError::InvalidField
 pub brokkr_runtime::bundle::CrewError::InvalidField::origin: &'static str
 pub brokkr_runtime::bundle::CrewError::InvalidField::reason: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::InvalidField::site: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidModelFlag
+pub brokkr_runtime::bundle::CrewError::InvalidModelFlag::raw: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::InvalidModelFlag::reason: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag
 pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag::raw: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::InvalidSeatFlag::reason: alloc::string::String
@@ -1297,6 +1321,11 @@ pub brokkr_runtime::bundle::CrewError::ReadCrewFile::source: core::io::error::Er
 pub brokkr_runtime::bundle::CrewError::StrictJson
 pub brokkr_runtime::bundle::CrewError::StrictJson::path: std::path::PathBuf
 pub brokkr_runtime::bundle::CrewError::StrictJson::reason: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::UndeclaredModelOverride
+pub brokkr_runtime::bundle::CrewError::UndeclaredModelOverride::agent: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::UndeclaredModelOverride::declared: alloc::vec::Vec<alloc::string::String>
+pub brokkr_runtime::bundle::CrewError::UndeclaredModelOverride::model: alloc::string::String
+pub brokkr_runtime::bundle::CrewError::UndeclaredModelOverride::site: alloc::string::String
 pub brokkr_runtime::bundle::CrewError::UnknownSeats
 pub brokkr_runtime::bundle::CrewError::UnknownSeats::known: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::bundle::CrewError::UnknownSeats::unknown: alloc::vec::Vec<alloc::string::String>
@@ -1437,10 +1466,11 @@ pub brokkr_runtime::bundle::CharterPin::path: std::path::PathBuf
 pub brokkr_runtime::bundle::CharterPin::reference: alloc::string::String
 pub struct brokkr_runtime::bundle::CrewRequest
 pub brokkr_runtime::bundle::CrewRequest::crew: core::option::Option<brokkr_runtime::bundle::crew::CrewSource>
+pub brokkr_runtime::bundle::CrewRequest::models: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub brokkr_runtime::bundle::CrewRequest::seats: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::crew::CrewSeatSpec>
 impl brokkr_runtime::bundle::crew::CrewRequest
 pub fn brokkr_runtime::bundle::crew::CrewRequest::anchor(&self, &std::path::Path) -> brokkr_runtime::bundle::crew::CrewRequest
-pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
+pub fn brokkr_runtime::bundle::crew::CrewRequest::from_cli(core::option::Option<&str>, &[alloc::string::String], &[alloc::string::String]) -> core::result::Result<core::option::Option<brokkr_runtime::bundle::crew::CrewRequest>, brokkr_runtime::bundle::crew::CrewError>
 pub fn brokkr_runtime::bundle::crew::CrewRequest::is_empty(&self) -> bool
 pub struct brokkr_runtime::bundle::CrewSeatSpec
 pub brokkr_runtime::bundle::CrewSeatSpec::agent: core::option::Option<alloc::string::String>

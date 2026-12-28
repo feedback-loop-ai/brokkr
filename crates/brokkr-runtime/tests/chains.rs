@@ -690,6 +690,7 @@ fn stage_crew_binding_top_override_and_protected_gate_invariant() {
     let top_req = CrewRequest::from_cli(
         None,
         &["build__implement=models=sonnet,effort=high".to_string()],
+        &[],
     )
     .unwrap()
     .unwrap();
@@ -714,9 +715,10 @@ fn stage_crew_binding_top_override_and_protected_gate_invariant() {
         CompileError::Provisional(_)
     ));
 
-    let bad_req = CrewRequest::from_cli(None, &["draft=models=sonnet,effort=high".to_string()])
-        .unwrap()
-        .unwrap();
+    let bad_req =
+        CrewRequest::from_cli(None, &["draft=models=sonnet,effort=high".to_string()], &[])
+            .unwrap()
+            .unwrap();
     assert!(matches!(
         fx.compile("crewed-chain", Some(&bad_req)).unwrap_err(),
         CompileError::Crew(CrewError::UnknownSeats { .. })

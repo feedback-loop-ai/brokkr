@@ -94,22 +94,64 @@ pub(super) fn seat_flag(raw: &str) -> Result<(String, CrewSeatSpec), CrewError> 
     Ok((seat.to_string(), spec))
 }
 
-/// Validate a seat or site address (`<seat>`, `<seat>:<member>`, `<seat>:<step>:<member>`).
-pub(super) fn validate_site_address(site: &str, context: &str) -> Result<(), CrewError> {
-    let valid = !site.is_empty()
+fn is_valid_site_address(site: &str) -> bool {
+    !site.is_empty()
         && site.split(':').all(|part| {
             !part.is_empty() && part.chars().all(|c| !c.is_whitespace() && !c.is_control())
-        });
-    if !valid {
+        })
+}
+
+fn invalid_site_reason(site: &str) -> String {
+    format!(
+        "invalid seat address '{site}'; expected a non-empty seat or site path like \
+         'implement' or 'review:security'"
+    )
+}
+
+/// Validate a seat or site address (`<seat>`, `<seat>:<member>`, `<seat>:<step>:<member>`).
+pub(super) fn validate_site_address(site: &str, context: &str) -> Result<(), CrewError> {
+    if !is_valid_site_address(site) {
         return Err(CrewError::InvalidSeatFlag {
             raw: context.to_string(),
-            reason: format!(
-                "invalid seat address '{site}'; expected a non-empty seat or site path like \
-                 'implement' or 'review:security'"
-            ),
+            reason: invalid_site_reason(site),
         });
     }
     Ok(())
+}
+
+/// Validate a seat or site address for `--model <SEAT>=<MODEL>` (decision 0181).
+pub(super) fn validate_model_site_address(site: &str, context: &str) -> Result<(), CrewError> {
+    if !is_valid_site_address(site) {
+        return Err(CrewError::InvalidModelFlag {
+            raw: context.to_string(),
+            reason: invalid_site_reason(site),
+        });
+    }
+    Ok(())
+}
+
+/// Validate the model name of a `--model <SEAT>=<MODEL>` override (decision 0181).
+pub(super) fn validate_model_name(model: &str, context: &str) -> Result<(), CrewError> {
+    if !valid_name(model) {
+        return Err(CrewError::InvalidModelFlag {
+            raw: context.to_string(),
+            reason: format!("model '{model}' does not match {NAME_GRAMMAR}"),
+        });
+    }
+    Ok(())
+}
+
+/// Parse one `--model <SEAT>=<MODEL>` CLI flag (decision 0181).
+pub(super) fn model_flag(raw: &str) -> Result<(String, String), CrewError> {
+    let Some((seat, model)) = raw.split_once('=') else {
+        return Err(CrewError::InvalidModelFlag {
+            raw: raw.to_string(),
+            reason: "expected '<SEAT>=<MODEL>' (for example 'implement=sonnet')".to_string(),
+        });
+    };
+    validate_model_site_address(seat, raw)?;
+    validate_model_name(model, raw)?;
+    Ok((seat.to_string(), model.to_string()))
 }
 
 fn parse_json_seat_spec(spec_raw: &str, raw: &str) -> Result<CrewSeatSpec, CrewError> {

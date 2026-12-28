@@ -15,9 +15,21 @@ pub struct CrewView {
     pub record: CrewManifestRecord,
 }
 
+fn view_of(record: CrewManifestRecord) -> CrewView {
+    let label = record.label();
+    CrewView { label, record }
+}
+
 /// Derive [`CrewView`] from a run's journal events; `None` for unbound runs.
 pub(crate) fn of_events(events: &[EventEnvelope]) -> Option<CrewView> {
-    let record = CrewManifestRecord::of_events(events)?;
-    let label = record.label();
-    Some(CrewView { label, record })
+    CrewManifestRecord::of_events(events).map(view_of)
+}
+
+/// Derive [`CrewView`] from a compiled or stored run manifest; `None` for
+/// unbound runs (decision 0181).
+pub fn crew_of_manifest(manifest: &serde_json::Value) -> Option<CrewView> {
+    CrewManifestRecord::of_manifest(manifest)
+        .ok()
+        .flatten()
+        .map(view_of)
 }

@@ -919,3 +919,217 @@ fn compare_states_credits_and_no_delta_from_an_unpriced_run() {
     let same = compared("run-dollars", "run-dollars");
     assert_eq!(same["comparison"]["cost_delta_usd"], 0.0);
 }
+
+fn seed_model_run(store: &mut Store, run: &str, manifest: Value, served: &str, alias: &str) {
+    store
+        .create_run(run, "eval-feature", "eval-demo", &manifest)
+        .unwrap();
+    for (event_type, payload) in [
+        (
+            EventType::RunStarted,
+            json!({"feature": "eval-feature", "manifest": manifest}),
+        ),
+        (EventType::PhaseEntered, json!({"phase": "implement"})),
+        (
+            EventType::EffectRequested,
+            json!({
+                "effect_id": "e1",
+                "seat": "implement",
+                "phase": "implement",
+                "provenance": {
+                    "agent": "multi-worker",
+                    "model": alias,
+                    "provider": "claude",
+                    "chain_index": 0,
+                    "fallback": false
+                }
+            }),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "e1", "attempt_id": "a1"}),
+        ),
+        (
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "e1",
+                "attempt_id": "a1",
+                "checkpoint": {
+                    "step": "claude-session-finished",
+                    "model": served,
+                    "total_cost_usd": 0.1
+                }
+            }),
+        ),
+        (
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "e1",
+                "attempt_id": "a1",
+                "result": {"result": "complete", "model": served}
+            }),
+        ),
+        (
+            EventType::TransitionDecided,
+            json!({
+                "from": "implement",
+                "result": "complete",
+                "rule_id": "IMP-OK",
+                "next": "done",
+                "severity": null,
+                "inputs": {},
+                "problem": null
+            }),
+        ),
+        (EventType::RunCompleted, json!({})),
+    ] {
+        store
+            .append_next(run, event_type, payload, None, None)
+            .unwrap();
+    }
+}
+
+/// Decision 0181: two runs of the same base recipe under different `--model`
+/// overrides (and against an unbound run of that recipe) compare with
+/// `same_recipe: true`, carry distinct `manifest.sha256` digests, surface
+/// each run's `crew` override, and report the model difference in
+/// `resolution_divergence`. A different base recipe reports `same_recipe: false`.
+fn eval_demo_manifest(file_hash: &str) -> Value {
+    json!({
+        "engine": "0.20.0",
+        "event_schema": 1,
+        "database_schema": 1,
+        "driver_protocol": 1,
+        "bundle_name": "eval-demo",
+        "files": {"bundle.json": file_hash}
+    })
+}
+
+fn eval_bound_manifest(model: &str, effort: &str, file_hash: &str) -> Value {
+    let mut m = eval_demo_manifest(file_hash);
+    let d = brokkr_core::crew::base_recipe_digest(&m, None);
+    m["crew"] = json!({
+        "base_recipe_digest": d,
+        "bindings": {
+            "implement": {"origin": "model", "models": [model], "efforts": {model: effort}}
+        }
+    });
+    m
+}
+
+fn compare_runs_json(store: &Store, a: &str, b: &str) -> Value {
+    let fa = run_facts(store, a).unwrap();
+    let fb = run_facts(store, b).unwrap();
+    value(document(a, fa, b, fb))
+}
+
+#[test]
+fn compare_treats_model_overridden_runs_of_one_recipe_as_same_recipe_with_crew_and_divergence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+
+    let unbound_manifest = eval_demo_manifest(&"a".repeat(64));
+    let base_digest = brokkr_core::crew::base_recipe_digest(&unbound_manifest, None);
+
+    seed_model_run(
+        &mut store,
+        "run-opus",
+        eval_bound_manifest("opus", "high", &"a".repeat(64)),
+        "claude-opus-5-5",
+        "opus",
+    );
+    seed_model_run(
+        &mut store,
+        "run-sonnet",
+        eval_bound_manifest("sonnet", "low", &"a".repeat(64)),
+        "claude-sonnet-5-5",
+        "sonnet",
+    );
+    seed_model_run(
+        &mut store,
+        "run-unbound",
+        unbound_manifest,
+        "claude-fable-5-2",
+        "fable",
+    );
+    seed_model_run(
+        &mut store,
+        "run-other",
+        eval_bound_manifest("opus", "high", &"b".repeat(64)),
+        "claude-opus-5-5",
+        "opus",
+    );
+
+    let pair = compare_runs_json(&store, "run-opus", "run-sonnet");
+    assert_eq!(pair["comparison"]["same_recipe"], true);
+    assert_eq!(pair["comparison"]["same_feature"], true);
+    assert_ne!(
+        pair["runs"]["run-opus"]["manifest"]["sha256"],
+        pair["runs"]["run-sonnet"]["manifest"]["sha256"]
+    );
+    assert_eq!(pair["runs"]["run-opus"]["crew"]["label"], "implement=opus");
+    assert_eq!(
+        pair["runs"]["run-opus"]["crew"]["base_recipe_digest"],
+        base_digest
+    );
+    assert_eq!(
+        pair["runs"]["run-opus"]["crew"]["bindings"]["implement"]["origin"],
+        "model"
+    );
+    assert_eq!(
+        pair["runs"]["run-sonnet"]["crew"]["label"],
+        "implement=sonnet"
+    );
+    assert_eq!(
+        pair["comparison"]["resolution_divergence"]["implement"]["a"]["model"],
+        "claude-opus-5-5"
+    );
+    assert_eq!(
+        pair["comparison"]["resolution_divergence"]["implement"]["b"]["model"],
+        "claude-sonnet-5-5"
+    );
+
+    let vs_unbound = compare_runs_json(&store, "run-opus", "run-unbound");
+    assert_eq!(vs_unbound["comparison"]["same_recipe"], true);
+    assert!(vs_unbound["runs"]["run-unbound"].get("crew").is_none());
+
+    let vs_other = compare_runs_json(&store, "run-opus", "run-other");
+    assert_eq!(vs_other["comparison"]["same_recipe"], false);
+}
+
+#[test]
+fn compare_fails_closed_when_pinned_crew_base_recipe_digest_is_stale() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+
+    let fresh = eval_bound_manifest("opus", "high", &"a".repeat(64));
+    let mut stale_a = eval_bound_manifest("opus", "high", &"a".repeat(64));
+    stale_a["files"]["@container/profile"] = json!("1".repeat(64));
+    let mut stale_b = eval_bound_manifest("sonnet", "low", &"a".repeat(64));
+    stale_b["files"]["@container/profile"] = json!("2".repeat(64));
+
+    seed_model_run(&mut store, "run-fresh", fresh, "claude-opus-5-5", "opus");
+    seed_model_run(
+        &mut store,
+        "run-stale-a",
+        stale_a,
+        "claude-opus-5-5",
+        "opus",
+    );
+    seed_model_run(
+        &mut store,
+        "run-stale-b",
+        stale_b,
+        "claude-sonnet-5-5",
+        "sonnet",
+    );
+
+    assert_eq!(
+        compare_runs_json(&store, "run-fresh", "run-stale-a")["comparison"]["same_recipe"],
+        false
+    );
+    assert_eq!(
+        compare_runs_json(&store, "run-stale-a", "run-stale-b")["comparison"]["same_recipe"],
+        false
+    );
+}

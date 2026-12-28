@@ -419,6 +419,18 @@ struct StartedManifest {
 }
 
 impl ChainManifestRecord {
+    /// Reads `chain` from a compiled run manifest; `Ok(None)` when absent, or
+    /// `Err` when the manifest is not a JSON object or `chain` is present but
+    /// fails schema deserialization (fail-closed, decision 0181).
+    pub(crate) fn of_manifest(
+        manifest: &serde_json::Value,
+    ) -> Result<Option<Self>, serde_json::Error> {
+        crate::crew::manifest_object(manifest)?
+            .get("chain")
+            .map(Self::deserialize)
+            .transpose()
+    }
+
     /// Reads `manifest.chain` from a `run/started` event payload.
     pub(crate) fn of_started(payload: &serde_json::Value) -> Option<Self> {
         StartedChain::deserialize(payload).ok()?.manifest.chain

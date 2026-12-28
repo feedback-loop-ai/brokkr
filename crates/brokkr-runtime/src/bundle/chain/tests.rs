@@ -1195,7 +1195,9 @@ fn chain_crew_partition_empty_resolved_and_personal_shelf_resolution() {
     use brokkr_core::crew::CrewBindingOrigin;
 
     use super::{partition_top_crew, resolve_stage_dir, ChainError, StageSpec};
-    use crate::bundle::crew::{CrewInput, CrewSeatSpec, ResolvedCrew, ResolvedSeatBinding};
+    use crate::bundle::crew::{
+        CrewInput, CrewSeatSpec, ResolvedCrew, ResolvedSeatBinding, SeatBindingKind,
+    };
     use crate::bundle::CompileError;
     use crate::places::{Layout, Origin, Shelves};
 
@@ -1207,13 +1209,13 @@ fn chain_crew_partition_empty_resolved_and_personal_shelf_resolution() {
         junction: None,
     };
     let dummy_binding = ResolvedSeatBinding {
-        spec: CrewSeatSpec {
+        kind: SeatBindingKind::Crew(CrewSeatSpec {
             agent: Some("smith".into()),
             models: None,
             efforts: None,
             uniform_effort: None,
             limits: None,
-        },
+        }),
         origin: CrewBindingOrigin::CliFlag,
     };
     let mut bindings = BTreeMap::new();
@@ -1599,4 +1601,57 @@ fn expand_stage_sites_handles_bare_unknown_prefix_and_specialized_instances() {
         expand_stage_sites(&stages, "build__implement"),
         vec!["build_arm1__implement", "build_arm2__implement"]
     );
+}
+
+#[test]
+fn merge_crew_overlay_refuses_model_flag_conflicting_with_stage_crew() {
+    use std::collections::BTreeMap;
+
+    use brokkr_core::crew::CrewBindingOrigin;
+
+    use super::merge_crew_overlay;
+    use crate::bundle::crew::{
+        CrewError, CrewSeatSpec, ResolvedCrew, ResolvedSeatBinding, SeatBindingKind,
+    };
+
+    let stage_base = ResolvedCrew::from_parts(
+        Some("stage-crew".into()),
+        None,
+        BTreeMap::from([(
+            "work".to_string(),
+            ResolvedSeatBinding {
+                origin: CrewBindingOrigin::CrewFile,
+                kind: SeatBindingKind::Crew(CrewSeatSpec {
+                    agent: Some("smith".into()),
+                    models: None,
+                    efforts: None,
+                    uniform_effort: None,
+                    limits: None,
+                }),
+            },
+        )]),
+    );
+    let model_same = BTreeMap::from([(
+        "work".to_string(),
+        ResolvedSeatBinding {
+            origin: CrewBindingOrigin::ModelFlag,
+            kind: SeatBindingKind::DeclaredModel("sonnet".into()),
+        },
+    )]);
+    assert!(matches!(
+        merge_crew_overlay("a", Some(stage_base.clone()), Some(&model_same)),
+        Err(CrewError::ConflictingModelAndCrew { ref seat }) if seat == "a__work"
+    ));
+    let model_disjoint = BTreeMap::from([(
+        "review".to_string(),
+        ResolvedSeatBinding {
+            origin: CrewBindingOrigin::ModelFlag,
+            kind: SeatBindingKind::DeclaredModel("fable".into()),
+        },
+    )]);
+    let merged = merge_crew_overlay("a", Some(stage_base), Some(&model_disjoint))
+        .unwrap()
+        .expect("merged stage crew");
+    assert!(merged.bindings().contains_key("work"));
+    assert!(merged.bindings().contains_key("review"));
 }

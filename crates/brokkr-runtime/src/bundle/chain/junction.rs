@@ -435,7 +435,7 @@ fn resolve_arm_crews(
                 continue;
             };
             let base = load_crew_source(raw, crews_dir, workdir)?;
-            let crew = merge_crew_overlay(Some(base), stage_overlays.get(target))
+            let crew = merge_crew_overlay(target, Some(base), stage_overlays.get(target))?
                 .expect("arm crew override produces a resolved crew");
             let key = crew.canonical_key();
             out.insert(
