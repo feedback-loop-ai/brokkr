@@ -501,7 +501,11 @@ fn a_retry_and_a_re_entry_both_resume_the_thread_the_seat_last_held() {
     for payload in started {
         let mut keys: Vec<&String> = payload.as_object().unwrap().keys().collect();
         keys.sort();
-        assert_eq!(keys, ["attempt_id", "driver", "effect_id"], "{payload}");
+        assert_eq!(
+            keys,
+            ["agents_md", "attempt_id", "driver", "effect_id"],
+            "{payload}"
+        );
     }
     assert_eq!(
         fold(&events).unwrap().run.status(),

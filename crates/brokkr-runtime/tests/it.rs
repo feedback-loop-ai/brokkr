@@ -28,6 +28,7 @@ mod synthetic_mcp;
 mod witnesses;
 
 mod adoption;
+mod agents_md_visibility;
 mod anchor_test;
 mod approval_gate;
 mod budgets;

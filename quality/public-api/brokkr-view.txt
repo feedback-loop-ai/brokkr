@@ -445,6 +445,11 @@ pub brokkr_view::Activity::target_full: core::option::Option<alloc::string::Stri
 pub brokkr_view::Activity::target_short: core::option::Option<alloc::string::String>
 pub brokkr_view::Activity::text: alloc::string::String
 pub brokkr_view::Activity::tool: core::option::Option<alloc::string::String>
+pub struct brokkr_view::AgentsMdCell
+pub brokkr_view::AgentsMdCell::bytes: core::option::Option<usize>
+pub brokkr_view::AgentsMdCell::sha256: core::option::Option<alloc::string::String>
+pub brokkr_view::AgentsMdCell::status: brokkr_core::agents_md::AgentsMdStatus
+pub brokkr_view::AgentsMdCell::text: alloc::string::String
 pub struct brokkr_view::Analytics
 pub brokkr_view::Analytics::from: alloc::string::String
 pub brokkr_view::Analytics::gate_reads: core::option::Option<brokkr_view::gate_reads::GateReadSummary>
@@ -738,6 +743,7 @@ pub brokkr_view::ParkFact::realm: alloc::string::String
 pub brokkr_view::ParkFact::run: alloc::string::String
 pub struct brokkr_view::Participant
 pub brokkr_view::Participant::activity: brokkr_view::Activity
+pub brokkr_view::Participant::agents_md: core::option::Option<brokkr_view::AgentsMdCell>
 pub brokkr_view::Participant::attempts: u64
 pub brokkr_view::Participant::carried_from: core::option::Option<brokkr_view::CarriedFrom>
 pub brokkr_view::Participant::checkpoints: alloc::vec::Vec<brokkr_view::CheckpointRow>

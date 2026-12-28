@@ -191,7 +191,10 @@ impl Engine {
             gate: seat.body.selected_is_gate(strategy, seat.has_gate()),
             events,
         };
-        let (selection, started) = self.plan_attempt(&at, &mut input, carry, &failures)?;
+        let Some((selection, started)) = self.plan_attempt(&at, &mut input, carry, &failures)?
+        else {
+            return Ok(());
+        };
         let protected = self.bundle.is_protected_phase(&phase);
         let snapshot_cfg = self.verify_snapshot_for(&phase);
         self.active_gate_read = gate_read_plan
@@ -521,7 +524,7 @@ impl Engine {
         Ok(true)
     }
 
-    fn refuse_dispatch_precondition(
+    pub(super) fn refuse_dispatch_precondition(
         &mut self,
         effect_id: &str,
         reason: &str,
@@ -620,7 +623,7 @@ impl Engine {
         input: &mut Value,
         carry: Option<CarryPlan>,
         failures: &ChainFailures,
-    ) -> Result<(Selection, Value), EngineError> {
+    ) -> Result<Option<(Selection, Value)>, EngineError> {
         let driver_label = driver_label(at.body);
         // Which link of each agent's chain runs this attempt, decided
         // from journaled facts before anything spawns. The existing
@@ -628,6 +631,10 @@ impl Engine {
         // channel, and five consumers plus the engine would otherwise
         // have to parse a packed grammar to make a control decision.
         let (mut selection, provenance, chains) = select_candidates(failures, at.body);
+        let Some(agents_md) = super::agents_md::prepare_dispatch(self, at, &selection, input)?
+        else {
+            return Ok(None);
+        };
         // The delivery door is a spawn-time fact of the selected link
         // (decision 0046 ruling 4): it rides the input the driver reads,
         // beside the journal path a ship seat receives, and outside the
@@ -692,7 +699,8 @@ impl Engine {
         }
         selection.carry = carry;
         super::kept_sessions::record_sites(&selection, &mut started);
-        Ok((selection, started))
+        agents_md.stamp_started(&mut started);
+        Ok(Some((selection, started)))
     }
 
     /// Run the attempt's selected body: a panel's members, a sequence's

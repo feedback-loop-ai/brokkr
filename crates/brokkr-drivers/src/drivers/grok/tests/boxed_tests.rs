@@ -182,10 +182,9 @@ fn grok_boxed_launch_stages_agent_file_without_hook_and_drops_always_approve() {
         .argv
         .windows(2)
         .any(|w| w == ["--allow", "MCPTool(brokkr__*)"]));
-    assert!(plan
-        .argv
-        .iter()
-        .any(|arg| arg == "--rules=Stay inside the box."));
+    // Decision 0187: boxed grok receives AGENTS.md through the unified seat prompt,
+    // never via a driver-read `--rules=` flag.
+    assert!(!plan.argv.iter().any(|arg| arg.starts_with("--rules")));
 
     let agent_idx = plan.argv.iter().position(|arg| arg == "--agent").unwrap();
     let agent_path = Path::new(&plan.argv[agent_idx + 1]);
@@ -709,32 +708,17 @@ pub(super) const BOXED_STREAM_RECORDINGS: &[(&str, &str)] = &[
 ];
 
 pub(super) fn boxed_probe_argv_spec() -> SeatArgvSpec {
-    let without_rules = launch::boxed_command(
+    let argv = launch::boxed_command(
         "grok",
         "/work",
         Path::new("/prompt"),
         Path::new("/agent.md"),
         default_pin(),
         "high",
-        None,
-    );
-    let with_rules = launch::boxed_command(
-        "grok",
-        "/work",
-        Path::new("/prompt"),
-        Path::new("/agent.md"),
-        default_pin(),
-        "high",
-        Some("rules"),
     );
     let (mut required_value_flags, required_bool_flags, mut fixed_values) =
-        extract_builder_flags(&without_rules);
-    let (all_value_flags, all_bool_flags, _) = extract_builder_flags(&with_rules);
-    assert_eq!(required_bool_flags, all_bool_flags);
-    let mut optional_value_flags: BTreeSet<String> = all_value_flags
-        .difference(&required_value_flags)
-        .cloned()
-        .collect();
+        extract_builder_flags(&argv);
+    let mut optional_value_flags: BTreeSet<String> = BTreeSet::new();
     for lab_omitted in ["--cwd", "--reasoning-effort"] {
         assert!(required_value_flags.remove(lab_omitted));
         optional_value_flags.insert(lab_omitted.into());

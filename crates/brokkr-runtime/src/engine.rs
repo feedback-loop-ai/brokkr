@@ -58,6 +58,7 @@ use std::path::Path;
 #[cfg(test)]
 use std::process::Command;
 
+mod agents_md;
 mod approval;
 pub mod artifacts;
 pub(crate) mod boxed;

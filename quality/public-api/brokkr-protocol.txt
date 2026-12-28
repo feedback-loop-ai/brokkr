@@ -214,6 +214,7 @@ pub struct brokkr_protocol::adapter_data::UnmeasuredResume
 impl core::fmt::Display for brokkr_protocol::adapter_data::UnmeasuredResume
 pub fn brokkr_protocol::adapter_data::UnmeasuredResume::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub const brokkr_protocol::adapter_data::ACCESS: &str
+pub const brokkr_protocol::adapter_data::AGENTS_MD_TEXT: &str
 pub const brokkr_protocol::adapter_data::AGY_CONVERSATIONS_DIR: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::ATTEMPT_DEADLINE_MONO_MS: &str

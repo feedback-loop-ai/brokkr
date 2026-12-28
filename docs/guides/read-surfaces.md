@@ -641,16 +641,19 @@ seats
   participant status    attempts turns cost tokens model          boundary       effort         activity
   intake      succeeded 1        —     —    —      not reported   not applicable not reported
     transcript  claude-session · — · home …
+    agents.md  none
     intake · selected sonnet via claude
     effort pinned high · applied not reported (configuration)
   implement   succeeded 1        —     —    —      not reported   not applicable not reported
     transcript  claude-session · — · home …
+    agents.md  none
     implementer · selected opus via claude
     effort pinned high · applied not reported (configuration)
   verify      succeeded 1        —     —    —      not applicable … not applicable
     transcript  none
   review      succeeded 1        —     —    —      not reported   not applicable not reported
     transcript  claude-session · — · home …
+    agents.md  none
     reviewer · selected fable via claude
     effort pinned high · applied not reported (configuration)
   ship        succeeded 1        —     —    —      not applicable … not applicable
