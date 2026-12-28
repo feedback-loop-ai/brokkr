@@ -361,13 +361,7 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/corpus/routes.rs",
-        "converging",
-        "create_dir(",
-        "test-support corpus fixture code, never a run state's folder",
-    ),
-    (
-        "brokkr-hands/src/hands/git/corpus/routes.rs",
-        "converging_late",
+        "converging_base",
         "create_dir(",
         "test-support corpus fixture code, never a run state's folder",
     ),
