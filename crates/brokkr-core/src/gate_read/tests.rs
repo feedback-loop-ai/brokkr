@@ -1174,7 +1174,7 @@ fn the_return_threshold_uses_the_lowest_backward_severity_rule() {
     use crate::policy::{Machine, Severity};
     let mut table = json!({
         "schema": "forge.phase-machine/v2",
-        "phases": ["implement", "correctness", "done"],
+        "phases": ["implement", "correctness", "ship", "done"],
         "initial": "implement",
         "terminal": ["done"],
         "rules": [
@@ -1183,8 +1183,9 @@ fn the_return_threshold_uses_the_lowest_backward_severity_rule() {
                 "when":{"max_residual_severity_above":"high"}},
             {"id":"SOFT", "from":"correctness", "result":"residual", "next":"implement", "reason":"soft",
                 "when":{"max_residual_severity_above":"low"}},
-            {"id":"FORWARD", "from":"correctness", "result":"clean", "next":"done", "reason":"continue",
+            {"id":"FORWARD", "from":"correctness", "result":"clean", "next":"ship", "reason":"advance",
                 "when":{"max_residual_severity_above":"none"}},
+            {"id":"SHIP", "from":"ship", "result":"done", "next":"done", "reason":"done"},
             {"id":"TERMINAL", "from":"correctness", "result":"clean", "next":"done", "reason":"done"}
         ]
     });
@@ -1250,4 +1251,63 @@ fn full_plan_place_findings_is_noop_and_record_validates_all_triggers_and_empty_
         GateReadRecord::read(&empty_path_delta),
         Err(GateReadRecordError::Shape(_))
     ));
+}
+
+#[test]
+fn delta_base_non_blocking_carries_and_record_carried_field_serialization() {
+    use crate::policy::Severity;
+
+    let (prior, _) = prior_with_finding();
+    assert_eq!(prior.delta_base(), Some(HEAD_A));
+    let unkeyed = PriorGateVerdict {
+        has_covered: false,
+        ..prior.clone()
+    };
+    assert_eq!(unkeyed.delta_base(), None);
+
+    let low = PriorGateVerdict {
+        findings: vec![sample_finding("low-carry", "src/lib.rs", "low", false)],
+        ..prior
+    };
+    let base_plan = plan_gate_read(
+        &delta_policy(None, &[]),
+        Some(&low),
+        GitDiffObservation::Delta {
+            current_head: HEAD_B.into(),
+            changed_files: vec!["src/other.rs".into()],
+            patch: PatchObservation::Complete,
+        },
+    );
+
+    let carried_outside = base_plan
+        .clone()
+        .place_findings(Some(Severity::Medium), |_| FindingPlacement::Outside {
+            translated_line: 42u64.try_into().unwrap(),
+        });
+    assert_eq!(carried_outside.to_record().trigger(), None);
+    let outside_json = serde_json::to_value(carried_outside.to_record()).unwrap();
+    assert_eq!(
+        outside_json["carried_findings"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(outside_json["carried_findings"][0]["line"], 42);
+
+    let carried_unplaceable = base_plan
+        .clone()
+        .place_findings(Some(Severity::Medium), |_| FindingPlacement::Unplaceable);
+    assert_eq!(carried_unplaceable.to_record().trigger(), None);
+    let unplaceable_json = serde_json::to_value(carried_unplaceable.to_record()).unwrap();
+    assert_eq!(
+        unplaceable_json["carried_findings"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(unplaceable_json["carried_findings"][0]["line"].is_null());
+
+    let kept_inside =
+        base_plan.place_findings(Some(Severity::Medium), |_| FindingPlacement::Inside);
+    let inside_json = serde_json::to_value(kept_inside.to_record()).unwrap();
+    assert!(inside_json.get("carried_findings").is_none());
 }
