@@ -212,14 +212,17 @@ pub(super) fn step_driver_input(
         "context": context,
     });
     // Exhaustive on purpose: a new step kind must decide its own tail.
-    let carries_spec_dialect = match kind {
+    let is_model = match kind {
         StepInputKind::Model => true,
         StepInputKind::Dialect => false,
     };
-    if carries_spec_dialect && !seat_input["spec_dialect"].is_null() {
+    if is_model && !seat_input["spec_dialect"].is_null() {
         input["spec_dialect"] = seat_input["spec_dialect"].clone();
     }
     super::gate_read::forward_input(&mut input, seat_input);
+    if is_model {
+        super::agents_md::forward_input(&mut input, seat_input);
+    }
     copy_secret_binding_facts(&mut input, seat_input);
     if !seat_input["scratch_dir"].is_null() {
         input["scratch_dir"] = seat_input["scratch_dir"].clone();
@@ -417,7 +420,8 @@ impl Engine {
         command: &[String],
     ) -> Result<StepRun, EngineError> {
         let site = Some(at.step.name.clone());
-        let input = run.driver_input(at, &at.meta["role_path"], StepInputKind::Model);
+        let mut input = run.driver_input(at, &at.meta["role_path"], StepInputKind::Model);
+        super::agents_md::strip_if_exec(&mut input, super::argv_for(run.selection, &site, command));
         let gate = at.step.class == SeatClass::Gate;
         let composition = StepComposition {
             label: &at.label,

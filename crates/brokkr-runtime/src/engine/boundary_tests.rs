@@ -4111,7 +4111,7 @@ fn a_plain_attempt_emits_the_original_started_payload() {
         .iter()
         .find(|event| event.event_type == EventType::EffectStarted)
         .unwrap();
-    let expected = json!({"effect_id":"effect", "attempt_id":started.payload["attempt_id"], "driver":"missing-driver"});
+    let expected = json!({"effect_id":"effect", "attempt_id":started.payload["attempt_id"], "driver":"missing-driver", "agents_md":{"status":"absent"}});
     assert_eq!(
         serde_json::to_vec(&started.payload).unwrap(),
         serde_json::to_vec(&expected).unwrap()

@@ -1,5 +1,47 @@
 # produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
 pub mod brokkr_core
+pub mod brokkr_core::agents_md
+pub enum brokkr_core::agents_md::AgentsMdContentError
+pub brokkr_core::agents_md::AgentsMdContentError::InvalidUtf8
+pub brokkr_core::agents_md::AgentsMdContentError::NulByte
+pub brokkr_core::agents_md::AgentsMdContentError::TooLarge
+pub brokkr_core::agents_md::AgentsMdContentError::TooLarge::limit: usize
+pub enum brokkr_core::agents_md::AgentsMdRecord
+pub brokkr_core::agents_md::AgentsMdRecord::Absent
+pub brokkr_core::agents_md::AgentsMdRecord::Present(brokkr_core::agents_md::AgentsMdPresent)
+pub enum brokkr_core::agents_md::AgentsMdRecordError
+pub brokkr_core::agents_md::AgentsMdRecordError::ExceedsLimit
+pub brokkr_core::agents_md::AgentsMdRecordError::ExceedsLimit::bytes: usize
+pub brokkr_core::agents_md::AgentsMdRecordError::ExceedsLimit::limit: usize
+pub brokkr_core::agents_md::AgentsMdRecordError::FieldsOnAbsent
+pub brokkr_core::agents_md::AgentsMdRecordError::IncompletePresent
+pub brokkr_core::agents_md::AgentsMdRecordError::InvalidDigest
+pub brokkr_core::agents_md::AgentsMdRecordError::InvalidSites
+pub brokkr_core::agents_md::AgentsMdRecordError::Shape(alloc::string::String)
+pub brokkr_core::agents_md::AgentsMdRecordError::SitesWithoutRecord
+pub enum brokkr_core::agents_md::AgentsMdStatus
+pub brokkr_core::agents_md::AgentsMdStatus::Absent
+pub brokkr_core::agents_md::AgentsMdStatus::Present
+pub struct brokkr_core::agents_md::AgentsMdAttempt
+impl brokkr_core::agents_md::AgentsMdAttempt
+pub fn brokkr_core::agents_md::AgentsMdAttempt::applies_to_member(&self, &str) -> bool
+pub fn brokkr_core::agents_md::AgentsMdAttempt::record(&self) -> &brokkr_core::agents_md::AgentsMdRecord
+pub struct brokkr_core::agents_md::AgentsMdDocument
+impl brokkr_core::agents_md::AgentsMdDocument
+pub fn brokkr_core::agents_md::AgentsMdDocument::record(&self) -> brokkr_core::agents_md::AgentsMdRecord
+pub fn brokkr_core::agents_md::AgentsMdDocument::text(&self) -> &str
+pub struct brokkr_core::agents_md::AgentsMdPresent
+impl brokkr_core::agents_md::AgentsMdPresent
+pub fn brokkr_core::agents_md::AgentsMdPresent::bytes(&self) -> usize
+pub fn brokkr_core::agents_md::AgentsMdPresent::new(alloc::string::String, usize) -> core::result::Result<Self, brokkr_core::agents_md::AgentsMdRecordError>
+pub fn brokkr_core::agents_md::AgentsMdPresent::sha256(&self) -> &str
+pub fn brokkr_core::agents_md::AgentsMdPresent::short_digest(&self) -> &str
+pub const brokkr_core::agents_md::FILENAME: &str
+pub const brokkr_core::agents_md::MAX_BYTES: usize
+pub const brokkr_core::agents_md::SITES_FIELD: &str
+pub fn brokkr_core::agents_md::attempt_of(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_core::agents_md::AgentsMdAttempt>, brokkr_core::agents_md::AgentsMdRecordError>
+pub fn brokkr_core::agents_md::record_of(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_core::agents_md::AgentsMdRecord>, brokkr_core::agents_md::AgentsMdRecordError>
+pub fn brokkr_core::agents_md::validate_bytes(&[u8]) -> core::result::Result<brokkr_core::agents_md::AgentsMdDocument, brokkr_core::agents_md::AgentsMdContentError>
 pub mod brokkr_core::approval
 pub enum brokkr_core::approval::ApprovalAction
 pub brokkr_core::approval::ApprovalAction::CapabilityActivation

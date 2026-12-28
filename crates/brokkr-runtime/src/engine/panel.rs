@@ -287,6 +287,8 @@ impl Engine {
                 self.marks()
                     .member_dialect(&member.name, seat_input, &mut input);
                 super::gate_read::forward_input(&mut input, seat_input);
+                let command = argv_for(selection, &site, &member.command);
+                super::agents_md::forward_if_receiving(&mut input, seat_input, command);
                 copy_secret_binding_facts(&mut input, seat_input);
                 self.marks()
                     .site(&label, gate, selection.get(&site), &mut input);
@@ -295,7 +297,7 @@ impl Engine {
                     Some(&label),
                     ids,
                     gate,
-                    argv_for(selection, &site, &member.command).to_vec(),
+                    command.to_vec(),
                     hands.as_ref(),
                     selection.get(&site),
                     input["result_path"].as_str().unwrap_or_default(),

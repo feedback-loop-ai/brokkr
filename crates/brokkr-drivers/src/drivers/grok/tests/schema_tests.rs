@@ -523,33 +523,18 @@ pub(super) fn extract_builder_flags(
 
 /// Derive the exact seat flag set from the production launch builder (G4, E1, F1).
 fn seat_argv_spec() -> SeatArgvSpec {
-    let without_rules = launch::command(
+    let argv = launch::command(
         "grok",
         "/work",
         Path::new("/prompt"),
         default_pin(),
         "high",
         None,
-        None,
     );
-    let with_rules = launch::command(
-        "grok",
-        "/work",
-        Path::new("/prompt"),
-        default_pin(),
-        "high",
-        Some("rules"),
-        None,
-    );
-    let (required_value_flags, required_bool_flags, fixed_values) =
-        extract_builder_flags(&without_rules);
-    let (all_value_flags, all_bool_flags, all_fixed_values) = extract_builder_flags(&with_rules);
-    assert_eq!(required_bool_flags, all_bool_flags);
-    assert_eq!(fixed_values, all_fixed_values);
-    let optional_value_flags = all_value_flags
-        .difference(&required_value_flags)
-        .cloned()
-        .collect();
+    let (required_value_flags, required_bool_flags, fixed_values) = extract_builder_flags(&argv);
+    // Historical 1.0.106 seat recordings passed `--rules`; decision 0187
+    // delivers AGENTS.md through the unified engine seat prompt instead.
+    let optional_value_flags = BTreeSet::from(["--rules".to_string()]);
     SeatArgvSpec {
         required_value_flags,
         optional_value_flags,

@@ -531,6 +531,12 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
                 &format!("    gate read  {}", Safe::new(&gate_read.text).as_str()),
             );
         }
+        if let Some(agents_md) = &part.agents_md {
+            push_line(
+                &mut out,
+                &format!("    agents.md  {}", Safe::new(&agents_md.text).as_str()),
+            );
+        }
         // Which agent resolution selected this seat (decision 0016).
         // The sentence comes from the single
         // derivation; this surface only indents it.
@@ -773,5 +779,7 @@ pub(crate) fn shell_word(text: &str) -> String {
     }
 }
 
+#[cfg(test)]
+pub(crate) mod agents_md_tests;
 #[cfg(test)]
 pub(crate) mod tests;

@@ -85,6 +85,10 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
 /// Private driver input carrying the engine-owned home for this site's kept sessions.
 pub const KEPT_SESSION_HOME: &str = "kept_session_home";
 
+/// Private driver input carrying the engine-verified text of `<workdir>/AGENTS.md`
+/// for every harness (decision 0181).
+pub const AGENTS_MD_TEXT: &str = "agents_md_text";
+
 /// Private driver input carrying the engine watchdog's absolute monotonic
 /// deadline in milliseconds (`CLOCK_MONOTONIC`), delivered only to the
 /// `opencode` driver in `Start.input` so its bounded subcommands share the

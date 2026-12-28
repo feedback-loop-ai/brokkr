@@ -129,8 +129,9 @@ fn launch_with_grants_and_instructions() {
     .unwrap();
     assert_argv(&launch);
     assert_environment(&launch);
+    // Decision 0187: AGENTS.md is delivered via the engine seat prompt, not
+    // opencode's per-driver instructions path, even when AGENTS.md exists in workdir.
     let mut expected = golden_config();
-    expected["instructions"] = json!([instructions]);
     expected["permission"]["shell"]["cargo *"] = json!("allow");
     expected["permission"]["shell"]["gh pr view *"] = json!("allow");
     assert_eq!(config(&launch), expected);

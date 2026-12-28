@@ -15,6 +15,10 @@ impl CarriedEntry {
             attempt_id: attempt_id.to_string(),
         }
     }
+
+    pub(super) fn attempt_id(&self) -> &str {
+        &self.attempt_id
+    }
 }
 
 /// The attempt where a carried verdict settled, and its place among the phase's attempts.
