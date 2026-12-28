@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::{parse_strict, sha256_bytes};
 use brokkr_core::chain::{ChainManifestRecord, JunctionSelection, RecipeOutline, StageIndex};
+use brokkr_core::crew::CrewBindingOrigin;
 use brokkr_core::policy::STAGE_SEPARATOR;
 use serde::Deserialize;
 use serde_json::Value;
@@ -477,18 +478,19 @@ pub(super) fn load_crew_source(
     let source = CrewSource::parse(raw)?;
     let req = CrewRequest {
         crew: Some(source),
-        seats: BTreeMap::new(),
+        ..CrewRequest::default()
     };
     Ok(ResolvedCrew::load(&req, crews_dir, workdir)?)
 }
 
 pub(super) fn merge_crew_overlay(
+    stage_id: &str,
     base: Option<ResolvedCrew>,
     overlay: Option<&BTreeMap<String, ResolvedSeatBinding>>,
-) -> Option<ResolvedCrew> {
+) -> Result<Option<ResolvedCrew>, CrewError> {
     let overlay_empty = overlay.is_none_or(BTreeMap::is_empty);
     if base.is_none() && overlay_empty {
-        return None;
+        return Ok(None);
     }
     let mut merged = base
         .as_ref()
@@ -496,12 +498,17 @@ pub(super) fn merge_crew_overlay(
         .unwrap_or_default();
     if let Some(overlay) = overlay {
         for (site, binding) in overlay {
+            if binding.origin == CrewBindingOrigin::ModelFlag && merged.contains_key(site) {
+                return Err(CrewError::ConflictingModelAndCrew {
+                    seat: brokkr_core::policy::stage_prefixed(stage_id, site),
+                });
+            }
             merged.insert(site.clone(), binding.clone());
         }
     }
     let name = base.as_ref().and_then(|b| b.name().map(str::to_string));
     let source = base.as_ref().and_then(|b| b.source().cloned());
-    Some(ResolvedCrew::from_parts(name, source, merged))
+    Ok(Some(ResolvedCrew::from_parts(name, source, merged)))
 }
 
 pub(super) fn build_stage_crew(
@@ -515,7 +522,7 @@ pub(super) fn build_stage_crew(
         .as_deref()
         .map(|raw| load_crew_source(raw, crews_dir, workdir))
         .transpose()?;
-    Ok(merge_crew_overlay(base, overlay))
+    Ok(merge_crew_overlay(&stage.id, base, overlay)?)
 }
 
 fn refuse_unmatched_top_crew(

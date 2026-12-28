@@ -122,14 +122,16 @@ pub(super) fn new_run(workspace: &Path, args: LaunchArgs) -> Result<(LaunchReque
     Ok((request, new))
 }
 
-/// Parse `--crew` and `--seat` flags, resolving any explicit crew path
-/// against the directory where it was typed (`layout.typed`).
+/// Parse `--crew`, `--seat`, and `--model` flags, resolving any explicit crew
+/// path against the directory where it was typed (`layout.typed`).
 pub(super) fn parse_crew(
     layout: &Layout,
     crew: Option<&str>,
     seats: &[String],
+    models: &[String],
 ) -> Result<Option<brokkr_runtime::bundle::CrewRequest>> {
-    let Some(mut request) = brokkr_runtime::bundle::CrewRequest::from_cli(crew, seats)? else {
+    let Some(mut request) = brokkr_runtime::bundle::CrewRequest::from_cli(crew, seats, models)?
+    else {
         return Ok(None);
     };
     if let Some(brokkr_runtime::bundle::CrewSource::Path(path)) = request.crew {
@@ -175,6 +177,7 @@ fn request(
         secrets_file,
         crew,
         seat,
+        model,
     }: DeliveryArgs,
     (journal, escape): (PathBuf, bool),
     repo: Option<PathBuf>,
@@ -185,7 +188,7 @@ fn request(
     // selects is the one the bundle composes across too (ruling 3).
     let (project, shelf) = layout.selecting(typed(recipes_dir));
     let recipes_dir = recipes::personal::holding(recipe.as_deref(), project)?;
-    let crew = parse_crew(layout, crew.as_deref(), &seat)?;
+    let crew = parse_crew(layout, crew.as_deref(), &seat, &model)?;
     Ok(LaunchRequest {
         workspace: layout.workspace(),
         bundle: recipes::source(typed(bundle), recipe, recipes_dir, || layout.bundle())?,

@@ -446,6 +446,7 @@ fn port_resume_on_a_terminal_opens_port_view_unless_no_view() {
                     secrets_file: Some(dir.path().join("secrets.env")),
                     crew: None,
                     seat: Vec::new(),
+                    model: Vec::new(),
                 },
                 journal: crate::JournalArgs {
                     realms: None,

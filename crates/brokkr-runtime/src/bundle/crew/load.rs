@@ -15,38 +15,78 @@ use super::{CrewError, CrewRequest, CrewSeatSpec, CrewSource, DEFAULT_CREWS_DIR}
 use crate::agents::crew::CrewAgentOverlay;
 use crate::agents::{valid_name, NAME_GRAMMAR};
 
+/// What a resolved seat binding applies: a full crew spec or a bounded
+/// declared-model pin (decision 0136; decision 0181).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum SeatBindingKind {
+    Crew(CrewSeatSpec),
+    DeclaredModel(String),
+}
+
 /// One merged binding ready for `SiteCompiler`, carrying its origin.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ResolvedSeatBinding {
     pub(crate) origin: CrewBindingOrigin,
-    pub(crate) spec: CrewSeatSpec,
+    pub(crate) kind: SeatBindingKind,
 }
 
 impl ResolvedSeatBinding {
+    pub(crate) fn binds_execution(&self) -> bool {
+        match &self.kind {
+            SeatBindingKind::Crew(spec) => spec.binds_execution(),
+            SeatBindingKind::DeclaredModel(_) => true,
+        }
+    }
+
+    pub(crate) fn agent(&self) -> Option<&str> {
+        match &self.kind {
+            SeatBindingKind::Crew(spec) => spec.agent.as_deref(),
+            SeatBindingKind::DeclaredModel(_) => None,
+        }
+    }
+
     pub(crate) fn agent_overlay(&self) -> CrewAgentOverlay {
-        CrewAgentOverlay {
-            models: self.spec.models.clone(),
-            efforts: self.spec.efforts.clone(),
-            uniform_effort: self.spec.uniform_effort.clone(),
+        match &self.kind {
+            SeatBindingKind::Crew(spec) => CrewAgentOverlay::CrewReplace {
+                models: spec.models.clone(),
+                efforts: spec.efforts.clone(),
+                uniform_effort: spec.uniform_effort.clone(),
+            },
+            SeatBindingKind::DeclaredModel(model) => CrewAgentOverlay::DeclaredModel(model.clone()),
         }
     }
 
     pub(crate) fn limits(&self) -> Option<brokkr_core::crew::CrewLimits> {
-        self.spec.limits
+        match &self.kind {
+            SeatBindingKind::Crew(spec) => spec.limits,
+            SeatBindingKind::DeclaredModel(_) => None,
+        }
     }
 
     fn to_record(&self, resolved_efforts: Option<&BTreeMap<String, String>>) -> CrewBindingRecord {
-        let efforts = match (&self.spec.efforts, &self.spec.uniform_effort) {
-            (Some(map), _) => Some(map.clone()),
-            (None, Some(_)) => resolved_efforts.cloned(),
-            (None, None) => None,
-        };
-        CrewBindingRecord {
-            origin: self.origin,
-            agent: self.spec.agent.clone(),
-            models: self.spec.models.clone(),
-            efforts,
-            limits: self.spec.limits,
+        match &self.kind {
+            SeatBindingKind::Crew(spec) => {
+                let efforts = match (&spec.efforts, &spec.uniform_effort) {
+                    (Some(map), _) => Some(map.clone()),
+                    (None, Some(_)) => resolved_efforts.cloned(),
+                    (None, None) => None,
+                };
+                CrewBindingRecord {
+                    origin: self.origin,
+                    agent: spec.agent.clone(),
+                    models: spec.models.clone(),
+                    efforts,
+                    limits: spec.limits,
+                }
+            }
+            SeatBindingKind::DeclaredModel(model) => CrewBindingRecord {
+                origin: self.origin,
+                agent: None,
+                models: Some(vec![model.clone()]),
+                efforts: resolved_efforts.filter(|m| !m.is_empty()).cloned(),
+                limits: None,
+            },
         }
     }
 }
@@ -82,7 +122,7 @@ impl ResolvedCrew {
                     site,
                     ResolvedSeatBinding {
                         origin: CrewBindingOrigin::CrewFile,
-                        spec,
+                        kind: SeatBindingKind::Crew(spec),
                     },
                 );
             }
@@ -97,7 +137,25 @@ impl ResolvedCrew {
                 site.clone(),
                 ResolvedSeatBinding {
                     origin: CrewBindingOrigin::CliFlag,
-                    spec: spec.clone(),
+                    kind: SeatBindingKind::Crew(spec.clone()),
+                },
+            );
+        }
+
+        for (site, model) in &request.models {
+            if request.seats.contains_key(site) {
+                return Err(CrewError::ConflictingModelAndSeatFlag { seat: site.clone() });
+            }
+            if bindings.contains_key(site) {
+                return Err(CrewError::ConflictingModelAndCrew { seat: site.clone() });
+            }
+            parse::validate_model_site_address(site, site)?;
+            parse::validate_model_name(model, model)?;
+            bindings.insert(
+                site.clone(),
+                ResolvedSeatBinding {
+                    origin: CrewBindingOrigin::ModelFlag,
+                    kind: SeatBindingKind::DeclaredModel(model.clone()),
                 },
             );
         }
@@ -347,7 +405,7 @@ pub(crate) fn manifest_diff(pinned: &Value, current: &Value) -> Option<String> {
     match (pinned.get("crew"), current.get("crew")) {
         (Some(was), None) => Some(format!(
             "crew differs: the run pinned crew '{}' and the bundle compiled with no crew — \
-             resume with the same --crew/--seat flags the run started with",
+             resume with the same --crew/--seat/--model flags the run started with",
             describe(was)
         )),
         (None, Some(now)) => Some(format!(

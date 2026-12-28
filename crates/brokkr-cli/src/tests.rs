@@ -455,11 +455,8 @@ pub(crate) fn read_at(db: &std::path::Path, json: bool) -> ReadViewArgs {
 pub(crate) fn bundled(bundle: std::path::PathBuf) -> DeliveryArgs {
     DeliveryArgs {
         bundle: Some(bundle),
-        recipe: None,
         recipes_dir: Some(workspace().join("recipes")),
-        secrets_file: None,
-        crew: None,
-        seat: Vec::new(),
+        ..DeliveryArgs::default()
     }
 }
 

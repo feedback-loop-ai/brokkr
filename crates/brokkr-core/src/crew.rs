@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::canonical::sha256_hex;
+use crate::chain::{ChainManifestRecord, JunctionTarget, StageJunctionRecord};
 use crate::envelope::EventEnvelope;
 use crate::summary::cut;
 
@@ -70,7 +72,8 @@ pub struct CrewFileOrigin {
     pub sha256: String,
 }
 
-/// Where a resolved seat binding came from (decision 0136 ruling 5).
+/// Where a resolved seat binding came from (decision 0136 ruling 5;
+/// decision 0181).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CrewBindingOrigin {
     /// Supplied by a `--crew` file.
@@ -79,6 +82,9 @@ pub enum CrewBindingOrigin {
     /// Supplied by a `--seat` CLI flag (replaces any `--crew` binding for the same site).
     #[serde(rename = "cli")]
     CliFlag,
+    /// Supplied by a `--model` CLI flag (bounded to the seat agent's declared models).
+    #[serde(rename = "model")]
+    ModelFlag,
 }
 
 /// Execution limits bound by a crew entry (mirrors `brokkr_runtime::bundle::Limits`).
@@ -149,7 +155,25 @@ struct StartedManifest {
     crew: Option<CrewManifestRecord>,
 }
 
+pub(crate) fn manifest_object(
+    manifest: &serde_json::Value,
+) -> Result<&serde_json::Map<String, serde_json::Value>, serde_json::Error> {
+    manifest
+        .as_object()
+        .ok_or_else(|| serde::de::Error::custom("manifest must be a JSON object"))
+}
+
 impl CrewManifestRecord {
+    /// Reads `crew` from a compiled run manifest; `Ok(None)` for unbound runs,
+    /// or `Err` when the manifest is not a JSON object or `crew` is present
+    /// but fails schema deserialization (fail-closed, decision 0181).
+    pub fn of_manifest(manifest: &serde_json::Value) -> Result<Option<Self>, serde_json::Error> {
+        manifest_object(manifest)?
+            .get("crew")
+            .map(Self::deserialize)
+            .transpose()
+    }
+
     /// Reads `manifest.crew` from a `run/started` event payload.
     pub(crate) fn of_started(payload: &serde_json::Value) -> Option<Self> {
         StartedCrew::deserialize(payload).ok()?.manifest.crew
@@ -168,7 +192,7 @@ impl CrewManifestRecord {
             let cli_seats: Vec<&str> = self
                 .bindings
                 .iter()
-                .filter(|(_, b)| b.origin == CrewBindingOrigin::CliFlag)
+                .filter(|(_, b)| b.origin != CrewBindingOrigin::CrewFile)
                 .map(|(seat, _)| seat.as_str())
                 .collect();
             return match cli_seats.as_slice() {
@@ -182,6 +206,180 @@ impl CrewManifestRecord {
             .map(|(seat, binding)| format!("{seat}={}", binding.short_spec()))
             .collect::<Vec<_>>()
             .join(", ")
+    }
+}
+
+/// Compute the structural base recipe digest from an assembled manifest
+/// (independent of launch-time crew or model overrides; decision 0136 ruling 7,
+/// decision 0181). For chain manifests, includes each stage's base identity so
+/// nested base edits move the digest.
+pub fn base_recipe_digest(
+    manifest: &serde_json::Value,
+    chain: Option<&ChainManifestRecord>,
+) -> String {
+    let mut base = serde_json::json!({
+        "engine": manifest["engine"],
+        "event_schema": manifest["event_schema"],
+        "database_schema": manifest["database_schema"],
+        "driver_protocol": manifest["driver_protocol"],
+        "bundle_name": manifest["bundle_name"],
+        "files": manifest["files"],
+    });
+    if let Some(chain) = chain {
+        let stages: Vec<serde_json::Value> = chain
+            .stages
+            .iter()
+            .map(|stage| {
+                let mut entry = serde_json::json!({
+                    "id": stage.id,
+                    "recipe": stage.recipe,
+                    "base_recipe_digest": stage.base_recipe_digest,
+                    "continue_on": stage.continue_on,
+                });
+                if let Some(junction) = &stage.junction {
+                    entry["junction"] = junction_base_structure(junction);
+                }
+                entry
+            })
+            .collect();
+        base["chain_base"] = serde_json::json!({
+            "stages": stages,
+            "outline": chain.outline,
+        });
+    }
+    sha256_hex(&base)
+}
+
+fn junction_base_structure(junction: &StageJunctionRecord) -> serde_json::Value {
+    let arms: BTreeMap<&str, serde_json::Value> = junction
+        .on_ending
+        .iter()
+        .map(|(ending, target)| (ending.as_str(), junction_target_base(target)))
+        .collect();
+    serde_json::json!({ "on_ending": arms })
+}
+
+fn junction_target_base(target: &JunctionTarget) -> serde_json::Value {
+    match target {
+        JunctionTarget::Stage { stage, .. } => {
+            serde_json::json!({"kind": "stage", "stage": stage})
+        }
+        JunctionTarget::End { terminal } => {
+            serde_json::json!({"kind": "end", "terminal": terminal})
+        }
+    }
+}
+
+/// The closed recipe identity parsed once from a stored run manifest at the
+/// read edge (decision 0071 ruling 3; decision 0181).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecipeIdentity(RecipeIdentityKind);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum RecipeIdentityKind {
+    Unbound {
+        manifest_sha256: String,
+        base_recipe_digest: Option<String>,
+    },
+    Bound {
+        base_recipe_digest: String,
+    },
+    Invalid,
+}
+
+fn computed_base_recipe_digest(
+    manifest: &serde_json::Value,
+    chain: Option<&ChainManifestRecord>,
+) -> Option<String> {
+    manifest
+        .get("files")
+        .is_some_and(serde_json::Value::is_object)
+        .then(|| base_recipe_digest(manifest, chain))
+}
+
+impl RecipeIdentity {
+    /// Parse a stored run manifest once into its closed recipe identity
+    /// (decision 0071 ruling 3; decision 0181). Fails closed to an invalid
+    /// identity (never matching in [`Self::same_recipe`]) when the manifest is
+    /// not a JSON object, carries an unparseable `crew` or `chain` section,
+    /// lacks a `files` object on a bound manifest, or carries a
+    /// `crew.base_recipe_digest` that does not match the manifest's computed
+    /// structural digest.
+    pub fn of_manifest(manifest: &serde_json::Value) -> Self {
+        let Ok(crew) = CrewManifestRecord::of_manifest(manifest) else {
+            return Self(RecipeIdentityKind::Invalid);
+        };
+        let Ok(chain) = ChainManifestRecord::of_manifest(manifest) else {
+            return Self(RecipeIdentityKind::Invalid);
+        };
+        let computed = computed_base_recipe_digest(manifest, chain.as_ref());
+        let kind = match crew {
+            Some(crew) => match computed {
+                Some(digest) if crew.base_recipe_digest == digest => RecipeIdentityKind::Bound {
+                    base_recipe_digest: digest,
+                },
+                Some(_) | None => RecipeIdentityKind::Invalid,
+            },
+            None => RecipeIdentityKind::Unbound {
+                manifest_sha256: sha256_hex(manifest),
+                base_recipe_digest: computed,
+            },
+        };
+        Self(kind)
+    }
+
+    /// Whether two parsed run identities belong to the same base recipe
+    /// (decision 0181). Unbound runs compare full manifest digests (preserving
+    /// exact prior semantics); when either run carries a verified `crew` or
+    /// `--model` override, both compare by their shared structural base recipe
+    /// digest. Any invalid identity fails closed (`false`).
+    pub fn same_recipe(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (
+                RecipeIdentityKind::Unbound {
+                    manifest_sha256: a, ..
+                },
+                RecipeIdentityKind::Unbound {
+                    manifest_sha256: b, ..
+                },
+            ) => a == b,
+            (
+                RecipeIdentityKind::Bound {
+                    base_recipe_digest: a,
+                },
+                RecipeIdentityKind::Bound {
+                    base_recipe_digest: b,
+                },
+            ) => a == b,
+            (
+                RecipeIdentityKind::Bound {
+                    base_recipe_digest: a,
+                },
+                RecipeIdentityKind::Unbound {
+                    base_recipe_digest: b,
+                    ..
+                },
+            )
+            | (
+                RecipeIdentityKind::Unbound {
+                    base_recipe_digest: b,
+                    ..
+                },
+                RecipeIdentityKind::Bound {
+                    base_recipe_digest: a,
+                },
+            ) => b.as_deref() == Some(a.as_str()),
+            (
+                RecipeIdentityKind::Invalid,
+                RecipeIdentityKind::Invalid
+                | RecipeIdentityKind::Unbound { .. }
+                | RecipeIdentityKind::Bound { .. },
+            )
+            | (
+                RecipeIdentityKind::Unbound { .. } | RecipeIdentityKind::Bound { .. },
+                RecipeIdentityKind::Invalid,
+            ) => false,
+        }
     }
 }
 
