@@ -1256,7 +1256,7 @@ pub fn brokkr_protocol::process::MonoInstant::now() -> Self
 pub fn brokkr_protocol::process::MonoInstant::saturating_add(self, core::time::Duration) -> Self
 pub fn brokkr_protocol::process::MonoInstant::saturating_duration_since(&self, Self) -> core::time::Duration
 pub fn brokkr_protocol::process::MonoInstant::saturating_sub(self, core::time::Duration) -> Self
-pub fn brokkr_protocol::process::stop_and_exit(impl core::ops::function::FnOnce() -> i32) -> !
+pub fn brokkr_protocol::process::stop_and_exit(impl core::ops::function::FnOnce() -> i32) -> never
 pub fn brokkr_protocol::process::tree_settled() -> bool
 pub mod brokkr_protocol::seat_input
 pub enum brokkr_protocol::seat_input::SeatBody
