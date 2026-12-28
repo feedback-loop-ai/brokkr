@@ -337,19 +337,19 @@ const ADDED: &[(&str, &str, &str, &str)] = &[
     ),
     (
         "brokkr-hands/src/hands/git/corpus/routes.rs",
-        "build",
+        "build_misc_route",
         "create_dir(",
         "test-support corpus fixture code, never a run state's folder",
     ),
     (
         "brokkr-hands/src/hands/git/corpus/routes.rs",
-        "build",
+        "build_worktree_route",
         "create_dir_all(",
         "test-support corpus fixture code, never a run state's folder",
     ),
     (
         "brokkr-hands/src/hands/git/corpus/routes.rs",
-        "build",
+        "build_worktree_route",
         "create_dir_all(",
         "test-support corpus fixture code, never a run state's folder",
     ),
