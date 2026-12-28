@@ -156,6 +156,9 @@ fn head_lines(views: &Views, part: &Participant) -> Vec<Line<'static>> {
     {
         lines.push(line(hint, plain()));
     }
+    if let Some(agents_md) = &part.agents_md {
+        lines.push(line(&format!("agents.md  {}", agents_md.text), plain()));
+    }
     lines.extend([
         line(
             &match &part.provenance {
@@ -341,4 +344,17 @@ pub(crate) fn refused_lines(read: &TranscriptRead, reason: Unavailable) -> Vec<L
         plain(),
     ));
     lines
+}
+
+#[cfg(test)]
+pub(super) fn head_lines_text_for_test(part: &Participant) -> Vec<String> {
+    head_lines(&Views::empty(), part)
+        .into_iter()
+        .map(|l| {
+            l.spans
+                .into_iter()
+                .map(|s| s.content.into_owned())
+                .collect::<String>()
+        })
+        .collect()
 }

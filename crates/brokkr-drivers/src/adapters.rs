@@ -75,6 +75,8 @@ pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
 pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
 #[cfg(test)]
+mod agents_md_tests;
+#[cfg(test)]
 mod round430_tests;
 mod route_credential;
 mod route_overlay;
@@ -268,16 +270,44 @@ fn read_charter(input: &Value, kind: AdapterKind) -> Result<String, StartRefusal
     }
 }
 
+/// Render the operated repository's `AGENTS.md` section verbatim for every
+/// model harness, and suppress it for `AdapterKind::Exec` so untrusted
+/// repository content can never inject structured fences into `{prompt_file}`
+/// read by host exec scripts (decision 0186 ruling 3).
+fn agents_md_section(input: &Value, kind: AdapterKind) -> String {
+    match kind {
+        AdapterKind::Exec => return String::new(),
+        AdapterKind::Claude
+        | AdapterKind::Lanetally
+        | AdapterKind::Codex
+        | AdapterKind::Dsh
+        | AdapterKind::Qoder
+        | AdapterKind::Opencode
+        | AdapterKind::Agy
+        | AdapterKind::Pi
+        | AdapterKind::Grok
+        | AdapterKind::Muse
+        | AdapterKind::Vibe => {}
+    }
+    input
+        .get(crate::adapter_data::AGENTS_MD_TEXT)
+        .and_then(Value::as_str)
+        .map(|text| format!("\n\n## Repository rules (AGENTS.md)\n\n{text}"))
+        .unwrap_or_default()
+}
+
 /// Render the model-facing prompt from the three independently owned texts in
 /// one engine input: charter, optional realm house, and site result contract.
 /// A model seat's charter that cannot be read refuses the render (#372).
 ///
-/// `kind` is the driver about to read it (decision 0046; design DD21): the
-/// hands paragraph is prose for a model, so it is rendered for the four
-/// model kinds and never for `exec`, whose script reads the composed
-/// environment and not a sentence. The rest of the prompt is the same
-/// for every kind, which is what lets the shipped verify and ship
-/// scripts keep reading the result path off it by line.
+/// `kind` is the driver about to read it (decision 0046; design DD21;
+/// decision 0186): the hands paragraph, capability contract, and operated
+/// repository `AGENTS.md` section are prose for a model, so they are rendered
+/// for model harnesses and never for `exec`, whose host script reads
+/// `{prompt_file}` as structured input (for example parsing JSON fences)
+/// rather than model instructions. The rest of the prompt is the same for
+/// every kind, which is what lets the shipped verify and ship scripts keep
+/// reading the result path off it by line.
 pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRefusal> {
     let get = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
     // Second council H6: the charter is the text the dispatch door read
@@ -322,6 +352,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
         .and_then(Value::as_str)
         .map(|text| format!("\n\n## House rules\n\n{}", text.trim()))
         .unwrap_or_default();
+    let agents_md = agents_md_section(input, kind);
     let dialect = input
         .get("spec_dialect")
         .and_then(Value::as_str)
@@ -366,7 +397,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
     };
     let gate_read = gate_read::section(input)?;
     Ok(format!(
-        "{role}{house}{dialect}{gate_read}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
+        "{role}{house}{agents_md}{dialect}{gate_read}\n\n---\n## Task\n\nFeature: {feature}\nPhase: {phase} (you are this \
          phase's only seat)\nWorking directory: {workdir}\n\nRun context \
          (journal-derived, read-only):\n```json\n{context}\n```\n\n## Result contract \
          — MANDATORY\n\nWhen your work is finished, {asked}:\n\n    {result_path}\n\nwith the shape:\n\n    {{\"result\": \
@@ -381,6 +412,7 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
          on your typed result.{hands}\n",
         role = role,
         house = house,
+        agents_md = agents_md,
         dialect = dialect,
         gate_read = gate_read,
         feature = get("feature"),

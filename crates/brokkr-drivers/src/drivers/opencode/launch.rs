@@ -323,8 +323,6 @@ struct Config<'a> {
     enabled_providers: [&'a str; 1],
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     provider: BTreeMap<&'a str, Provider<'a>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    instructions: Option<[&'a Path; 1]>,
     permission: Permissions<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
     mcp: Option<BTreeMap<&'static str, LocalServer>>,
@@ -332,7 +330,7 @@ struct Config<'a> {
 }
 
 impl<'a> Config<'a> {
-    fn new(pin: &'a Pin, hands: Hands<'a>, instructions: Option<&'a Path>) -> Self {
+    fn new(pin: &'a Pin, hands: Hands<'a>) -> Self {
         use Permission::{Allow, Deny};
         let (permission, mcp) = match hands {
             Hands::Native(grants) => (
@@ -389,7 +387,6 @@ impl<'a> Config<'a> {
         Self {
             enabled_providers: [&pin.provider],
             provider,
-            instructions: instructions.map(|path| [path]),
             permission,
             mcp,
             snapshot: false,
@@ -461,7 +458,7 @@ impl Plan {
             decline,
         } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
         let watched_secrets = stage_ultra_secrets(ctx, &pin, &store, engine.path())?;
-        let mut env = configured_environment(engine.path(), &directory, &pin, hands, &store)?;
+        let mut env = configured_environment(engine.path(), &pin, hands, &store)?;
         if mcp::sealed_container(ctx.input).is_some() {
             let (key, value) = crate::hands::environment::seat_git_environment_for(&directory);
             env.insert(key.into(), value.into());
@@ -811,17 +808,14 @@ fn populate_engine_home(root: EngineRoot) -> Result<EngineHome, std::io::Error> 
 
 fn configured_environment(
     engine: &Path,
-    directory: &Path,
     pin: &Pin,
     hands: Hands<'_>,
     store: &Store,
 ) -> Result<BTreeMap<String, OsString>, LaunchError> {
-    let instructions = directory.join("AGENTS.md");
-    let config = Config::new(
-        pin,
-        hands,
-        present(&instructions)?.then_some(instructions.as_path()),
-    );
+    // Decision 0187 (amending 0150 ruling 1): AGENTS.md is read once by the
+    // engine and delivered through the unified seat prompt; opencode keeps
+    // project config disabled and injects no separate instructions path.
+    let config = Config::new(pin, hands);
     let mut env = environment(engine, &config)?;
     env.insert("OPENCODE_DB", store.database().into());
     Ok(child_environment(env, pin.key(), |name| {

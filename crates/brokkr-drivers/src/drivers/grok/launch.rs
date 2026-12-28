@@ -3,9 +3,8 @@
 use std::{
     collections::BTreeMap,
     ffi::{OsStr, OsString},
-    fs::{self, OpenOptions},
-    io::{self, Read},
-    os::unix::fs::{symlink, OpenOptionsExt},
+    fs, io,
+    os::unix::fs::symlink,
     path::{Path, PathBuf},
 };
 
@@ -23,7 +22,6 @@ use crate::{
 };
 
 const GRANTS_FLAG: &str = "--allow-bash";
-const RULES_LIMIT: u64 = 64 * 1024;
 const AUTH: &str = ".grok/auth.json";
 
 #[derive(Debug, thiserror::Error)]
@@ -64,12 +62,6 @@ pub(super) enum Error {
     Workdir(io::Error),
     #[error("grok seat working directory is not UTF-8")]
     WorkdirText,
-    #[error("grok seat could not read AGENTS.md as UTF-8 rules: {0}")]
-    Rules(io::Error),
-    #[error("grok seat refuses AGENTS.md over 64 KiB")]
-    RulesTooLong,
-    #[error("grok seat refuses AGENTS.md containing a NUL byte")]
-    RulesNul,
     #[error("grok seat could not stage its private launch: {0}")]
     Stage(#[source] io::Error),
     #[error("grok seat could not stage its private launch: {0}")]
@@ -137,7 +129,6 @@ struct RebuildSpec {
     binary: String,
     effort: String,
     prompt: PathBuf,
-    rules: Option<String>,
     auth: PathBuf,
     gate_config: String,
 }
@@ -231,7 +222,6 @@ impl Plan {
         let (pin, effort, grants) = controls(ctx.seat, is_boxed)?;
         let config = native_gate_config(&hands, executable, &grants)?;
         let (directory, cwd) = resolve_workdir(ctx.workdir)?;
-        let rules = read_rules(&directory)?;
         let auth = credential(operator)?;
         let scratch = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-grok-")?;
         let prompt = scratch.path().join("prompt");
@@ -265,7 +255,6 @@ impl Plan {
             prompt: &prompt,
             pin,
             effort,
-            rules: rules.as_deref(),
             session: session_arg,
         };
         let (surface, argv) = stage_surface(hands, scratch.path(), &inputs)?;
@@ -283,7 +272,6 @@ impl Plan {
                 binary: ctx.bin.to_owned(),
                 effort: effort.to_owned(),
                 prompt,
-                rules,
                 auth,
                 gate_config,
             },
@@ -313,7 +301,6 @@ impl Plan {
                     &self.rebuild.prompt,
                     self.pin,
                     &self.rebuild.effort,
-                    self.rebuild.rules.as_deref(),
                     Some(cold.session_arg()),
                 );
                 kept.start = cold;
@@ -330,7 +317,6 @@ struct CommandInputs<'a> {
     prompt: &'a Path,
     pin: Pin,
     effort: &'a str,
-    rules: Option<&'a str>,
     session: Option<(&'a str, &'a str)>,
 }
 
@@ -373,7 +359,6 @@ fn stage_surface(
                 inputs.prompt,
                 inputs.pin,
                 inputs.effort,
-                inputs.rules,
                 inputs.session,
             ),
         )),
@@ -390,7 +375,6 @@ fn stage_surface(
                     &agent,
                     inputs.pin,
                     inputs.effort,
-                    inputs.rules,
                 ),
             ))
         }
@@ -470,34 +454,6 @@ fn credential(operator: Option<&OsStr>) -> Result<PathBuf, Error> {
     Ok(auth)
 }
 
-fn read_rules(directory: &Path) -> Result<Option<String>, Error> {
-    let opened = OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(directory.join("AGENTS.md"));
-    let file = match opened {
-        Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(Error::Rules(error)),
-    };
-    if !file.metadata().map_err(Error::Rules)?.is_file() {
-        return Err(Error::Rules(io::Error::other("expected a regular file")));
-    }
-    let mut bytes = Vec::new();
-    file.take(RULES_LIMIT + 1)
-        .read_to_end(&mut bytes)
-        .map_err(Error::Rules)?;
-    if bytes.len() as u64 > RULES_LIMIT {
-        return Err(Error::RulesTooLong);
-    }
-    if bytes.contains(&0) {
-        return Err(Error::RulesNul);
-    }
-    String::from_utf8(bytes)
-        .map(Some)
-        .map_err(|error| Error::Rules(io::Error::other(error)))
-}
-
 fn stage_home(home: &Path, auth: &Path, config: Option<&str>) -> io::Result<()> {
     fs::create_dir_all(home.join(".grok"))?;
     symlink(auth, home.join(AUTH))?;
@@ -513,9 +469,11 @@ pub(super) fn command(
     prompt: &Path,
     pin: Pin,
     effort: &str,
-    rules: Option<&str>,
     session: Option<(&str, &str)>,
 ) -> Vec<String> {
+    // Decision 0187 (amending 0172 ruling 2): AGENTS.md is read once by the
+    // engine and delivered through the unified seat prompt (`--prompt-file`),
+    // never re-read by the driver or duplicated on `--rules`.
     let argv = base_command(binary, directory, prompt, pin, effort).args([
         "--always-approve",
         "--no-memory",
@@ -526,7 +484,7 @@ pub(super) fn command(
         Some((flag, id)) => argv.args([flag, id]),
         None => argv,
     };
-    with_rules(argv, rules).build()
+    argv.build()
 }
 
 pub(super) fn boxed_command(
@@ -536,21 +494,21 @@ pub(super) fn boxed_command(
     agent: &Path,
     pin: Pin,
     effort: &str,
-    rules: Option<&str>,
 ) -> Vec<String> {
     let allow = boxed::allow_rule(SERVER_NAME);
-    let argv = base_command(binary, directory, prompt, pin, effort).args([
-        "--agent",
-        &agent.to_string_lossy(),
-        "--tools",
-        boxed::GATEWAY_TOOLS,
-        "--allow",
-        &allow,
-        "--no-memory",
-        "--no-subagents",
-        "--disable-web-search",
-    ]);
-    with_rules(argv, rules).build()
+    base_command(binary, directory, prompt, pin, effort)
+        .args([
+            "--agent",
+            &agent.to_string_lossy(),
+            "--tools",
+            boxed::GATEWAY_TOOLS,
+            "--allow",
+            &allow,
+            "--no-memory",
+            "--no-subagents",
+            "--disable-web-search",
+        ])
+        .build()
 }
 
 fn base_command(
@@ -572,13 +530,6 @@ fn base_command(
         "--reasoning-effort",
         effort,
     ])
-}
-
-fn with_rules(argv: ArgvBuilder, rules: Option<&str>) -> ArgvBuilder {
-    match rules {
-        Some(text) => argv.arg(format!("--rules={text}")),
-        None => argv,
-    }
 }
 
 fn environment(home: &Path, temp: &Path) -> BTreeMap<String, OsString> {

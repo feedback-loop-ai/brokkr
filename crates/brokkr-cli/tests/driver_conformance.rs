@@ -23,6 +23,8 @@ use serde_json::{json, Value};
 
 #[path = "driver_conformance/adapter_names.rs"]
 mod adapter_names;
+#[path = "driver_conformance/agents_md_launch.rs"]
+mod agents_md_launch;
 #[path = "support/built.rs"]
 mod built;
 

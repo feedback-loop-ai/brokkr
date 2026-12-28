@@ -278,6 +278,8 @@ entry carries the site tag, provider, route, class, bounded words, and
 status when available. Candidate selection reads the extension. The
 fold ignores it, and it records no cool-down.
 
+Proposed decision 0187 adds the optional `agents_md` object on `effect/started` under this additive rule: `{"status": "present", "sha256": "<64 lowercase hex>", "bytes": <0..=65536>}` when the operated repository's `<workdir>/AGENTS.md` was delivered to the seat, or `{"status": "absent"}` when no `AGENTS.md` existed. The core fold does not read it. Its extension schema waits for the operator's acceptance (decision 0082 ruling 1); frozen schemas remain unchanged.
+
 The extension fields defined so far are in
 `effect-provenance.v1.schema.json`: `effect/started.provenance`, and
 `effect/failed.start_failure` with `start_failure_sites`; and in

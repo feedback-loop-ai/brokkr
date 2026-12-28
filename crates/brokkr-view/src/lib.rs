@@ -34,6 +34,7 @@ pub use entry::{entry_sentence, ContinuedView, EntryView};
 mod analytics;
 mod approvals;
 pub use approvals::{ApprovalLedgerErrorView, ApprovalView, ApprovalsView};
+mod agents_md;
 mod attempts;
 pub mod capability_calls;
 mod clarify;
@@ -92,6 +93,7 @@ pub use residual_findings::{
     GateRecord,
 };
 mod seat_view;
+pub use agents_md::AgentsMdCell;
 pub use commands::{Admission, Command, CommandRefusal, Disabled, Offered, Unavailable};
 pub use compare::{
     first_divergence, resolution_divergence, resolutions_at, resolved, FirstDivergence,
@@ -427,6 +429,8 @@ pub struct Participant {
     pub visit: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gate_read: Option<GateReadCell>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agents_md: Option<AgentsMdCell>,
     pub status: SeatStatus,
     pub status_class: StatusClass,
     /// Whether the participant is still at work, and so can still gain
@@ -1561,6 +1565,7 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
     let mut out = Vec::new();
     let visits = participant::visits(events);
     let gate_read_cells = gate_reads::cells(events);
+    let agents_md_index = agents_md::Index::of(events);
     for part in &scan.parts {
         // A panel/sequence seat carries no telemetry of its own — its
         // members do, and only the members of this request occurrence.
@@ -1672,6 +1677,11 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
             phase: scan.effects[part.effect_index].phase.clone(),
             visit: visits.get(part.effect_index).copied().flatten(),
             gate_read: gate_read_cells.get(part.effect_index).cloned().flatten(),
+            agents_md: agents_md_index.cell_for(
+                part.effect_index,
+                part.member.as_deref(),
+                part.carried.as_ref().map(started::CarriedEntry::attempt_id),
+            ),
             status: part.status,
             status_class: part.status.class(),
             working: part.status == SeatStatus::Working,

@@ -190,8 +190,13 @@ impl Engine {
                 Ok(plan) => plan,
                 Err(err) => return Ok(Err(Probe::Parked(Park::ruled(err.to_string())))),
             };
-        let input =
+        let mut input =
             self.seat_input_with_gate_read(state, &phase, effect_id, gate_read_plan.as_ref())?;
+        if let Err(refusal) = crate::engine::agents_md::PreparedAgentsMd::prepare(
+            &self.repo, body, selection, &mut input,
+        ) {
+            return Ok(Err(Probe::Parked(Park::ruled(refusal.to_string()))));
+        }
         let attempt = match grant {
             Some(grant) => grant.probe.clone(),
             None => Uuid::new_v4().to_string(),

@@ -729,14 +729,14 @@ fn grok_launch_goldens_pin_argv_environment_and_hook() {
             args.extend(["--allow-bash", "cargo,gh pr view"]);
         }
         let plan = fixture.stage(&args, binary).unwrap();
-        assert_launch(&plan, rules, grants, &fixture);
+        assert_launch(&plan, grants, &fixture);
     }
 }
 
-fn assert_launch(plan: &Plan, rules: Option<&str>, grants: bool, fixture: &LaunchFixture) {
+fn assert_launch(plan: &Plan, grants: bool, fixture: &LaunchFixture) {
     let home = &plan.home;
     let prompt = home.with_file_name("prompt");
-    let mut expected = strings(&[
+    let expected = strings(&[
         "fake-grok",
         "--prompt-file",
         prompt.to_str().unwrap(),
@@ -753,9 +753,6 @@ fn assert_launch(plan: &Plan, rules: Option<&str>, grants: bool, fixture: &Launc
         "--no-subagents",
         "--disable-web-search",
     ]);
-    if let Some(text) = rules {
-        expected.push(format!("--rules={text}"));
-    }
     assert_eq!(plan.argv, expected);
     assert_eq!(fs::read_to_string(prompt).unwrap(), "hi");
     assert_eq!(
@@ -853,35 +850,9 @@ fn grok_launch_refuses_unapproved_options_and_unsafe_rules_or_missing_auth() {
         fixture.stage(&pins, Path::new("brokkr")),
         Err(LaunchError::Executable)
     ));
-    let rules = fixture.workdir.join("AGENTS.md");
-    fs::write(&rules, vec![b'a'; 65_536]).unwrap();
-    assert_eq!(
-        fixture
-            .stage(&pins, exe)
-            .unwrap()
-            .argv
-            .last()
-            .unwrap()
-            .len(),
-        "--rules=".len() + 65_536
-    );
-    fs::write(&rules, vec![b'a'; 65_537]).unwrap();
-    assert!(matches!(
-        fixture.stage(&pins, exe),
-        Err(LaunchError::RulesTooLong)
-    ));
-    fs::write(&rules, b"\0").unwrap();
-    assert!(matches!(
-        fixture.stage(&pins, exe),
-        Err(LaunchError::RulesNul)
-    ));
-    fs::remove_file(&rules).unwrap();
+    // Decision 0187: grok never reads workdir AGENTS.md directly or emits --rules;
+    // the engine validates and delivers AGENTS.md in the prompt file.
     let auth = fixture.operator.join(".grok/auth.json");
-    std::os::unix::fs::symlink(&auth, &rules).unwrap();
-    assert!(
-        matches!(fixture.stage(&pins, exe), Err(LaunchError::Rules(error)) if error.raw_os_error() == Some(libc::ELOOP))
-    );
-    fs::remove_file(rules).unwrap();
     fs::remove_file(auth).unwrap();
     assert!(matches!(
         fixture.stage(&pins, exe),
@@ -1468,24 +1439,6 @@ fn grok_launch_and_session_cover_remaining_edge_guards() {
         fixture.stage(&bad_pair, exe),
         Err(LaunchError::Arguments)
     ));
-
-    let rules = fixture.workdir.join("AGENTS.md");
-    for as_dir in [true, false] {
-        if as_dir {
-            fs::create_dir(&rules).unwrap();
-        } else {
-            fs::write(&rules, b"\xff\xfe").unwrap();
-        }
-        assert!(matches!(
-            fixture.stage(&pins, exe),
-            Err(LaunchError::Rules(error)) if error.kind() == io::ErrorKind::Other
-        ));
-        if as_dir {
-            fs::remove_dir(&rules).unwrap();
-        } else {
-            fs::remove_file(&rules).unwrap();
-        }
-    }
 
     let auth = fixture.operator.join(".grok/auth.json");
     fs::remove_file(&auth).unwrap();
