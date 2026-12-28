@@ -687,35 +687,63 @@ impl<'a> Observer<'a> {
             return Ok(());
         }
         let bytes = route::read_regular_bounded(path.as_path())?.unwrap_or_default();
+        let ctx = AlternateCtx {
+            alternates: &alternates,
+            path: path.as_path(),
+            file_owner: &file_owner,
+            place,
+            destination_owner,
+        };
         for line in bytes.split(|&byte| byte == b'\n') {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.is_empty() || line.starts_with(b"#") {
-                continue;
-            }
-            let raw = super::super::answers_unquote(line).map_err(|shape| {
-                route::entry_io(
-                    path.as_path(),
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, shape.to_string()),
-                )
-            })?;
-            if raw.is_empty() {
-                continue;
-            }
-            let spelling = NextStepFile::Alternates.target(&alternates, &raw);
-            let res_place = Place::new(place.phase, place.repository, RecordClass::Resolution);
-            let resolution =
-                self.record_spelling_route(&spelling, destination_owner.clone(), res_place)?;
-            self.alternate_destinations.push(resolution.path().clone());
-            if let Ok(meta) = std::fs::metadata(&spelling) {
-                if meta.file_type().is_dir() {
-                    let canonical = route::canonical_target(&spelling);
-                    let owner = file_owner.clone();
-                    self.observe_alternates(&canonical, owner, place, destination_owner)?;
-                }
+            self.observe_alternate_line(&ctx, line)?;
+        }
+        Ok(())
+    }
+
+    fn observe_alternate_line(
+        &mut self,
+        ctx: &AlternateCtx<'_>,
+        line: &[u8],
+    ) -> Result<(), GitPinError> {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        if line.is_empty() || line.starts_with(b"#") {
+            return Ok(());
+        }
+        let raw = super::super::answers_unquote(line).map_err(|shape| {
+            route::entry_io(
+                ctx.path,
+                std::io::Error::new(std::io::ErrorKind::InvalidData, shape.to_string()),
+            )
+        })?;
+        if raw.is_empty() {
+            return Ok(());
+        }
+        let spelling = NextStepFile::Alternates.target(ctx.alternates, &raw);
+        let res_place = Place::new(
+            ctx.place.phase,
+            ctx.place.repository,
+            RecordClass::Resolution,
+        );
+        let resolution =
+            self.record_spelling_route(&spelling, ctx.destination_owner.clone(), res_place)?;
+        self.alternate_destinations.push(resolution.path().clone());
+        if let Ok(meta) = std::fs::metadata(&spelling) {
+            if meta.file_type().is_dir() {
+                let canonical = route::canonical_target(&spelling);
+                let owner = ctx.file_owner.clone();
+                self.observe_alternates(&canonical, owner, ctx.place, ctx.destination_owner)?;
             }
         }
         Ok(())
     }
+}
+
+struct AlternateCtx<'a> {
+    alternates: &'a Path,
+    path: &'a Path,
+    file_owner: &'a BudgetOwner,
+    place: Place,
+    destination_owner: &'a BudgetOwner,
 }
 
 #[cfg(test)]

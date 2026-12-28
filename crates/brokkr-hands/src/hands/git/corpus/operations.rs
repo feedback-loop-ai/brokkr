@@ -8,10 +8,7 @@ use std::path::Path;
 use sha2::{Digest, Sha256};
 
 use super::expectations::{expect, Expect};
-use super::{
-    Hooks, Include, Intermediate, Layout, ModuleRoute, NestedKind, Ordinary, RelativeFile, Route,
-    Store,
-};
+use super::{Hooks, Intermediate, Layout, NestedKind, Ordinary, Route, Store};
 use crate::hands::HandsBoundary;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -45,6 +42,12 @@ impl Operation {
             Self::LfsAdd => "lfs-add",
             Self::Deepen => "deepen",
             Self::RewriteHooks => "rewrite-hooks",
+            other => other.name_tail(),
+        }
+    }
+
+    fn name_tail(self) -> &'static str {
+        match self {
             Self::SplitIndexCommit => "split-index-commit",
             Self::FsMonitorStatus => "fsmonitor-status",
             Self::CloneIntoIgnored => "clone-into-ignored",
@@ -52,7 +55,7 @@ impl Operation {
             Self::GcStale => "gc-stale",
             Self::WorktreeOutside => "worktree-outside",
             Self::RelativeWorktreeAdd => "relative-worktree-add",
-            Self::Noop => "noop",
+            _ => "noop",
         }
     }
 
@@ -115,8 +118,26 @@ impl Operation {
             Self::RewriteHooks => vec![format!(
                 "(cd {repo_q} && for f in .githooks/pre-commit tools/hooks/post-commit evil/hooks/post-commit tools3/hooks/post-commit evil3/hooks/post-commit .githooks/sub/entry; do if [ -f \"$f\" ]; then cp -p \"$f\" \"$f.tmp\" && mv -f \"$f.tmp\" \"$f\"; fi; done)"
             )],
+            other => other.script_tail(&repo_q, fixture, &simple, &git_repo),
+        }
+    }
+
+    fn script_tail(
+        self,
+        repo_q: &str,
+        fixture: &super::Fixture,
+        simple: &dyn Fn(&[&str]) -> String,
+        git_repo: &dyn Fn(&Path, &[&str]) -> String,
+    ) -> Vec<String> {
+        match self {
             Self::SplitIndexCommit => {
-                vec![simple(&["commit", "--allow-empty", "-q", "-m", "ordinary split commit"])]
+                vec![simple(&[
+                    "commit",
+                    "--allow-empty",
+                    "-q",
+                    "-m",
+                    "ordinary split commit",
+                ])]
             }
             Self::FsMonitorStatus => vec![simple(&["status", "--porcelain"])],
             Self::CloneIntoIgnored => {
@@ -165,7 +186,7 @@ impl Operation {
                     ],
                 )]
             }
-            Self::Noop => vec!["true".to_string()],
+            _ => vec!["true".to_string()],
         }
     }
 
@@ -539,7 +560,7 @@ fn ordinary_ops(case: Ordinary, boundary: HandsBoundary) -> &'static [Operation]
     const BASIC: &[Operation] = &[Commit, Gc];
     const MODULE: &[Operation] = &[Commit, Gc, SubmoduleUpdate, RecursiveUpdate];
     match case {
-        Ordinary::Plain => {
+        Ordinary::Plain | Ordinary::OutsideWorktree => {
             if boundary == HandsBoundary::Container {
                 &[Commit, Gc, WorktreeOutside]
             } else {
@@ -554,17 +575,10 @@ fn ordinary_ops(case: Ordinary, boundary: HandsBoundary) -> &'static [Operation]
             CloneIntoIgnored,
         ],
         Ordinary::ManyModules => &[Commit, Gc, SubmoduleUpdate],
-        Ordinary::Uninitialized => BASIC,
-        Ordinary::OutsideWorktree => {
-            if boundary == HandsBoundary::Container {
-                &[Commit, Gc, WorktreeOutside]
-            } else {
-                BASIC
-            }
-        }
-        Ordinary::Linked => BASIC,
+        Ordinary::Uninitialized
+        | Ordinary::Linked
+        | Ordinary::Shared(Store::NewWorkdir | Store::Classic | Store::Current) => BASIC,
         Ordinary::LinkedModule => MODULE,
-        Ordinary::Shared(Store::NewWorkdir | Store::Classic | Store::Current) => BASIC,
         Ordinary::Hooks(Hooks::ExternalLink) => &[Commit, Gc, Noop],
         Ordinary::Hooks(Hooks::TrackedLink) => &[Commit, Gc, RewriteHooks, Noop],
         Ordinary::Hooks(Hooks::Absolute | Hooks::Relative) => &[Commit, Gc, RewriteHooks],
@@ -580,40 +594,16 @@ fn route_ops(case: Route, boundary: HandsBoundary) -> &'static [Operation] {
     const HOOKS: &[Operation] = &[Commit, Gc, RewriteHooks];
     const SUBMODULE: &[Operation] = &[Commit, Gc, SubmoduleUpdate, RecursiveUpdate];
     match case {
-        Route::Held { .. } => BASIC,
-        Route::ExternalMods => BASIC,
-        Route::NestedKind(
-            NestedKind::Nested
-            | NestedKind::ExternalNested
-            | NestedKind::ExternalObjects
-            | NestedKind::UnderObjects
-            | NestedKind::IgnoredLink
-            | NestedKind::IgnoredCommon,
-        ) => NESTED,
-        Route::Separate | Route::BareLinked => BASIC,
-        Route::ModuleRoute(ModuleRoute::OperatedModule) => BASIC,
-        Route::ModuleRoute(ModuleRoute::WorktreeLink | ModuleRoute::ModulesLink) => BASIC,
-        Route::InfoLink => BASIC,
-        Route::Intermediate(Intermediate::TemplateLink) => BASIC,
+        Route::NestedKind(_) | Route::NestedClone => NESTED,
         Route::Intermediate(
             Intermediate::ConfiguredHooks | Intermediate::DefaultHooks | Intermediate::LinkedHooks,
-        ) => HOOKS,
-        Route::Include(
-            Include::TrackedInclude
-            | Include::IncludeLink
-            | Include::Conditional
-            | Include::Optional,
-        ) => BASIC,
-        Route::Reference => BASIC,
+        )
+        | Route::InsideHooks
+        | Route::HooksSubdir
+        | Route::HooksGenerated => HOOKS,
         Route::SplitIndex => &[Commit, SplitIndexCommit, Gc],
-        Route::Environment(_) => BASIC,
-        Route::BareTemplate | Route::EmptyTemplate => BASIC,
-        Route::CopyTemplate(_) => BASIC,
-        Route::SparseRestored { update: _ } => SUBMODULE,
-        Route::IncludedExtension => BASIC,
-        Route::Stale { sibling: _ } => &[Commit, GcStale],
-        Route::Absolute { sibling: _ } => BASIC,
-        Route::Relative { added: false } => BASIC,
+        Route::SparseRestored { .. } => SUBMODULE,
+        Route::Stale { .. } => &[Commit, GcStale],
         Route::Relative { added: true } => {
             if boundary == HandsBoundary::Container {
                 &[Commit, Gc, RelativeWorktreeAdd]
@@ -622,31 +612,13 @@ fn route_ops(case: Route, boundary: HandsBoundary) -> &'static [Operation] {
             }
         }
         Route::DirectoryLinks => &[Commit, Gc, CloneIntoIgnored, FillIgnoredEmpty],
-        Route::Component { common: _ } => BASIC,
-        Route::NestedClone => NESTED,
         Route::ModuleEmptyTemplate => &[Commit, Gc, Noop],
-        Route::PrimaryStoreLink => BASIC,
-        Route::MissingGlobal => BASIC,
-        Route::InsideHooks => HOOKS,
-        Route::Ipc(_) => BASIC,
-        Route::RelativeFile(
-            RelativeFile::Gitfile
-            | RelativeFile::Common
-            | RelativeFile::Alternates
-            | RelativeFile::Config,
-        ) => BASIC,
-        Route::Registered { sibling: _ } => BASIC,
-        Route::Converging { overflow: false } | Route::ConvergingLate { overflow: false } => {
-            &[Commit]
-        }
+        Route::Converging { overflow: false }
+        | Route::ConvergingLate { overflow: false }
+        | Route::Inactive(_) => &[Commit],
         Route::Converging { overflow: true } | Route::ConvergingLate { overflow: true } => &[],
-        Route::Inactive(_) => &[Commit],
-        Route::AbsentInclude
-        | Route::DanglingGlobal
-        | Route::IncludeLoop
-        | Route::SharedOrdering => BASIC,
-        Route::HooksSubdir | Route::HooksGenerated => HOOKS,
         Route::FsMonitor => &[Commit, FsMonitorStatus],
+        _ => BASIC,
     }
 }
 

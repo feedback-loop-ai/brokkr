@@ -132,18 +132,13 @@ impl fmt::Display for FolderError {
             FolderError::Unreadable { path, source } => {
                 write!(f, "reading {}: {source}", path.display())
             }
-            FolderError::ForgeNotADirectory { path } => write!(
-                f,
-                "{} is a file, not Brokkr's state directory: move it aside",
-                path.display()
-            ),
-            FolderError::Link { path } => write!(
-                f,
-                "{} is a symbolic link, and Brokkr lists no moves through or for one (decision \
-                 0083; the operator's ruling of 2026-10-14); nothing was opened: move the state \
-                 into {FOLDER}/{STATE} yourself, then run again",
-                path.display()
-            ),
+            FolderError::ForgeNotADirectory { path }
+            | FolderError::Link { path }
+            | FolderError::TrackedSubmodule { path }
+            | FolderError::NotUtf8 { path }
+            | FolderError::IgnoreNotAFile { path } => {
+                write!(f, "{} {}", path.display(), self.path_reason())
+            }
             FolderError::Untracked { verb, root, said } => write!(
                 f,
                 "git {verb} in {} failed, so the moves cannot tell what git tracks (decision \
@@ -177,31 +172,40 @@ impl fmt::Display for FolderError {
                  disable`, or move the tracked entries yourself, then run again",
                 root.display()
             ),
-            FolderError::TrackedSubmodule { path } => write!(
-                f,
-                "{} is a submodule git tracks, which `git mv` moves only together with \
-                 .gitmodules, so no moves are listed (decision 0083); nothing was opened: move it \
-                 out of {LIBRARY_STATE} and commit, then run again",
-                path.display()
-            ),
-            FolderError::NotUtf8 { path } => write!(
-                f,
-                "{} is not named in UTF-8, so no listed move could name it (decision 0083); \
-                 nothing was opened: rename it",
-                path.display()
-            ),
             FolderError::ControlCharacter { path } => write!(
                 f,
                 "{} holds a control character, so no listed move could name it on one line \
                  (decision 0083); nothing was opened: rename it",
                 path.display().to_string().escape_debug()
             ),
-            FolderError::IgnoreNotAFile { path } => write!(
-                f,
-                "{} is neither a file nor a link, so no listed move could remove it (decision \
-                 0083); nothing was opened: move it aside",
-                path.display()
-            ),
+        }
+    }
+}
+
+impl FolderError {
+    fn path_reason(&self) -> &'static str {
+        match self {
+            FolderError::ForgeNotADirectory { .. } => {
+                "is a file, not Brokkr's state directory: move it aside"
+            }
+            FolderError::Link { .. } => {
+                "is a symbolic link, and Brokkr lists no moves through or for one (decision \
+                 0083; the operator's ruling of 2026-10-14); nothing was opened: move the state \
+                 into .brokkr/state yourself, then run again"
+            }
+            FolderError::TrackedSubmodule { .. } => {
+                "is a submodule git tracks, which `git mv` moves only together with \
+                 .gitmodules, so no moves are listed (decision 0083); nothing was opened: move it \
+                 out of .forge and commit, then run again"
+            }
+            FolderError::NotUtf8 { .. } => {
+                "is not named in UTF-8, so no listed move could name it (decision 0083); \
+                 nothing was opened: rename it"
+            }
+            _ => {
+                "is neither a file nor a link, so no listed move could remove it (decision \
+                 0083); nothing was opened: move it aside"
+            }
         }
     }
 }

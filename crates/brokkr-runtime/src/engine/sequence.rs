@@ -393,36 +393,38 @@ impl Engine {
                 return Ok(StepVerdict::Ended);
             }
         }
-        let mut ran = match &at.step.body {
-            StepBody::Invocation(Invocation::Single { command, .. }) => {
-                step_permit.consume();
-                self.single_step(run, at, command)?
-            }
-            StepBody::Invocation(Invocation::Panel { members, aggregate }) => {
-                step_permit.consume();
-                match self.panel_step(run, at, members, *aggregate)? {
-                    Some(ran) => ran,
-                    None => {
-                        self.spans.abandon_step();
-                        return Ok(StepVerdict::Ended);
-                    }
-                }
-            }
-            StepBody::Dialect { execution } => {
-                step_permit.consume();
-                match self.dialect_step(run, at, execution, carried)? {
-                    StepVerdict::Goes(ran) => ran,
-                    StepVerdict::Ended => {
-                        self.spans.abandon_step();
-                        return Ok(StepVerdict::Ended);
-                    }
-                }
+        step_permit.consume();
+        let mut ran = match self.run_step_body(run, at, carried)? {
+            StepVerdict::Goes(ran) => ran,
+            StepVerdict::Ended => {
+                self.spans.abandon_step();
+                return Ok(StepVerdict::Ended);
             }
         };
         self.stderr.active = ran.stderr.take();
         let settled = self.settle_step_with_head(run, at, ran, carried);
         self.stderr.active = None;
         settled
+    }
+
+    fn run_step_body(
+        &mut self,
+        run: &SequenceRun,
+        at: &StepAt,
+        carried: &mut Carried,
+    ) -> Result<StepVerdict<StepRun>, EngineError> {
+        match &at.step.body {
+            StepBody::Invocation(Invocation::Single { command, .. }) => {
+                Ok(StepVerdict::Goes(self.single_step(run, at, command)?))
+            }
+            StepBody::Invocation(Invocation::Panel { members, aggregate }) => {
+                Ok(match self.panel_step(run, at, members, *aggregate)? {
+                    Some(ran) => StepVerdict::Goes(ran),
+                    None => StepVerdict::Ended,
+                })
+            }
+            StepBody::Dialect { execution } => self.dialect_step(run, at, execution, carried),
+        }
     }
 
     /// A single-driver step: the step's own driver, under its own site.

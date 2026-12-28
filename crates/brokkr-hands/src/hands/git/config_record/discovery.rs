@@ -693,10 +693,23 @@ pub(in crate::hands::git) fn discover(
     });
     discovery.cached_report = Some((step2.entry.clone(), step2.report.clone()));
     discovery.seed_listings()?;
-    for location in global_locations(&observed) {
+    enqueue_config_roots(&mut discovery, &observed, regions, held)?;
+    discovery.add_command_scope()?;
+    discovery.process_queue()?;
+    discovery.finish_nodes()?;
+    Ok(discovery.plan)
+}
+
+fn enqueue_config_roots(
+    discovery: &mut Discovery<'_>,
+    observed: &ObservedEnv<'_>,
+    regions: &[RegionSeed],
+    held: &[PathBuf],
+) -> Result<(), GitPinError> {
+    for location in global_locations(observed) {
         discovery.enqueue(location, ConfigReader::Shared)?;
     }
-    if let Some(system) = system_location(&observed) {
+    if let Some(system) = system_location(observed) {
         discovery.enqueue(system, ConfigReader::Shared)?;
     }
     for region in regions {
@@ -715,10 +728,7 @@ pub(in crate::hands::git) fn discover(
             discovery.enqueue(worktree, ConfigReader::Held(canonical))?;
         }
     }
-    discovery.add_command_scope()?;
-    discovery.process_queue()?;
-    discovery.finish_nodes()?;
-    Ok(discovery.plan)
+    Ok(())
 }
 
 impl<'a> Discovery<'a> {

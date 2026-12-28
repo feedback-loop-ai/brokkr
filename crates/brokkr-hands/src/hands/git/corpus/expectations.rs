@@ -67,7 +67,7 @@ fn route(case: Route, boundary: HandsBoundary) -> Expect {
 }
 
 fn refusal_kind(case: super::Refusal) -> RefusalKind {
-    use super::{Bare, CommandValue, Main, Refusal as Case, Setting};
+    use super::{Bare, Main, Refusal as Case};
     match case {
         Case::Entry(_) => numbered(ArmRefusalKind::Refusal1),
         Case::Alias | Case::Bare(Bare::Competing) => numbered(ArmRefusalKind::Refusal2),
@@ -83,30 +83,31 @@ fn refusal_kind(case: super::Refusal) -> RefusalKind {
         }
         Case::InnerGitfile | Case::InnerCommon => numbered(ArmRefusalKind::Refusal6),
         Case::Variable(_) => numbered(ArmRefusalKind::Refusal7),
+        other => refusal_kind_tail(other),
+    }
+}
+
+fn refusal_kind_tail(case: super::Refusal) -> RefusalKind {
+    use super::{CommandValue, Refusal as Case, Setting};
+    match case {
         Case::Setting(Setting::IncludeUser)
         | Case::Setting(Setting::IncludeMissingHome)
         | Case::Setting(Setting::HooksUser)
-        | Case::Setting(Setting::HooksEmpty { effective: true }) => {
-            numbered(ArmRefusalKind::Refusal10)
-        }
-        Case::Setting(_) | Case::Template(_) => numbered(ArmRefusalKind::Refusal8),
-        Case::Command(_, CommandValue::OptionalHooks) => numbered(ArmRefusalKind::Refusal8),
-        Case::Command(_, CommandValue::RelativeInclude { active: false }) => {
-            numbered(ArmRefusalKind::Refusal8)
-        }
-        Case::Command(_, CommandValue::RelativeInclude { active: true }) => {
-            numbered(ArmRefusalKind::Refusal10)
-        }
-        Case::FileInclude { active: false, .. } => numbered(ArmRefusalKind::Refusal8),
-        Case::FileInclude { active: true, .. } => numbered(ArmRefusalKind::Refusal10),
-        Case::Special(_) | Case::TruncatedIndex | Case::UnknownExtension | Case::MissingGit => {
-            numbered(ArmRefusalKind::Refusal10)
-        }
-        Case::FifoIndex => numbered(ArmRefusalKind::Refusal10),
+        | Case::Setting(Setting::HooksEmpty { effective: true })
+        | Case::Command(_, CommandValue::RelativeInclude { active: true })
+        | Case::FileInclude { active: true, .. }
+        | Case::Special(_)
+        | Case::TruncatedIndex
+        | Case::UnknownExtension
+        | Case::MissingGit
+        | Case::FifoIndex => numbered(ArmRefusalKind::Refusal10),
+        Case::Setting(_)
+        | Case::Template(_)
+        | Case::Command(_, CommandValue::OptionalHooks)
+        | Case::Command(_, CommandValue::RelativeInclude { active: false })
+        | Case::FileInclude { active: false, .. } => numbered(ArmRefusalKind::Refusal8),
         Case::ModuleBudget => numbered(ArmRefusalKind::Refusal11),
-        Case::Sparse { .. } | Case::NestedExtension | Case::Masked { .. } => {
-            RefusalKind::Decision0164(Decision0164Kind::WorktreeConfigEnabled)
-        }
+        _ => RefusalKind::Decision0164(Decision0164Kind::WorktreeConfigEnabled),
     }
 }
 
