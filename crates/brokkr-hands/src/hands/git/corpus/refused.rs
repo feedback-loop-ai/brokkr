@@ -159,6 +159,12 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
             fs::remove_file(f.repo.join(".gitignore")).unwrap();
             f.ignored.clear();
         }
+        other => build_config_refusal(f, &git, other),
+    }
+}
+
+fn build_config_refusal(f: &mut Fixture, git: &Path, case: Refusal) {
+    match case {
         Refusal::Variable(var) => variable(f, var),
         Refusal::Setting(value) => setting(f, value),
         Refusal::Template(kind) => template(f, kind),
@@ -178,6 +184,12 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
             routes::nested(f, NestedKind::Nested);
             write(f.repo.join("nested/.git/index"), b"bad");
         }
+        other => build_extension_refusal(f, git, other),
+    }
+}
+
+fn build_extension_refusal(f: &mut Fixture, git: &Path, case: Refusal) {
+    match case {
         Refusal::UnknownExtension => {
             let dir = f.repo.join("vendor/ext");
             f.init(&dir);
@@ -196,13 +208,6 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
                 ordinary::deinit(f, "lib");
             }
         }
-        Refusal::NestedExtension => {
-            routes::nested(f, NestedKind::Nested);
-            f.run(
-                &f.repo.join("nested"),
-                &["config", "extensions.worktreeConfig", "true"],
-            );
-        }
         Refusal::Masked { linked } => {
             if linked {
                 ordinary::linked(f);
@@ -214,6 +219,13 @@ pub(super) fn build(f: &mut Fixture, case: Refusal) {
             f.config("extensions.worktreeConfig", "true");
             f.config("include.path", "mask.cfg");
             assert!(!git.join("config.worktree").exists());
+        }
+        _ => {
+            routes::nested(f, NestedKind::Nested);
+            f.run(
+                &f.repo.join("nested"),
+                &["config", "extensions.worktreeConfig", "true"],
+            );
         }
     }
 }

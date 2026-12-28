@@ -99,6 +99,23 @@ pub(super) const DATA_NAMES: &[(DataName, &str)] = &[
     (DataName::Lock, "*.lock"),
 ];
 
+const EXACT_DATA_NAMES: &[(&[u8], (DataName, bool))] = &[
+    (b"packed-refs", (DataName::PackedRefs, false)),
+    (b"index", (DataName::Index, false)),
+    (b"HEAD", (DataName::Head, false)),
+    (b"ORIG_HEAD", (DataName::OrigHead, false)),
+    (b"COMMIT_EDITMSG", (DataName::CommitEditMsg, false)),
+    (b"AUTO_MERGE", (DataName::AutoMerge, false)),
+    (b"FETCH_HEAD", (DataName::FetchHead, false)),
+    (b"CHERRY_PICK_HEAD", (DataName::CherryPickHead, false)),
+    (b"REVERT_HEAD", (DataName::RevertHead, false)),
+    (b"SQUASH_MSG", (DataName::SquashMsg, false)),
+    (b"shallow", (DataName::Shallow, false)),
+    (b"gc.pid", (DataName::GcPid, false)),
+    (b"gc.log", (DataName::GcLog, false)),
+    (b"fsmonitor--daemon.ipc", (DataName::FsmonitorIpc, true)),
+];
+
 fn name_match(name: &[u8]) -> Option<(DataName, bool)> {
     use DataName::*;
     if name.ends_with(b".lock") {
@@ -117,24 +134,10 @@ fn name_match(name: &[u8]) -> Option<(DataName, bool)> {
             return Some((tag, false));
         }
     }
-    let exact = match name {
-        b"packed-refs" => (PackedRefs, false),
-        b"index" => (Index, false),
-        b"HEAD" => (Head, false),
-        b"ORIG_HEAD" => (OrigHead, false),
-        b"COMMIT_EDITMSG" => (CommitEditMsg, false),
-        b"AUTO_MERGE" => (AutoMerge, false),
-        b"FETCH_HEAD" => (FetchHead, false),
-        b"CHERRY_PICK_HEAD" => (CherryPickHead, false),
-        b"REVERT_HEAD" => (RevertHead, false),
-        b"SQUASH_MSG" => (SquashMsg, false),
-        b"shallow" => (Shallow, false),
-        b"gc.pid" => (GcPid, false),
-        b"gc.log" => (GcLog, false),
-        b"fsmonitor--daemon.ipc" => (FsmonitorIpc, true),
-        _ => return None,
-    };
-    Some(exact)
+    EXACT_DATA_NAMES
+        .iter()
+        .find(|&&(key, _)| key == name)
+        .map(|&(_, value)| value)
 }
 
 fn directory_match(name: &[u8]) -> Option<DataName> {
@@ -186,26 +189,28 @@ fn classify_whole(kind: FileKind) -> Classified {
     }
 }
 
+fn classify_git_dir(bytes: &[u8], scope: Scope) -> Classified {
+    if let Some(data) = directory_match(bytes) {
+        if data == DataName::Objects && scope == Scope::Admin {
+            return Classified::Descend(Scope::Store);
+        }
+        return Classified::Data(data);
+    }
+    if scope == Scope::Admin {
+        match bytes {
+            b"lfs" => return Classified::Descend(Scope::Lfs),
+            b"info" => return Classified::Descend(Scope::Info),
+            b"modules" => return Classified::Descend(Scope::Modules),
+            b"worktrees" => return Classified::Descend(Scope::Worktrees),
+            _ => {}
+        }
+    }
+    Classified::Descend(Scope::Whole)
+}
+
 fn classify_git_entry(bytes: &[u8], kind: FileKind, scope: Scope) -> Classified {
     match kind {
-        FileKind::Dir => {
-            if let Some(data) = directory_match(bytes) {
-                if data == DataName::Objects && scope == Scope::Admin {
-                    return Classified::Descend(Scope::Store);
-                }
-                return Classified::Data(data);
-            }
-            if scope == Scope::Admin {
-                match bytes {
-                    b"lfs" => return Classified::Descend(Scope::Lfs),
-                    b"info" => return Classified::Descend(Scope::Info),
-                    b"modules" => return Classified::Descend(Scope::Modules),
-                    b"worktrees" => return Classified::Descend(Scope::Worktrees),
-                    _ => {}
-                }
-            }
-            Classified::Descend(Scope::Whole)
-        }
+        FileKind::Dir => classify_git_dir(bytes, scope),
         FileKind::File | FileKind::Special(_) => {
             if let Some((data, socket_only)) = name_match(bytes) {
                 if socket_only && !matches!(kind, FileKind::Special(mode) if mode == libc::S_IFSOCK)

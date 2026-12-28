@@ -196,23 +196,7 @@ fn promote(
     let branch = planned.iter().find(|update| update.is_branch);
     validate_branch_owner(program, scope, branch)?;
     validate_planned_updates(program, scope, &common, &planned)?;
-    let refresh = match branch {
-        Some(_) if store.refresh_index => !refresh_blocked_by_content_filter(program, scope)?,
-        _ => false,
-    };
-    let guard = fetch_to_temp_refs(program, &private, &common, &planned)?;
-    let prepared_index = match branch {
-        Some(update) if store.refresh_index => Some(prepare_merged_index(
-            program, scope, &common, update, refresh,
-        )?),
-        _ => None,
-    };
-    validate_branch_owner(program, scope, branch)?;
-    commit_ref_transaction(program, &common, &planned)?;
-    if let Some(prepared) = prepared_index {
-        prepared.install().map_err(PromotionFailure::AfterCommit)?;
-    }
-    guard.finish().map_err(PromotionFailure::AfterCommit)?;
+    fetch_and_commit(program, store, scope, &private, &common, &planned, branch)?;
     let branch = planned
         .into_iter()
         .find(|u| u.is_branch)
@@ -222,6 +206,35 @@ fn promote(
             to: u.to,
         });
     Ok(branch)
+}
+
+fn fetch_and_commit(
+    program: &str,
+    store: &SeatGitStore,
+    scope: &GitScope,
+    private: &str,
+    common: &str,
+    planned: &[PlannedUpdate],
+    branch: Option<&PlannedUpdate>,
+) -> Result<(), PromotionFailure> {
+    let refresh = match branch {
+        Some(_) if store.refresh_index => !refresh_blocked_by_content_filter(program, scope)?,
+        _ => false,
+    };
+    let guard = fetch_to_temp_refs(program, private, common, planned)?;
+    let prepared_index = match branch {
+        Some(update) if store.refresh_index => Some(prepare_merged_index(
+            program, scope, common, update, refresh,
+        )?),
+        _ => None,
+    };
+    validate_branch_owner(program, scope, branch)?;
+    commit_ref_transaction(program, common, planned)?;
+    if let Some(prepared) = prepared_index {
+        prepared.install().map_err(PromotionFailure::AfterCommit)?;
+    }
+    guard.finish().map_err(PromotionFailure::AfterCommit)?;
+    Ok(())
 }
 
 /// Compute the delta set of refs the seat actually changed relative to its

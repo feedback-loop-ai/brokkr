@@ -778,42 +778,10 @@ impl Engine {
         if span == Span::Effect {
             self.spans.step_pin = None;
         }
-        let pin_error = {
-            let pin = match span {
-                Span::Effect => self.spans.effect_pin.as_ref(),
-                Span::Step => self.spans.step_pin.as_ref(),
-            };
-            match pin {
-                Some(SpanPin::Pinned(pinned)) => match pinned.verify_entry() {
-                    Ok(()) => None,
-                    Err(error) => Some(pin_error_evidence(error, ObservationStage::Close)),
-                },
-                Some(SpanPin::Unchecked) | None => None,
-            }
+        let (defect, observation) = match self.verify_span_pin(span) {
+            Some(reason) => (Some(reason), None),
+            None => self.check_armed_gate(armed, effect_id),
         };
-        let mut defect = pin_error;
-        let mut observation = None;
-        if defect.is_none() {
-            if let Some(start) = armed.gate {
-                match self.close_gate(start) {
-                    GateEnd::Defect(reason) => defect = Some(reason),
-                    GateEnd::Accepted { head } => {
-                        observation = Some(Observed {
-                            effect_id: effect_id.to_string(),
-                            head,
-                        });
-                    }
-                }
-            }
-            if defect.is_none() {
-                if let Some(reason) = armed
-                    .container_ro
-                    .and_then(crate::container::check_ro_guard)
-                {
-                    defect = Some(reason);
-                }
-            }
-        }
         if defect.is_none() {
             if let Some(observed) = observation {
                 self.spans.checked = Some(observed.clone());
@@ -824,6 +792,46 @@ impl Engine {
             self.spans.step_pin = None;
         }
         defect
+    }
+
+    fn verify_span_pin(&self, span: Span) -> Option<String> {
+        let pin = match span {
+            Span::Effect => self.spans.effect_pin.as_ref(),
+            Span::Step => self.spans.step_pin.as_ref(),
+        };
+        match pin {
+            Some(SpanPin::Pinned(pinned)) => pinned
+                .verify_entry()
+                .err()
+                .map(|error| pin_error_evidence(error, ObservationStage::Close)),
+            Some(SpanPin::Unchecked) | None => None,
+        }
+    }
+
+    fn check_armed_gate(
+        &self,
+        armed: SpanStart,
+        effect_id: &str,
+    ) -> (Option<String>, Option<Observed>) {
+        let mut defect = None;
+        let mut observation = None;
+        if let Some(start) = armed.gate {
+            match self.close_gate(start) {
+                GateEnd::Defect(reason) => defect = Some(reason),
+                GateEnd::Accepted { head } => {
+                    observation = Some(Observed {
+                        effect_id: effect_id.to_string(),
+                        head,
+                    });
+                }
+            }
+        }
+        if defect.is_none() {
+            defect = armed
+                .container_ro
+                .and_then(crate::container::check_ro_guard);
+        }
+        (defect, observation)
     }
 
     /// What a gate's end shows against its `start`. A reading Git gave no

@@ -89,6 +89,13 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
         Intermediate(kind) => intermediate(f, kind),
         Include(kind) => include(f, kind),
         Reference => ordinary::reference(f),
+        other => build_config_route(f, other),
+    }
+}
+
+fn build_config_route(f: &mut Fixture, case: Route) {
+    use Route::*;
+    match case {
         SplitIndex => {
             f.config("core.splitIndex", "true");
             f.git(&["update-index", "--split-index"]);
@@ -114,6 +121,13 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
                 ordinary::sibling(f, "live");
             }
         }
+        other => build_worktree_route(f, other),
+    }
+}
+
+fn build_worktree_route(f: &mut Fixture, case: Route) {
+    use Route::*;
+    match case {
         Relative { added } => {
             f.global("[worktree]\n useRelativePaths = true\n");
             if added {
@@ -137,6 +151,13 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
         }
         Ipc(kind) => super::refused::special(&f.repo.join(".git/fsmonitor--daemon.ipc"), kind),
         RelativeFile(kind) => relative_file(f, kind),
+        other => build_misc_route(f, other),
+    }
+}
+
+fn build_misc_route(f: &mut Fixture, case: Route) {
+    use Route::*;
+    match case {
         Registered { sibling } => registered(f, sibling),
         Converging { overflow } => converging(f, overflow),
         ConvergingLate { overflow } => converging_late(f, overflow),
@@ -156,7 +177,7 @@ pub(super) fn build(f: &mut Fixture, case: Route) {
                 f.track(&[".githooks/sub"]);
             }
         }
-        FsMonitor => f.config("core.fsmonitor", "true"),
+        _ => f.config("core.fsmonitor", "true"),
     }
 }
 

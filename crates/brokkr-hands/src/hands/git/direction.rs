@@ -220,22 +220,36 @@ fn apply_config_plan(
         observer.budgets.charge_listing(owner.clone(), file, base)?;
     }
     for (external, resolution) in resolved {
-        let super::route::Resolution::Reached { path, kind } = resolution else {
-            continue;
-        };
-        if !kind.is_dir() {
-            continue;
-        }
-        let canonical = path.into_path();
-        let scope = match external.kind {
-            config_record::ExternalKind::Hooks => data::Scope::Whole,
-            config_record::ExternalKind::Template => data::Scope::Template,
-        };
-        let place = Place::new(external.phase, external.repository, RecordClass::Content);
-        let owner = external.content_owner.clone();
-        observer.start_content_root(&canonical, &canonical, scope, owner, place, false)?;
+        start_external_root(observer, external, resolution)?;
     }
     Ok(())
+}
+
+fn start_external_root(
+    observer: &mut Observer<'_>,
+    external: &config_record::ExternalDir,
+    resolution: super::route::Resolution,
+) -> Result<(), GitPinError> {
+    let super::route::Resolution::Reached { path, kind } = resolution else {
+        return Ok(());
+    };
+    if !kind.is_dir() {
+        return Ok(());
+    }
+    let canonical = path.into_path();
+    let scope = match external.kind {
+        config_record::ExternalKind::Hooks => data::Scope::Whole,
+        config_record::ExternalKind::Template => data::Scope::Template,
+    };
+    let place = Place::new(external.phase, external.repository, RecordClass::Content);
+    observer.start_content_root(
+        &canonical,
+        &canonical,
+        scope,
+        external.content_owner.clone(),
+        place,
+        false,
+    )
 }
 
 fn record_default_hooks(
