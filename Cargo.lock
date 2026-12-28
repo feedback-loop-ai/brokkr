@@ -352,7 +352,7 @@ checksum = "dc0b364ead1874514c8c2855ab558056ebfeb775653e7ae45ff72f28f8f3166c"
 
 [[package]]
 name = "brokkr-bridge"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "brokkr-protocol",
@@ -369,7 +369,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-cli"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -411,7 +411,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-core"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "hex",
  "serde",
@@ -424,7 +424,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-drivers"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "base64 0.23.1",
  "brokkr-core",
@@ -445,7 +445,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-hands"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-protocol",
  "hex",
@@ -466,7 +466,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-protocol"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "hex",
@@ -484,7 +484,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-runtime"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "brokkr-drivers",
@@ -509,14 +509,14 @@ dependencies = [
 
 [[package]]
 name = "brokkr-seatbelt-probe"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-hands",
 ]
 
 [[package]]
 name = "brokkr-store"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "hex",
@@ -534,7 +534,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-store-http"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "brokkr-store",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-store-pg"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "brokkr-store",
@@ -569,7 +569,7 @@ dependencies = [
 
 [[package]]
 name = "brokkr-view"
-version = "0.20.0"
+version = "0.21.0"
 dependencies = [
  "brokkr-core",
  "serde",
