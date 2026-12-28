@@ -40,17 +40,17 @@ pub const KEEP_PREFIX: &str = "refs/forge/keep";
 
 #[derive(Debug, Error)]
 pub enum KeepRefsError {
+    #[error("'{0}' cannot name a keep-ref: a run id here is letters, digits, '.', '_' and '-'")]
+    UnusableRunId(String),
     #[error("git {verb} failed: {detail}")]
     Git { verb: &'static str, detail: String },
+    #[error(transparent)]
+    Store(#[from] brokkr_store::StoreError),
+    #[error(transparent)]
+    Pin(#[from] GitPinError),
     /// Git never started, or stalled: what it was asked is unknown.
     #[error("git gave no answer: {0}")]
     Unanswered(#[from] Unanswered),
-    #[error(transparent)]
-    Pin(#[from] GitPinError),
-    #[error(transparent)]
-    Store(#[from] brokkr_store::StoreError),
-    #[error("'{0}' cannot name a keep-ref: a run id here is letters, digits, '.', '_' and '-'")]
-    UnusableRunId(String),
 }
 
 /// What one plant did. The kept set is the plan carried out; `absent`

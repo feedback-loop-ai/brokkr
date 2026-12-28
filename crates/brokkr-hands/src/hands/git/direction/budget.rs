@@ -94,25 +94,18 @@ impl Budgets {
             let prev = self.used.entry(previous).or_default();
             prev.0 = prev.0.saturating_sub(1);
             prev.1 = prev.1.saturating_sub(add);
-            let state = self.used.entry(owner.clone()).or_default();
-            if state.0 >= DIRECTION_ENTRY_LIMIT {
-                return Err(GitPinError::DirectionManifestTooLarge {
-                    path: path.to_path_buf(),
-                    limit: DIRECTION_ENTRY_LIMIT,
-                });
-            }
-            if state.1.saturating_add(add) > DIRECTION_TOTAL_BYTE_LIMIT {
-                return Err(GitPinError::DirectionManifestBytesTooLarge {
-                    path: path.to_path_buf(),
-                    limit: DIRECTION_TOTAL_BYTE_LIMIT as usize,
-                });
-            }
-            state.0 += 1;
-            state.1 += add;
-            self.records.insert(path.to_path_buf(), (owner, add));
-            return Ok(());
+            return self.record_charge(owner, path, add);
         }
         let add = bytes.unwrap_or(0);
+        self.record_charge(owner, path, add)
+    }
+
+    fn record_charge(
+        &mut self,
+        owner: BudgetOwner,
+        path: &Path,
+        add: u64,
+    ) -> Result<(), GitPinError> {
         let state = self.used.entry(owner.clone()).or_default();
         if state.0 >= DIRECTION_ENTRY_LIMIT {
             return Err(GitPinError::DirectionManifestTooLarge {

@@ -113,18 +113,7 @@ impl<'a> Discovery<'a> {
                     self.unsupported_command(variable, RouteCause::UnsupportedForm);
                 } else if let Some(path) = expand_value(self.observed, bytes) {
                     if path.is_absolute() {
-                        let canonical = canonical_entry(&path);
-                        self.plan.external_dirs.push(ExternalDir {
-                            spelling: path.clone(),
-                            route_owner: BudgetOwner::SharedConfig,
-                            content_owner: BudgetOwner::HooksOrTemplate(canonical.clone()),
-                            phase: 1,
-                            repository: 0,
-                            kind: ExternalKind::Template,
-                        });
-                        let reader = ConfigReader::Template(canonical);
-                        self.enqueue(path.join("config"), reader.clone())?;
-                        self.enqueue(path.join("config.worktree"), reader)?;
+                        self.enqueue_template_dir(path)?;
                     } else {
                         self.unsupported_command(variable, RouteCause::RelativeTemplate);
                     }

@@ -14,6 +14,18 @@ use super::{
     OverlayWrites, Sealed, Workspace,
 };
 
+fn resolve_identity<'a>(
+    identity: Option<&'a [(String, String)]>,
+    workdir: &Path,
+    computed: &'a mut Option<Vec<(String, String)>>,
+) -> Result<&'a [(String, String)], String> {
+    if let Some(identity) = identity {
+        return Ok(identity);
+    }
+    let built = super::git_identity(workdir).map_err(|error| format!("namespace: {error}"))?;
+    Ok(computed.insert(built))
+}
+
 /// One bash command run in a box over `workdir`, its scratch held as
 /// `scratch`, bounded in time and output, its overlay binds writing in the
 /// held session `writes`: the body [`super::execute`] and
@@ -47,15 +59,8 @@ impl Bounded<'_> {
             crate::hands::namespace::workspace::refuse_git_at_build(self.sealed),
             "namespace",
         )?;
-        let computed;
-        let identity = match self.identity {
-            Some(identity) => identity,
-            None => {
-                computed = super::git_identity(self.workdir)
-                    .map_err(|error| format!("namespace: {error}"))?;
-                &computed
-            }
-        };
+        let mut computed = None;
+        let identity = resolve_identity(self.identity, self.workdir, &mut computed)?;
         let workspace = Workspace {
             spec: self.spec,
             workdir: self.workdir,
@@ -227,15 +232,8 @@ impl Passed<'_> {
         // the box makes there is made relative to it (#1091 ar10, P3).
         crate::hands::namespace::workspace::refuse_git_at_build(&sealed)
             .map_err(|error| format!("namespace: {error}"))?;
-        let computed;
-        let identity = match self.identity {
-            Some(identity) => identity,
-            None => {
-                computed = super::git_identity(self.workdir)
-                    .map_err(|error| format!("namespace: {error}"))?;
-                &computed
-            }
-        };
+        let mut computed = None;
+        let identity = resolve_identity(self.identity, self.workdir, &mut computed)?;
         let scratch = self.session.below(Path::new("call"));
         let workspace = Workspace {
             spec: &with_self,

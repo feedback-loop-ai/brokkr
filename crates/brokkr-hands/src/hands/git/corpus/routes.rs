@@ -655,8 +655,7 @@ fn registered(f: &mut Fixture, sibling: bool) {
     assert_eq!(f.repo.join(".git/modules").exists(), sibling);
 }
 
-fn converging(f: &Fixture, overflow: bool) {
-    // Suppress installation-dependent sample hooks and info/exclude.
+fn converging_base(f: &Fixture) -> (PathBuf, PathBuf) {
     f.global("[init]\n templateDir =\n");
     ordinary::module(f, "lib");
     let z = f.root.join("z");
@@ -667,44 +666,41 @@ fn converging(f: &Fixture, overflow: bool) {
         z.join("b.cfg"),
         format!("[init]\n templateDir = {}\n", dir.display()),
     );
-    let file = z.join("a.cfg");
-    f.run(
-        &f.repo.join("lib"),
-        &["config", "include.path", name(&file)],
-    );
+    (z.join("a.cfg"), z)
+}
+
+fn finish_converging(f: &Fixture, file: &Path, entry: &Path, cap: usize, overflow: bool) {
+    f.run(&f.repo.join("lib"), &["config", "include.path", name(file)]);
     ordinary::deinit(f, "lib");
     let store = f.repo.join(".git/modules/lib");
     write(store.join("config.worktree"), observation("held-worktree"));
-    // Both own files are listed. The converging files belong to shared.
     super::fill_admin(&store, 511, 3);
 
-    // Every ancestor through F (including /), home, the two global
-    // locations (.config absent), the global listing, z and the template
-    // route. Absent includes cost just their first missing component.
     let other = f.root.ancestors().count() + 6;
     let mut global = format!(
         "[includeIf \"onbranch:inactive\"]\n path = {}\n",
-        file.display()
+        entry.display()
     );
-    for n in other..508 + usize::from(overflow) {
+    for n in other..(cap + usize::from(overflow)) {
         global.push_str(&format!(" path = missing-{n:03}\n"));
     }
     f.global(&global);
 }
 
+fn converging(f: &Fixture, overflow: bool) {
+    // Suppress installation-dependent sample hooks and info/exclude.
+    let (file, _) = converging_base(f);
+    // Both own files are listed. The converging files belong to shared.
+    // Every ancestor through F (including /), home, the two global
+    // locations (.config absent), the global listing, z and the template
+    // route. Absent includes cost just their first missing component.
+    finish_converging(f, &file, &file, 508, overflow);
+}
+
 fn converging_late(f: &Fixture, overflow: bool) {
     // The shared reader reaches a.cfg and b.cfg only after the held module
     // has listed both (DD9's late shared reader).
-    f.global("[init]\n templateDir =\n");
-    ordinary::module(f, "lib");
-    let z = f.root.join("z");
-    write(z.join("a.cfg"), "[include]\n path = b.cfg\n");
-    let dir = f.root.join("tpl");
-    fs::create_dir(&dir).unwrap();
-    write(
-        z.join("b.cfg"),
-        format!("[init]\n templateDir = {}\n", dir.display()),
-    );
+    let (file, _) = converging_base(f);
     let home = f.root.join("home");
     write(
         home.join("x.cfg"),
@@ -712,27 +708,9 @@ fn converging_late(f: &Fixture, overflow: bool) {
     );
     write(
         home.join("y.cfg"),
-        format!("[include]\n path = {}\n", z.join("a.cfg").display()),
+        format!("[include]\n path = {}\n", file.display()),
     );
-    let file = z.join("a.cfg");
-    f.run(
-        &f.repo.join("lib"),
-        &["config", "include.path", name(&file)],
-    );
-    ordinary::deinit(f, "lib");
-    let store = f.repo.join(".git/modules/lib");
-    write(store.join("config.worktree"), observation("held-worktree"));
-    super::fill_admin(&store, 511, 3);
-
-    let other = f.root.ancestors().count() + 6;
-    let mut global = format!(
-        "[includeIf \"onbranch:inactive\"]\n path = {}\n",
-        home.join("x.cfg").display()
-    );
-    for n in other..(504 + usize::from(overflow)) {
-        global.push_str(&format!(" path = missing-{n:03}\n"));
-    }
-    f.global(&global);
+    finish_converging(f, &file, &home.join("x.cfg"), 504, overflow);
 }
 
 fn inactive(f: &Fixture, kind: super::Special) {

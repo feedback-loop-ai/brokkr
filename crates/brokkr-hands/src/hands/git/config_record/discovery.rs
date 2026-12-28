@@ -484,6 +484,10 @@ impl<'a> Discovery<'a> {
             self.unsupported(spelling, RouteCause::RelativeTemplate)?;
             return Ok(());
         }
+        self.enqueue_template_dir(template)
+    }
+
+    pub(super) fn enqueue_template_dir(&mut self, template: PathBuf) -> Result<(), GitPinError> {
         let canonical = canonical_entry(&template);
         self.plan.external_dirs.push(ExternalDir {
             spelling: template.clone(),

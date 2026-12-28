@@ -166,39 +166,22 @@ mod tests {
 
     #[test]
     fn shows_maps_the_last_effective_bind_under_masks_and_rebinds() {
+        let mirror = Path::new("/mirror/objects");
+        let pack = Path::new("/mirror/objects/pack");
         let mut namespace = Namespace::open(super::super::Profile::Workspace, false);
-        namespace.mount(
-            Mount::RoBind,
-            Path::new("/mirror/objects"),
-            "/mirror/objects",
-        );
-        assert_eq!(
-            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
-            Some(PathBuf::from("/mirror/objects/pack"))
-        );
+        namespace.mount(Mount::RoBind, mirror, "/mirror/objects");
+        assert_eq!(namespace.shows(pack, |_| true), Some(pack.to_path_buf()));
         // A later covering mask hides the mirror.
         namespace.mask("/mirror");
-        assert_eq!(
-            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
-            None
-        );
+        assert_eq!(namespace.shows(pack, |_| true), None);
         // A still later visible rebind restores it.
-        namespace.mount(
-            Mount::RoBind,
-            Path::new("/mirror/objects"),
-            "/mirror/objects",
-        );
-        assert_eq!(
-            namespace.shows(Path::new("/mirror/objects/pack"), |_| true),
-            Some(PathBuf::from("/mirror/objects/pack"))
-        );
+        namespace.mount(Mount::RoBind, mirror, "/mirror/objects");
+        assert_eq!(namespace.shows(pack, |_| true), Some(pack.to_path_buf()));
         // A dropped optional rebind has no effect; the earlier bind remains.
         namespace.mount(Mount::BindTry, Path::new("/absent"), "/mirror/objects");
         assert_eq!(
-            namespace.shows(Path::new("/mirror/objects/pack"), |host| {
-                host != Path::new("/absent")
-            }),
-            Some(PathBuf::from("/mirror/objects/pack"))
+            namespace.shows(pack, |host| host != Path::new("/absent")),
+            Some(pack.to_path_buf())
         );
         // An intervening directory creation hides nothing.
         namespace.mount(Mount::Bind, Path::new("/view"), "/view");

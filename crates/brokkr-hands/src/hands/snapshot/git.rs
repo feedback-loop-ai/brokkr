@@ -5,12 +5,16 @@
 //! ref names are parsed from raw bytes via [`OsStr::from_bytes`] so non-UTF-8
 //! paths and branch names are preserved losslessly without `from_utf8_lossy`.
 
-use std::collections::BTreeMap;
-use std::ffi::OsStr;
-use std::fs;
-use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, PermissionsExt};
-use std::path::{Component, Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    ffi::OsStr,
+    fs,
+    os::unix::{
+        ffi::OsStrExt,
+        fs::{MetadataExt, PermissionsExt},
+    },
+    path::{Component, Path, PathBuf},
+};
 
 use super::{
     io_err, optional_hash_entry, optional_sorted_dir_names, optional_symlink_metadata,
@@ -173,15 +177,28 @@ pub(super) fn snapshot_git_integrity(
     Ok(())
 }
 
-fn snapshot_local_dot_git_pointer(
+fn snapshot_local_dot_git_with(
     workdir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+    handler: fn(
+        &Path,
+        &Path,
+        &fs::Metadata,
+        &mut BTreeMap<SnapshotKey, EntryDigest>,
+    ) -> Result<(), SnapshotError>,
 ) -> Result<(), SnapshotError> {
     let dot_git = workdir.join(".git");
     let Some(meta) = optional_symlink_metadata(&dot_git)? else {
         return Ok(());
     };
-    snapshot_dot_git_marker(workdir, &dot_git, &meta, entries)
+    handler(workdir, &dot_git, &meta, entries)
+}
+
+fn snapshot_local_dot_git_pointer(
+    workdir: &Path,
+    entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
+) -> Result<(), SnapshotError> {
+    snapshot_local_dot_git_with(workdir, entries, snapshot_dot_git_marker)
 }
 
 fn snapshot_dot_git_marker(
@@ -263,11 +280,7 @@ fn snapshot_local_dot_git(
     workdir: &Path,
     entries: &mut BTreeMap<SnapshotKey, EntryDigest>,
 ) -> Result<(), SnapshotError> {
-    let dot_git = workdir.join(".git");
-    let Some(meta) = optional_symlink_metadata(&dot_git)? else {
-        return Ok(());
-    };
-    snapshot_dot_git_meta(workdir, &dot_git, &meta, entries)
+    snapshot_local_dot_git_with(workdir, entries, snapshot_dot_git_meta)
 }
 
 pub(super) fn snapshot_dot_git_meta(

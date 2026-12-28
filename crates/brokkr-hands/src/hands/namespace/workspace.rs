@@ -710,8 +710,8 @@ fn refuse_alternates_not_shown(
     workdir: &Path,
     opened: &[(PathBuf, Option<OwnedFd>)],
 ) -> std::io::Result<()> {
-    let present = |host: &Path| present_in(opened, host);
     let mut seen = std::collections::BTreeSet::new();
+    let present = |host: &Path| present_in(opened, host);
     while let Some(objects) = stack.pop() {
         let key = std::fs::canonicalize(&objects).unwrap_or_else(|_| objects.clone());
         if !seen.insert(key) {

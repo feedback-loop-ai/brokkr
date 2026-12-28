@@ -1,10 +1,12 @@
 //! Region frontier and walk scope (design DD13, DD14).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
-use std::rc::Rc;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ffi::OsStr,
+    os::unix::ffi::OsStrExt,
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use super::super::ask::{self, DataAnswers, Stage};
 use super::super::checkout::is_bare_shape;
