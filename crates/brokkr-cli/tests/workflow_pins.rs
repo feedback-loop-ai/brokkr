@@ -1486,7 +1486,7 @@ fn unbounded_jobs(file: &str, text: &str) -> Vec<String> {
 #[test]
 fn timeout_rule_exempts_only_reusable_workflow_callers() {
     let shards = read(".github/workflows/macos-test-shards.yml");
-    let no_shard_timeout = shards.replacen("    timeout-minutes: 60\n", "", 1);
+    let no_shard_timeout = shards.replacen("    timeout-minutes: 90\n", "", 1);
     assert_ne!(no_shard_timeout, shards);
     assert_eq!(
         unbounded_jobs(".github/workflows/macos-test-shards.yml", &no_shard_timeout),
@@ -1512,7 +1512,7 @@ fn timeout_rule_exempts_only_reusable_workflow_callers() {
         unbounded_jobs(".github/workflows/macos-test-shards.yml", &reindented),
         Vec::<String>::new()
     );
-    let reindented_unbounded = reindented.replacen("      timeout-minutes: 60\n", "", 1);
+    let reindented_unbounded = reindented.replacen("      timeout-minutes: 90\n", "", 1);
     assert_ne!(reindented_unbounded, reindented);
     assert_eq!(
         unbounded_jobs(
