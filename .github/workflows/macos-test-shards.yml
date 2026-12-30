@@ -26,10 +26,11 @@ jobs:
       matrix:
         machine: [macos/1, macos/2, macos/3, macos/4, macos/5]
     runs-on: macos-latest
-    # 60, not the usual 20 (operator ruling 2026-11-11): macOS shards are
-    # rebalanced across five runners (scripts/test-shards.sh), and slow hosted
-    # runners under capacity constraints can run past 45 minutes.
-    timeout-minutes: 60
+    # 90, not the usual 20 (raised from 60 after cold v0.22.0 release macos/2
+    # passed all tests in 59m20s and timed out during bundle compile): macOS
+    # shards are rebalanced across five runners (scripts/test-shards.sh), and
+    # uncached release builds on slow hosted runners can exceed 60 minutes.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:

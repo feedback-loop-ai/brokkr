@@ -1343,7 +1343,10 @@ fn upstream_write_failure_and_deadline_before_first_byte_are_distinguished() {
     // `relay_response` would return 200 / `Allowed` instead of taking the
     // post-egress write-failure branch (`502` / `UpstreamFailedAfterEgress`).
     let (up_tcp, mut up_peer) = tcp_pair();
-    let up_ctrl = up_tcp.try_clone().unwrap();
+    let mut up_ctrl = up_tcp.try_clone().unwrap();
+    up_ctrl
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
     let buffered_response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
     up_peer.write_all(buffered_response).unwrap();
 
@@ -1395,8 +1398,11 @@ fn upstream_write_failure_and_deadline_before_first_byte_are_distinguished() {
     assert_eq!(up_seen, head_bytes);
 
     drop(up_peer);
+    // Drain via the plain cloned handle rather than `DeadlineTcpStream::read`:
+    // macOS/XNU rejects `setsockopt(SO_RCVTIMEO)` with `EINVAL` once both
+    // `Shutdown::Write` and peer close have happened on the socket.
     let mut unread_response = Vec::new();
-    upstream.read_to_end(&mut unread_response).unwrap();
+    up_ctrl.read_to_end(&mut unread_response).unwrap();
     assert_eq!(unread_response, buffered_response);
 }
 
