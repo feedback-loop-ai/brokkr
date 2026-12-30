@@ -487,6 +487,14 @@ kind reads `tool.mcp__<server>__<tool>`.
 - **Cold and resumed**: with trust, the run server started in the workdir on the cold turn
   and on both resumed turns (`live-08-l2-cold.starts`, `live-09-l2-warm.starts`,
   `live-10-l2-warm-model-change.starts`).
+- **Untrusted cold and resumed**. On Linux, Muse Code 1.4.28 (1.4.28-R10562.1) ran
+  `cap-si2-hostile-repo-untrusted-l2-cold` and `cap-si2-hostile-repo-untrusted-l2-rejoin`
+  in the hostile git workspace with a private HOME and the engine server configured.
+  Both `.starts` and both `.hooks.txt` files are empty. The cold stderr reports that Muse
+  skipped `AGENTS.md`. The repository marker is absent from both turns. Both stderr
+  captures report that the untrusted workspace withholds project MCP servers from
+  `.mcp.json`. Both durable startup tasks report `MCP startup withheld 1 server: workspace
+  is untrusted.` Both streams record `probe_degraded_reason: skipped_untrusted`.
 - **(c) The model calls it**: `live-07-mcp-ping` (trust, `--approval-mode never`): one call, the
   server logged `call engine sentinel_ping {"note": "ping"}`, and the answer was `PONG-engine`.
   An MCP call needs approval under `on-request`. With the judge off it is denied, and with the
@@ -510,6 +518,9 @@ kind reads `tool.mcp__<server>__<tool>`.
 | `live-08-l2-cold` | `--session-id 0199bbbb-…-000000000001`, trust, engine server, spark-1.3 low, "Remember the code word PELICAN." | 0 | `OK`. `run.model.configured.source: startup` |
 | `live-09-l2-warm` | the same id and flags, "What was the code word?" | 0 | **`PELICAN`**. `source: replay`. 33,393 of 33,965 input tokens were cached |
 | `live-10-l2-warm-model-change` | the same id, `--model muse-ember-1.1` | 0 | `NACILEP`: the new model applies on a resumed session (`source: startup`, `run.usage` names ember-1.1) |
+| `cap-si2-hostile-repo-untrusted-l2-cold` | `--session-id 0199cccc-0000-7000-8000-000000000001`, spark-1.3 low, untrusted, engine server | 0 | `READY`, `run.model.configured.source: startup` |
+| `cap-si2-hostile-repo-untrusted-l2-rejoin` | same id and flags, "Reply READY." | 0 | `READY`, `run.model.configured.source: replay`. The durable `session.resumed` at sequence 61 points to terminal sequence 52 and one prior turn |
+| `cap-si2-hostile-repo-untrusted-l2-export` | `muse export --session <id> --out <file>` | 0 | `turn_count: 2`, `is_copied_context: false`, `root_session_id` and `session_id` both `0199cccc-0000-7000-8000-000000000001`. The matching log is `cap-si2-hostile-repo-untrusted-l2.session.jsonl` |
 | `live-l2-export`, `echo-l2-export` | `muse export --session <id> --out <file>` | 0 | one JSON document (`export_schema_version: 1`; `sessions[]` with `turn_count`, `step_count`, `trajectory_id`; `events[]` with every raw record). It names the served model of every step (spark-1.3 four times, ember-1.1 twice). It reads local files only, needs no credential, and stdout holds the path line |
 | `echo-l2-trace` | `muse trace inspect --session-log <session.jsonl> --format text --render-mode compact` | 0 | a summary (`Result: completed`, record counts) |
 | `echo-l2-sessions-json` | `muse sessions --json` | 0 | `{"sessions":[]}`: it lists running sessions only |
@@ -662,3 +673,35 @@ The session logs of both turns are kept whole, as Muse wrote them under the seat
 **An export after shell calls reports gaps, all of them live-only tool output.** `seat-hook-gate-updated.export.json` (`muse export` of that turn's session, offline, no credential; `.cmd` beside it) has `diagnostics` `{"gaps": 4, "omitted_live_only": 4, "duplicate_records": 0, "unknown_payload_kinds": 0, "unparseable_lines": 0}` and `saw_history_gap: true`. Each of the four is an event `{"kind": "gap", "marker": "omitted_live_only", "omitted_record": {"durability": "ephemeral", "omission_class": "task_tool_delta_v1", "payload_type": "runtime.session", "record_type": "status", ...}}`: a streamed tool-output delta that is never made durable. Nothing a served-model check reads is omitted: the export holds all seven `model_completed` events of the turn. Tool-less exports in this record have `gaps: 0` and `saw_history_gap: false` (`echo-l2-export.json`, `live-l2-export.json`). So `saw_history_gap` alone does not mean a step is missing; a gap of any other marker, durability or class would.
 
 The gate in `tools/gate.py` admits a call only when its whole command is one granted program with plain arguments (no `;&|$<>()` backquote, newline or backslash); a product gate is the engine's own, not this script.
+
+## Level 3 boxed hands
+
+On 2026-12-28 the operator chose experimental MSP admission for
+1.4.28-R10562.1 on Linux. The [capture directory](muse-code-1-4/)
+contains the sanitized command, exit, stderr, server starts and hook
+sentinels for each probe. The MSP probes also include both directions of
+JSON-RPC in `.wire.jsonl`. [The schema subset](muse-code-1-4/cap-l3-msp-schema-subset.json)
+lists the request and response fields. The endpoint was scripted.
+
+| Probe | Observation |
+|---|---|
+| [cap-l3-agents-untrusted](muse-code-1-4/cap-l3-agents-untrusted.ndjson) | `exec --agents` withholds the configured engine in the untrusted workspace. |
+| [cap-l3-msp-no-gate-untrusted](muse-code-1-4/cap-l3-msp-no-gate-untrusted.wire.jsonl) | Even with a `sessionMcp` grant, admission without the environment switch returns -32602, `session_mcp_admission_unserved`. |
+| [cap-l3-msp-admitted-untrusted-hostile-cold](muse-code-1-4/cap-l3-msp-admitted-untrusted-hostile-cold.wire.jsonl) | With the switch and empty preset the root admits only engine. Muse rejects `muse.bash` as unknown. The sentinel returns `PONG-engine`. |
+| [cap-l3-msp-admitted-untrusted-hostile-rejoin](muse-code-1-4/cap-l3-msp-admitted-untrusted-hostile-rejoin.wire.jsonl) | A new process admits the required server again on resume. The starts log shows a second list operation. Approval mode is replayed. |
+| [cap-l3-msp-bad-cmd-required](muse-code-1-4/cap-l3-msp-bad-cmd-required.wire.jsonl) | A missing required command produces `turn/completed` with terminal `failed` and `configError` before model work. |
+
+Neither hostile visit loads repository MCP configuration, AGENTS.md or
+hooks. The [request summary](muse-code-1-4/cap-l3-msp-admitted-untrusted-hostile-requests.summary.json)
+shows only `mcp__engine` on main requests. Reminder requests have their own
+surface. The [session log](muse-code-1-4/cap-l3-msp-admitted-untrusted-hostile.session.jsonl)
+records the cold terminal at sequence 92 and the matching resume at 99.
+Both visits report a goal-reminder child with 400 input, 28 cached, 80
+output and 20 reasoning tokens. Foreground input is 200 cold and 100 on
+rejoin. Including the child gives 600 and 500 respectively. The roster's
+`same-as-main` is a model selection policy. The running task and usage
+owner establish which child actually ran.
+
+There is no separate MSP export in this capture. Replay tests pair the
+recorded log with the measured 1.4.28 export wrappers. The driver requires
+the export to reproduce the ordered log envelopes.

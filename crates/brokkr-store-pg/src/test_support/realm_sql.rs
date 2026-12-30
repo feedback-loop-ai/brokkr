@@ -17,6 +17,16 @@ pub(super) fn in_realm(db: &MockDb, id: i64, realm: Option<&str>) -> bool {
     db.queue_realms.get(&id).map(String::as_str) == realm
 }
 
+pub(super) fn claim_marks(db: &MockDb) -> std::collections::BTreeMap<Option<String>, i64> {
+    let mut latest = std::collections::BTreeMap::new();
+    for (id, mark) in &db.queue_claim_marks {
+        let realm = db.queue_realms.get(id).cloned();
+        let at = latest.entry(realm).or_insert(*mark);
+        *at = (*at).max(*mark);
+    }
+    latest
+}
+
 pub(super) fn exec_realms(
     db: &mut MockDb,
     norm: &str,
@@ -24,13 +34,7 @@ pub(super) fn exec_realms(
 ) -> Option<SqlRes> {
     let rows = match norm {
         "SELECT realm, MAX(claim_mark) FROM brokkr_queue_entries WHERE claim_mark IS NOT NULL GROUP BY realm" => {
-            let mut latest = std::collections::BTreeMap::new();
-            for (id, mark) in &db.queue_claim_marks {
-                let realm = db.queue_realms.get(id).cloned();
-                let at = latest.entry(realm).or_insert(*mark);
-                *at = (*at).max(*mark);
-            }
-            latest
+            claim_marks(db)
                 .into_iter()
                 .map(|(realm, mark)| vec![realm, Some(mark.to_string())])
                 .collect()

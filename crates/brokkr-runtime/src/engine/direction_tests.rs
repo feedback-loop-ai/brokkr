@@ -1869,7 +1869,7 @@ fn heads_pin_evidence_scripted_tree_missing_private_objects_and_step_span_refusa
         GateAssessment::AllGate,
         single_body(vec!["true".into()]),
     );
-    engine.spans.effect_pin = Some(engine.arm_span_checkout().unwrap());
+    engine.attempt.spans.effect_pin = Some(engine.arm_span_checkout().unwrap());
     engine.trees = super::TreeReads::Scripted(Box::new(|_| None));
     assert_eq!(engine.observe_host_head().unwrap(), None);
 
@@ -1901,7 +1901,7 @@ fn heads_pin_evidence_scripted_tree_missing_private_objects_and_step_span_refusa
     .unwrap()
     .unwrap();
     let _ = std::fs::remove_dir_all(staged.1.store_path().join("objects"));
-    engine2.private_git = Some(staged);
+    engine2.attempt.private_git = Some(staged);
     assert!(engine2
         .current_tree("0000000000000000000000000000000000000000")
         .unwrap()

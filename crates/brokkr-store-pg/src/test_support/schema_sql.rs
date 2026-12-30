@@ -390,7 +390,8 @@ pub(super) fn exec_ddl_or_lock(
         let schema =
             resolved_schema(db, schema_override).expect("mock search_path has a current schema");
         db.index_defs
-            .insert((schema, name.to_string()), norm.to_string());
+            .entry((schema, name.to_string()))
+            .or_insert_with(|| norm.to_string());
         return Some(Ok((vec![], "CREATE INDEX".into())));
     }
     if norm.starts_with("DROP INDEX") {

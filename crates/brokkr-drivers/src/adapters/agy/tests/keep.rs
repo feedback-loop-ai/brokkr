@@ -1187,11 +1187,7 @@ fn run_single_observation_case(
         &start,
         &mut |body| messages.push(body),
         |prompt, start, bindings, emit| {
-            let pinned = super::super::super::Pinned {
-                binary: &binary,
-                extra: &extra,
-                idempotency_key: None,
-            };
+            let pinned = super::super::super::Pinned::of(&binary, &extra);
             let inv = drive(
                 pinned,
                 StartMode::default(),

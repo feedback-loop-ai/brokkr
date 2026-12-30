@@ -45,15 +45,18 @@ pub enum EngineMarker {
     StepFinished,
     /// A panel member finished, with the site its findings carry.
     MemberFinished,
+    /// A workspace proxy reported denied requests for one site.
+    EgressDenied,
 }
 
 impl EngineMarker {
-    const ALL: [EngineMarker; 2] = [EngineMarker::StepFinished, EngineMarker::MemberFinished];
+    const ALL: [EngineMarker; 3] = [Self::StepFinished, Self::MemberFinished, Self::EgressDenied];
 
     /// The marker's `step` word, read only in this module (fix round
     /// 0109a1r5, V6).
     const fn word(self) -> &'static str {
         match self {
+            EngineMarker::EgressDenied => "egress-denied",
             EngineMarker::StepFinished => "sequence-step-finished",
             EngineMarker::MemberFinished => "panel-member-finished",
         }
@@ -112,7 +115,7 @@ pub enum LiveRefusal {
 }
 
 /// Admit a driver's live `checkpoint` written at `reporter`: one that
-/// carries `authored` or names an engine marker's word is refused, and a
+/// carries `authored` or claims a reserved verdict step is refused, and a
 /// nested `result` passes [`admit`] as a standalone result does. A live
 /// checkpoint is telemetry, never a verdict, so a nested result that
 /// reports a finding is refused rather than stamped: no keyed finding
@@ -123,7 +126,12 @@ pub fn admit_live(
 ) -> Result<(), LiveRefusal> {
     let word = checkpoint.get("step").and_then(Value::as_str);
     let claims = |marker: EngineMarker| word == Some(marker.word());
-    if checkpoint.get(AUTHORED).is_some() || EngineMarker::ALL.into_iter().any(claims) {
+    // Egress evidence is identified by authorship alone. Its step was
+    // already available to drivers as ordinary telemetry.
+    if checkpoint.get(AUTHORED).is_some()
+        || claims(EngineMarker::StepFinished)
+        || claims(EngineMarker::MemberFinished)
+    {
         return Err(LiveRefusal::EngineAuthored);
     }
     let Some(result) = checkpoint.get_mut("result") else {

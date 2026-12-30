@@ -6,6 +6,8 @@ use brokkr_runtime::launch::LaunchError;
 use brokkr_runtime::{CauseRefusal, Verb};
 use brokkr_store::{Store, StoreError};
 
+mod matrix;
+
 use super::{operator, rerun, resume, run};
 use crate::cli_args::{
     ConcludeArgs, DeliveryArgs, JournalArgs, LaunchArgs, OperatorArgs, RerunArgs, ResumeArgs,
@@ -57,8 +59,6 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
     let dispatched = run(
         ws,
         RunArgs {
-            store: None,
-            entry: Default::default(),
             launch: LaunchArgs {
                 delivery: missing(),
                 feature: "f".into(),
@@ -68,6 +68,7 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
                 dispatch: Some(ws.join("d.json")),
             },
             no_view: true,
+            ..Default::default()
         },
         &PRODUCTION,
     );
@@ -86,19 +87,18 @@ fn a_missing_recipe_never_masks_the_refusal_each_verb_met_first() {
             run: "absent".into(),
             delivery: missing(),
             journal: journal(),
-            repo: None,
+            ..Default::default()
         },
     );
     assert_eq!(selected(reran), absent());
     let resumed = resume(
         ws,
         ResumeArgs {
-            store: None,
             delivery: missing(),
             run: "absent".into(),
             journal: journal(),
-            repo: None,
             no_view: true,
+            ..Default::default()
         },
         &PRODUCTION,
     );

@@ -17,8 +17,8 @@ use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::summary::Account;
 use brokkr_core::Held;
 use brokkr_store::ports::{
-    has_wait_event, ClaimLease, CoordinationStore, DynJournal, EventLog, Journal, NewEvent,
-    OwnedSqlitePorts, ProjectionStore,
+    has_wait_event, ClaimLease, CooldownPorts, CooldownStore, CoordinationStore, DynJournal,
+    EventLog, Journal, NewEvent, OwnedSqlitePorts, ProbeHolds, ProjectionStore, ProviderLifts,
 };
 use brokkr_store::{
     claim_stands, Chain, Claim, Cooldown, CooldownAggregate, CooldownAppend, CooldownRound,
@@ -446,6 +446,21 @@ impl EngineStore {
         }
     }
 
+    /// Commit the member command and its disposition at the same head.
+    pub(super) fn append_member_retry(
+        &mut self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        pair: &[EventEnvelope; 2],
+    ) -> Result<(), StoreError> {
+        match &mut self.inner {
+            Backend::Sqlite(owned) => owned.append_pair_if_head(run_id, expected_head, pair),
+            Backend::Ports { journal, .. } => {
+                journal.append_envelopes_if_head(run_id, expected_head, pair)
+            }
+        }
+    }
+
     /// Atomically append a batch of events of `event_type` fenced on
     /// `expected_head` (decision 0029, decision 0147).
     pub(crate) fn append_envelopes_if_head(
@@ -561,14 +576,15 @@ impl EngineStore {
     pub(crate) fn lift_high_water(&self) -> Option<i64> {
         match &self.inner {
             Backend::Sqlite(owned) => owned.store().lift_high_water().ok(),
-            Backend::Ports { journal, .. } => {
-                journal.coordination().lift_high_water().ok().flatten()
-            }
+            Backend::Ports { journal, .. } => CooldownPorts::new(journal.coordination())
+                .lift_high_water()
+                .ok()
+                .flatten(),
         }
     }
 
     /// Active cooldown aggregate for `(provider, route)` at `now`, computed
-    /// from `CoordinationStore::active_cooldowns` on decoupled ports so
+    /// from `CooldownStore::active_cooldowns` on decoupled ports so
     /// cooldown enforcement never fails open.
     pub(crate) fn cooldown(
         &self,
@@ -580,7 +596,12 @@ impl EngineStore {
             Backend::Sqlite(owned) => owned.store().cooldown(provider, route, now),
             Backend::Ports { journal, .. } => {
                 let _ = journal.sync_pending_cooldowns()?;
-                port_cooldown_aggregate(journal, provider, route, now)
+                port_cooldown_aggregate(
+                    &CooldownPorts::new(journal.coordination()),
+                    provider,
+                    route,
+                    now,
+                )
             }
         }
     }
@@ -594,9 +615,9 @@ impl EngineStore {
     ) -> Result<Vec<Cooldown>, StoreError> {
         match &self.inner {
             Backend::Sqlite(owned) => owned.store().cooldown_rounds(run_id, event_seq, site),
-            Backend::Ports { journal, .. } => journal
-                .coordination()
-                .cooldown_rounds(run_id, event_seq, site),
+            Backend::Ports { journal, .. } => {
+                CooldownPorts::new(journal.coordination()).cooldown_rounds(run_id, event_seq, site)
+            }
         }
     }
 
@@ -609,8 +630,7 @@ impl EngineStore {
     ) -> Result<BTreeMap<u64, Held>, StoreError> {
         match &self.inner {
             Backend::Sqlite(owned) => owned.store().cooldown_held_rounds(run_id, event_seq, site),
-            Backend::Ports { journal, .. } => journal
-                .coordination()
+            Backend::Ports { journal, .. } => CooldownPorts::new(journal.coordination())
                 .cooldown_held_rounds(run_id, event_seq, site),
         }
     }
@@ -624,7 +644,7 @@ impl EngineStore {
         match &self.inner {
             Backend::Sqlite(owned) => owned.store().effect_lifts(run_id, effect_id),
             Backend::Ports { journal, .. } => {
-                journal.coordination().effect_lifts(run_id, effect_id)
+                CooldownPorts::new(journal.coordination()).effect_lifts(run_id, effect_id)
             }
         }
     }
@@ -642,7 +662,9 @@ impl EngineStore {
                 Some(kind) => owned.store_mut().append_held_round(row, kind),
                 None => owned.store_mut().append_cooldown_round(row),
             },
-            Backend::Ports { journal, .. } => journal.coordination().append_round(row, held),
+            Backend::Ports { journal, .. } => {
+                CooldownPorts::new(journal.coordination()).append_round(row, held)
+            }
         }
     }
 
@@ -659,7 +681,9 @@ impl EngineStore {
                 Some(grant) => owned.store_mut().hold_lifted_probe(hold, grant, now),
                 None => owned.store_mut().hold_probe(hold, now),
             },
-            Backend::Ports { journal, .. } => journal.coordination().hold_probe(hold, grant, now),
+            Backend::Ports { journal, .. } => {
+                CooldownPorts::new(journal.coordination()).hold_probe(hold, grant, now)
+            }
         }
     }
 
@@ -677,22 +701,17 @@ impl EngineStore {
                     .store_mut()
                     .end_probe_hold(held.map(|h| h.hold()), now),
             },
-            Backend::Ports { journal, .. } => journal.coordination().end_probe(held, answered, now),
+            Backend::Ports { journal, .. } => {
+                CooldownPorts::new(journal.coordination()).end_probe(held, answered, now)
+            }
         }
     }
 
-    /// Reap settled probe holds.
-    pub(crate) fn settle_probe_holds(
-        &mut self,
-        run_id: &str,
-        settled: &[String],
-        now: OffsetDateTime,
-    ) -> Result<(), StoreError> {
-        match &mut self.inner {
-            Backend::Sqlite(owned) => owned.store_mut().settle_probe_holds(run_id, settled, now),
-            Backend::Ports { journal, .. } => journal
-                .coordination()
-                .settle_probe_holds(run_id, settled, now),
+    /// Reap through the same coordination backend that acquired the hold.
+    pub(in crate::engine) fn probe_holds(&self) -> impl ProbeHolds + '_ {
+        match &self.inner {
+            Backend::Sqlite(owned) => CooldownPorts::new(owned.as_ref()),
+            Backend::Ports { journal, .. } => CooldownPorts::new(journal.coordination()),
         }
     }
 
@@ -706,7 +725,8 @@ impl EngineStore {
     }
 
     /// Mutably borrow the underlying monolithic SQLite [`Store`], if this engine
-    /// runs on SQLite.
+    /// runs on SQLite. Retained for compatibility with callers of SQLite-only
+    /// verbs. New engine operations should use the journal facade (#1813).
     pub fn as_sqlite_mut(&mut self) -> Option<&mut Store> {
         match &mut self.inner {
             Backend::Sqlite(owned) => Some(owned.store_mut()),
@@ -784,17 +804,15 @@ impl std::ops::DerefMut for EngineStore {
 mod tests;
 
 /// Compute the active [`CooldownAggregate`] for `(provider, route)` at `now`
-/// over any [`DynJournal`] (shared by `EngineStore::cooldown` and port lift
+/// over a cooldown store (shared by `EngineStore::cooldown` and port lift
 /// planning; decision 0071 ruling 5).
 pub(crate) fn port_cooldown_aggregate(
-    journal: &DynJournal,
+    cooldowns: &dyn CooldownStore,
     provider: &str,
     route: &str,
     now: OffsetDateTime,
 ) -> Result<Option<CooldownAggregate>, StoreError> {
-    let active = journal
-        .coordination()
-        .active_cooldowns(&format_rfc3339(now))?;
+    let active = cooldowns.active_cooldowns(&format_rfc3339(now))?;
     Ok(active
         .iter()
         .filter(|row| row.provider == provider && row.route == route)

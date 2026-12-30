@@ -7,7 +7,7 @@
 //! own composition of a brokered set is U7d2's.
 
 use super::*;
-use crate::adapters::{invoke_with_stager, stage_prompt, AdapterKind, Pinned};
+use crate::adapters::{stage_prompt, AdapterKind, Pinned, SeatInvocation};
 use crate::env_guard::EnvGuard;
 
 /// The Claude workspace fragment `adapters/claude.json` measures.
@@ -140,6 +140,7 @@ fn a_brokered_start_confines_its_driver_first_and_refuses_where_it_cannot() {
         let mut output = Vec::new();
         let frames = format!("{hello}\n{start}\n");
         serve_with(
+            &crate::DriverServices::default(),
             AdapterKind::Claude,
             &[],
             frames.as_bytes(),
@@ -550,23 +551,17 @@ fn attempt(holdings: &[Holding<'_>], session: Option<&str>) -> Vec<String> {
     for key in ["boundary", "hands", "resume_context", "workdir"] {
         input[key] = assessment[key].clone();
     }
-    let pinned = Pinned {
-        binary: &bin,
-        extra: &extra,
-        idempotency_key: None,
-    };
+    let pinned = Pinned::of(&bin, &extra);
     let (prompt, emit) = ("prompt", &mut |_: &crate::adapters::Emitted| {});
-    let claude = AdapterKind::Claude;
-    let invoked = invoke_with_stager(
-        claude,
+    let invoked = SeatInvocation {
+        kind: AdapterKind::Claude,
         pinned,
         prompt,
-        &crate::adapters::start::SeatStart::for_invocation(&input, false),
+        start: &crate::adapters::start::SeatStart::for_invocation(&input, false),
         session,
-        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-        emit,
-        stage_prompt,
-    );
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
+    }
+    .invoke_with_stager(emit, stage_prompt);
     assert_eq!(invoked.map(|invocation| invocation.exit_code), Ok(0));
     let logged = std::fs::read_to_string(&log).unwrap();
     logged.lines().map(str::to_string).collect()

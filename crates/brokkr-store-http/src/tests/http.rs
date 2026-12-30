@@ -81,6 +81,25 @@ fn each_scope_reaches_only_what_it_covers() {
 }
 
 #[test]
+fn dispatch_reads_preserve_refusals_and_require_a_closed_lease_body() {
+    let served = Served::start();
+    let path = Op::Log(LogOp::FindRunByClaimLease).path();
+    let auth = bearer(Scope::Read);
+    for body in [r#"{"body":{}}"#, r#"{"body":{"lease":"1:w","entry":1}}"#] {
+        assert_eq!(status(&served.raw(&post(&path, Some(&auth), body))), "400");
+    }
+    let wrong =
+        HttpStore::connect(&served.url(), crate::Token::new("nope".into()).unwrap()).unwrap();
+    let before = served.requests();
+    let err = wrong.list_active_run_ids().unwrap_err();
+    assert!(matches!(
+        http_refusal(&err),
+        Some(HttpStoreError::Unauthorized("list-active-run-ids"))
+    ));
+    assert_eq!(served.requests() - before, 1);
+}
+
+#[test]
 fn a_rebuild_refusal_does_not_read_a_snapshot_of_the_source() {
     // The source answers only the identity query. Any snapshot read fails.
     let (source, serving) = fake(leak(answered(
@@ -105,7 +124,7 @@ fn a_rebuild_refusal_does_not_read_a_snapshot_of_the_source() {
 /// The operator's routes and the read-only routes in decision 0156 ruling 5.
 fn scope_required(op: Op) -> Scope {
     match op {
-        Op::Log(LogOp::ImportRunStream)
+        Op::Log(LogOp::ImportRunStream | LogOp::AdoptRunStream)
         | Op::Projection(ProjectionOp::RebuildFrom)
         | Op::Entry(EntryOp::Enqueue | EntryOp::Repin) => Scope::Admin,
         Op::Log(
@@ -113,9 +132,12 @@ fn scope_required(op: Op) -> Scope {
             | LogOp::ReadStream
             | LogOp::ReadPendingCooldownStream
             | LogOp::Manifest
+            | LogOp::Arrival
             | LogOp::RunMetadata
             | LogOp::RunClaimLease
             | LogOp::ListRunIds
+            | LogOp::ListActiveRunIds
+            | LogOp::FindRunByClaimLease
             | LogOp::Identity,
         )
         | Op::Origin(OriginOp::RunOriginHost)
@@ -125,6 +147,7 @@ fn scope_required(op: Op) -> Scope {
         | Op::Claim(ClaimOp::DispatchHolder | ClaimOp::ClaimLeaseStands)
         | Op::Entry(
             EntryOp::ListQueue
+            | EntryOp::ListActiveQueue
             | EntryOp::QueueEntry
             | EntryOp::ClaimGeneration
             | EntryOp::ClaimLease
@@ -384,6 +407,34 @@ fn leak(text: String) -> &'static str {
 
 /// What a refusal is expected to be.
 type Expected = fn(&HttpStoreError) -> bool;
+
+#[test]
+fn v1_projection_lag_recovers_the_head_from_the_sent_batch() {
+    let first = super::started("r", &super::manifest("test"));
+    let last = super::next(
+        &first,
+        brokkr_core::envelope::EventType::PhaseEntered,
+        serde_json::json!({"phase":"build"}),
+    );
+    let (client, serving) = fake(leak(answered(
+        409,
+        r#"{"projection_lag":{"run_id":"r","source":"lock_lost"}}"#,
+    )));
+    let lag = client
+        .append_envelopes(
+            "r",
+            (0, &first.previous_hash),
+            &[first.clone(), last.clone()],
+        )
+        .unwrap_err();
+    serving.join().unwrap();
+    assert!(
+        matches!(&lag, StoreError::ProjectionLag { committed_head: Some(head), source, .. }
+            if head.0 == 2 && head.1 == last.event_hash
+            && matches!(http_refusal(source), Some(HttpStoreError::LockLost("append-envelopes")))),
+        "{lag:?}"
+    );
+}
 
 #[test]
 fn an_answer_the_contract_does_not_promise_is_refused_by_what_it_is() {
@@ -674,4 +725,370 @@ fn serve_connections_drains_request_accepted_just_before_stop() {
             "accepted request was dropped instead of drained: {response:?}"
         );
     });
+}
+
+fn subscription_request(body: &str, headers: &str) -> Vec<u8> {
+    let auth = format!("{}\r\n{headers}", bearer(Scope::Read));
+    post("/v1/event-log/subscribe", Some(auth.trim_end()), body)
+}
+
+fn send_subscription(served: &Served, request: &[u8]) -> std::io::BufReader<TcpStream> {
+    let mut socket = TcpStream::connect(served.addr).unwrap();
+    socket
+        .set_read_timeout(Some(Duration::from_secs(3)))
+        .unwrap();
+    socket.write_all(request).unwrap();
+    std::io::BufReader::new(socket)
+}
+
+fn subscribe(served: &Served, headers: &str, body: &str) -> std::io::BufReader<TcpStream> {
+    let mut reader = send_subscription(served, &subscription_request(body, headers));
+    let response = read_block(&mut reader);
+    assert_eq!(status(&response), "200", "{response}");
+    assert!(response.contains("Content-Type: text/event-stream"));
+    assert_stream_limit(&response);
+    reader
+}
+
+fn assert_stream_limit(response: &str) {
+    let expected = format!("{}: {}", crate::body::BODY_MAX_HEADER, config().body_max());
+    assert!(response.lines().any(|line| line == expected), "{response}");
+}
+
+fn read_block(reader: &mut impl std::io::BufRead) -> String {
+    let mut frame = String::new();
+    while !frame.ends_with("\n\n") && !frame.ends_with("\r\n\r\n") {
+        assert_ne!(reader.read_line(&mut frame).unwrap(), 0, "{frame}");
+    }
+    frame
+}
+
+#[test]
+fn http_subscription_reconnects_at_the_last_consumed_id_and_reports_lag() {
+    use brokkr_core::EventType;
+    let served = Served::start();
+    let writer = served.client(Scope::Worker);
+    let first = super::start(&super::journal(&writer), "live");
+    let body = r#"{"run_id":"live","after":0}"#;
+    let mut reader = subscribe(&served, "", body);
+    let frame = |event: &brokkr_core::envelope::EventEnvelope| {
+        format!(
+            "id: {}\nevent: journal\ndata: {}\n\n",
+            event.seq,
+            serde_json::to_string(event).unwrap()
+        )
+    };
+    assert_eq!(read_block(&mut reader), frame(&first));
+    let second = super::next(
+        &first,
+        EventType::PhaseEntered,
+        serde_json::json!({"phase":"build"}),
+    );
+    writer
+        .append_envelopes(
+            "live",
+            (1, &first.event_hash),
+            std::slice::from_ref(&second),
+        )
+        .unwrap();
+    // A WAL write can precede SQLite publishing the committed head.
+    // SSE comments carry no cursor and leave the next event unchanged.
+    let mut next = read_block(&mut reader);
+    while next == ": waiting\n\n" {
+        next = read_block(&mut reader);
+    }
+    assert_eq!(next, frame(&second));
+    drop(reader);
+    let mut events = vec![second];
+    for _ in 0..10 {
+        events.push(super::next(
+            events.last().unwrap(),
+            EventType::PhaseEntered,
+            serde_json::json!({"phase":"build"}),
+        ));
+    }
+    writer
+        .append_envelopes("live", (2, &events[0].event_hash), &events[1..])
+        .unwrap();
+    let mut resumed = subscribe(&served, "Last-Event-ID: 2", body);
+    for event in &events[1..] {
+        assert_eq!(read_block(&mut resumed), frame(event));
+        if event.seq == 10 {
+            assert_eq!(read_block(&mut resumed), "event: lag\ndata: 10\n\n");
+        }
+    }
+    let mut filtered = subscribe(
+        &served,
+        "",
+        r#"{"run_id":"live","after":10,"event_type":"run/started"}"#,
+    );
+    assert_eq!(
+        read_block(&mut filtered),
+        "id: 12\nevent: cursor\ndata: 12\n\n"
+    );
+}
+
+#[test]
+fn http_subscription_reserves_writer_capacity_and_checks_admission() {
+    let mut bounds = config();
+    bounds.connections_max = 3;
+    let served = Served::with(bounds);
+    let body = r#"{"run_id":"live"}"#;
+    let request = subscription_request(body, "");
+    assert_eq!(
+        status(&served.raw(&post("/v1/event-log/subscribe", None, body))),
+        "401"
+    );
+    let bad_id = post(
+        "/v1/event-log/subscribe",
+        Some("Bearer wrong\r\nLast-Event-ID: bad"),
+        body,
+    );
+    assert_eq!(status(&served.raw(&bad_id)), "401");
+    for invalid in ["Last-Event-ID: bad", "Last-Event-ID: 1\r\nLast-Event-ID: 2"] {
+        let reply = served.raw(&subscription_request(body, invalid));
+        assert_eq!(status(&reply), "400");
+        assert!(reply.ends_with(r#"{"refusal":"Last-Event-ID must be a single decimal sequence"}"#));
+    }
+    let unknown = subscription_request(r#"{"run_id":"r","unknown":true}"#, "");
+    assert_eq!(status(&served.raw(&unknown)), "400");
+    let conflict = served.raw(&subscription_request(r#"{"run_id":"live","after":7}"#, ""));
+    assert_eq!(status(&conflict), "409");
+    assert_stream_limit(&conflict);
+    assert_eq!(
+        status(&served.raw(&subscription_request(r#"{"run_id":""}"#, ""))),
+        "409"
+    );
+    assert_eq!(status(&Served::split().raw(&request)), "404");
+    let mut idle = subscribe(&served, "", body);
+    assert_eq!(read_block(&mut idle), ": waiting\n\n");
+    let refused = read_block(&mut send_subscription(&served, &request));
+    assert_eq!(status(&refused), "503");
+    assert_stream_limit(&refused);
+    let writer = served.client(Scope::Worker);
+    let committed = super::start(&super::journal(&writer), "live");
+    assert_eq!(writer.head("live").unwrap(), (1, committed.event_hash));
+}
+
+#[test]
+fn http_subscription_reserves_a_lock_and_its_append_in_either_order() {
+    for (max, dispatch_first) in [(2, false), (3, false), (3, true), (4, false)] {
+        let body = r#"{"run_id":"live"}"#;
+        let request = subscription_request(body, "");
+        let mut bounds = config();
+        bounds.connections_max = max;
+        let served = Served::with(bounds);
+        let writer = served.client(Scope::Worker);
+        let refuse_stream = || {
+            let response = read_block(&mut send_subscription(&served, &request));
+            assert_eq!(status(&response), "503");
+            assert_stream_limit(&response);
+        };
+        let first = super::start(&super::journal(&writer), "live");
+        let _dispatch =
+            dispatch_first.then(|| super::locks::acquired(|| writer.try_lock_dispatch().unwrap()));
+        let _early = if max == 3 && !dispatch_first {
+            let stream = subscribe(&served, "", body);
+            assert_lock_busy(writer.try_lock_dispatch().unwrap_err());
+            Some(stream)
+        } else {
+            if max < 4 {
+                refuse_stream();
+            }
+            None
+        };
+        let _held = super::locks::acquired(|| writer.try_lock_run("live").unwrap());
+        let _active = (max == 4).then(|| {
+            let other = super::locks::acquired(|| writer.try_lock_run("other").unwrap());
+            let stream = subscribe(&served, "", body);
+            assert_lock_busy(writer.try_lock_run("extra").unwrap_err());
+            (stream, other)
+        });
+        refuse_stream();
+        let event = super::next(
+            &first,
+            brokkr_core::EventType::PhaseEntered,
+            serde_json::json!({"phase":"build"}),
+        );
+        writer
+            .append_envelopes("live", (1, &first.event_hash), std::slice::from_ref(&event))
+            .unwrap();
+        assert_eq!(writer.head("live").unwrap(), (2, event.event_hash));
+    }
+}
+
+#[test]
+fn http_subscription_allows_a_wait_append_without_a_cooldown_lease() {
+    let pg = brokkr_store_pg::test_support::MockPgServer::start();
+    let store = brokkr_store_pg::PgStore::connect(&pg.config()).unwrap();
+    let mut bounds = config();
+    bounds.connections_max = 3;
+    let served = Served::from_server(
+        crate::Server::new(store, bounds).unwrap(),
+        Default::default(),
+    );
+    let writer = served.client(Scope::Worker);
+    let journal = super::journal(&writer);
+    super::start(&journal, "live");
+    let _stream = subscribe(&served, "", r#"{"run_id":"live"}"#);
+    let _held = super::locks::acquired(|| writer.try_lock_run("live").unwrap());
+
+    assert_lock_busy(writer.try_lock_run("extra").unwrap_err());
+    let wait = brokkr_store::ports::NewEvent {
+        event_type: brokkr_core::EventType::EffectFailed,
+        payload: brokkr_store_pg::test_support::fixtures::rate_limited_wait_payload(),
+        causation_id: None,
+        attempt_id: Some("att-1"),
+        ts: "2026-12-10T00:00:01Z",
+    };
+    let committed = journal.append_event("live", wait).unwrap();
+    assert_eq!(writer.head("live").unwrap(), (2, committed.event_hash));
+}
+
+#[test]
+fn http_subscription_refuses_a_lock_before_backend_acquisition() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static ACQUISITIONS: AtomicUsize = AtomicUsize::new(0);
+    let local = super::Local::new();
+    let mut bounds = config();
+    bounds.connections_max = 3;
+    let server = crate::Server::new(local.ports, bounds)
+        .unwrap()
+        .with_run_lock_for_test(|_, run| {
+            ACQUISITIONS.fetch_add(1, Ordering::SeqCst);
+            if run == "missing" {
+                return Err(StoreError::RunNotFound(run.into()));
+            }
+            Ok(PortLockOutcome::Acquired(
+                brokkr_store::ports::PortLock::new(|| {}),
+            ))
+        });
+    let served = Served::serving(server, local._dir, Default::default(), None);
+    let _stream = subscribe(&served, "", r#"{"run_id":"first"}"#);
+    let writer = served.client(Scope::Worker);
+    assert!(matches!(
+        writer.try_lock_run("missing"),
+        Err(StoreError::RunNotFound(run)) if run == "missing"
+    ));
+    let _held = super::locks::acquired(|| writer.try_lock_run("first").unwrap());
+    assert_eq!(ACQUISITIONS.load(Ordering::SeqCst), 2);
+    assert_lock_busy(writer.try_lock_run("extra").unwrap_err());
+    assert_lock_busy(writer.lock_cooldown_append().unwrap_err());
+    assert_eq!(ACQUISITIONS.load(Ordering::SeqCst), 2);
+}
+
+fn assert_lock_busy(error: StoreError) {
+    assert!(matches!(
+        http_refusal(&error),
+        Some(HttpStoreError::Status { status: 503, refusal, .. })
+            if refusal == "the last connection is reserved for a writer"
+    ));
+}
+
+#[test]
+fn http_subscription_stalled_socket_does_not_block_an_append() {
+    use std::io::Read;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    let local = super::Local::new();
+    let first = super::start(&super::journal(&local.ports), "live");
+    // A real journal page larger than the loopback send and receive
+    // windows. Leave the client partway through the event body.
+    let second = super::next(
+        &first,
+        brokkr_core::EventType::PhaseEntered,
+        serde_json::json!({"phase":"build","detail":"x".repeat(8 * 1024 * 1024)}),
+    );
+    // Keep head verification for the concurrent append small.
+    let third = super::next(
+        &second,
+        brokkr_core::EventType::PhaseEntered,
+        serde_json::json!({"phase":"test"}),
+    );
+    let fourth = super::next(
+        &third,
+        brokkr_core::EventType::PhaseEntered,
+        serde_json::json!({"phase":"done"}),
+    );
+    let head = third.event_hash.clone();
+    local
+        .ports
+        .append_envelopes("live", (1, &first.event_hash), &[second, third])
+        .unwrap();
+    let mut bounds = config();
+    bounds.read_wait = Duration::from_secs(10);
+    let server = crate::Server::new(local.ports, bounds).unwrap();
+    let (ready, probe) = mpsc::channel();
+    let (finished, completion) = mpsc::channel();
+    let accepted: super::FirstRequest<_> = Box::new(move |server, socket| {
+        ready.send(socket.try_clone().unwrap()).unwrap();
+        server.connection(socket);
+        let _ = finished.send(());
+    });
+    let served = Served::serving(server, local._dir, Default::default(), Some((0, accepted)));
+    let mut stalled = send_subscription(
+        &served,
+        &subscription_request(r#"{"run_id":"live","after":1}"#, ""),
+    );
+    stalled
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    assert_eq!(status(&read_block(&mut stalled)), "200");
+    const PREFIX: &[u8] = b"id: 2\nevent: journal\ndata: {";
+    let mut received = [0; PREFIX.len()];
+    stalled.read_exact(&mut received).unwrap();
+    assert_eq!(&received, PREFIX);
+
+    // Probe the accepted socket in the same direction as send_page.
+    let socket = probe.recv_timeout(Duration::from_secs(3)).unwrap();
+    fill_send_buffer(&socket);
+    let writer = served.client(Scope::Worker);
+    let start = Instant::now();
+    writer
+        .append_envelopes("live", (3, &head), std::slice::from_ref(&fourth))
+        .unwrap();
+    assert_eq!(writer.head("live").unwrap(), (4, fourth.event_hash));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert_eq!(completion.try_recv(), Err(mpsc::TryRecvError::Empty));
+    drop(stalled);
+}
+
+/// Nonblocking for this send only. The server shares both the socket's
+/// write timeout and the file description's blocking mode with this probe.
+fn fill_send_buffer(socket: &TcpStream) {
+    use std::io::{Error, ErrorKind};
+    use std::os::fd::AsRawFd;
+
+    // MSG_DONTWAIT from each supported host's sys/socket.h.
+    #[cfg(target_os = "linux")]
+    const MSG_DONTWAIT: i32 = 0x40;
+    #[cfg(target_os = "macos")]
+    const MSG_DONTWAIT: i32 = 0x80;
+    unsafe extern "C" {
+        fn send(fd: i32, buf: *const u8, len: usize, flags: i32) -> isize;
+    }
+
+    let chunk = [0u8; 65536];
+    loop {
+        // SAFETY: socket and the entire readable buffer outlive this synchronous send.
+        let n = unsafe {
+            send(
+                socket.as_raw_fd(),
+                chunk.as_ptr(),
+                chunk.len(),
+                MSG_DONTWAIT,
+            )
+        };
+        if n < 0 {
+            let error = Error::last_os_error();
+            if error.kind() == ErrorKind::Interrupted {
+                continue;
+            }
+            assert_eq!(error.kind(), ErrorKind::WouldBlock);
+            break;
+        }
+        assert!(n > 0);
+    }
 }

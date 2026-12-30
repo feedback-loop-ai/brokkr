@@ -161,6 +161,7 @@ impl Fixture {
                 ),
             ],
             max_cpus: None,
+            egress: None,
         };
         let site = engine.bundle.sites.entry("work".into()).or_default();
         inline_site(site, crate::bundle::McpIntent::Hands);
@@ -253,11 +254,7 @@ impl Fixture {
         host: Result<Host, Unprovisioned>,
         survey: Surveyor<'_>,
     ) -> Result<Option<PathBuf>, Unprovisioned> {
-        let attempt = Attempt {
-            effect: "effect",
-            attempt,
-            site: "work",
-        };
+        let attempt = Attempt::work(attempt);
         let deadline = Instant::now() + Duration::from_secs(60);
         let (surveyor, commits) = ((survey, deadline), &Cell::new(Commit::Synced));
         let sealed = (self.engine).provisioned(&attempt, &selected(), host, surveyor, commits);
@@ -275,9 +272,9 @@ impl Fixture {
         host: Result<Host, Unprovisioned>,
         survey: Surveyor<'_>,
     ) -> bool {
-        let (ids, timed) = (["effect", attempt, "work"], (began, bound));
+        let ids = Attempt::work(attempt);
         let engine = &mut self.engine;
-        let launched = engine.provision_with(ids, &mut selected(), timed, host, survey);
+        let launched = engine.provision_with(&ids, &mut selected(), began, bound, host, survey);
         launched.unwrap()
     }
 }
@@ -1158,11 +1155,7 @@ fn each_member_provisions_its_own_selected_links_holdings_under_its_own_site() {
             .plans
             .insert(Some(member.into()), planned(&"0".repeat(64), &instance));
     }
-    let attempt = Attempt {
-        effect: "effect",
-        attempt: "a-panel",
-        site: "work",
-    };
+    let attempt = Attempt::work("a-panel");
     let surveyor = (
         &observing as Surveyor<'_>,
         Instant::now() + Duration::from_secs(60),

@@ -67,6 +67,8 @@ pub enum ContainerHandsError {
          (decision 0142 ruling 3)"
     )]
     UnisolatedNetwork,
+    #[error("hands.egress requires the namespace boundary")]
+    Egress,
     #[error(
         "the `container` boundary builds no mount namespace and cannot enforce {count} extra \
          `hands.binds` mount(s) or mask(s); declare \"allow_unisolated_binds\": true in \
@@ -162,6 +164,9 @@ pub(crate) fn validate_container_hands_in(
     policy: ContainerHandsPolicy,
     outer_container_detected: bool,
 ) -> Result<(), ContainerHandsError> {
+    if spec.egress.is_some() {
+        return Err(ContainerHandsError::Egress);
+    }
     if !outer_container_detected && !policy.attest_outer_container {
         return Err(ContainerHandsError::UnverifiedHost);
     }

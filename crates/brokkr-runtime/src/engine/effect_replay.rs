@@ -344,8 +344,8 @@ impl Engine {
         run: DriverRun,
         selection: &Selection,
     ) -> Result<(), EngineError> {
-        self.active_sites.clear();
-        self.usage.seat(target.attempt_id, &run);
+        self.attempt.active_sites.clear();
+        self.attempt.usage.seat(target.attempt_id, &run);
         let report = match run {
             DriverRun::SpawnFailed(error) => {
                 return self.conclude_spawn_failed(target, error, selection);
@@ -363,7 +363,7 @@ impl Engine {
         let accepted_key = report.accepted_idempotency_key.clone();
         let transport_limit_exceeded = report.transport_limit_exceeded;
         let refusal_after_start = Entry::from_report(None, &report);
-        self.stderr.active = Some(report.stderr);
+        self.attempt.stderr.active = Some(report.stderr);
 
         let ctx = AttemptReplayContext {
             declaration,

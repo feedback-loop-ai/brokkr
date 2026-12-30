@@ -89,9 +89,32 @@ impl Unread {
     }
 }
 
+/// Defer cursor refusals until after authentication, like body errors.
+#[derive(Clone, Copy, Default)]
+pub(crate) enum LastId {
+    #[default]
+    Absent,
+    After(u64),
+    Invalid,
+}
+
+impl LastId {
+    fn record(&mut self, value: &[u8]) {
+        let seq = std::str::from_utf8(value)
+            .ok()
+            .filter(|text| text.bytes().all(|byte| byte.is_ascii_digit()))
+            .and_then(|text| text.parse().ok());
+        *self = match (*self, seq) {
+            (Self::Absent, Some(seq)) => Self::After(seq),
+            (Self::Absent, None) | (Self::After(_) | Self::Invalid, _) => Self::Invalid,
+        };
+    }
+}
+
 /// A request read whole.
 pub(crate) struct Request {
     pub(crate) path: String,
+    pub(crate) last_event_id: LastId,
     /// The bearer token, when the request presents one.
     pub(crate) token: Option<Vec<u8>>,
     pub(crate) body: Vec<u8>,
@@ -110,6 +133,7 @@ impl fmt::Debug for Request {
 
 /// What the head says of the body and the caller.
 struct Head {
+    last_event_id: LastId,
     path: String,
     length: Option<usize>,
     token: Option<Vec<u8>>,
@@ -134,6 +158,7 @@ pub(crate) fn read_request(
     }
     Ok(Request {
         path: head.path,
+        last_event_id: head.last_event_id,
         token: head.token,
         body: read_body(stream, rest, length)?,
     })
@@ -172,6 +197,7 @@ fn parse_head(bytes: &[u8]) -> Result<Head, Unread> {
     }
     let path = request.path.ok_or(Unread::Malformed)?.to_string();
     let mut head = Head {
+        last_event_id: LastId::Absent,
         path,
         length: None,
         token: None,
@@ -186,6 +212,9 @@ fn parse_head(bytes: &[u8]) -> Result<Head, Unread> {
 fn read_header(head: &mut Head, name: &str, value: &[u8]) -> Result<(), Unread> {
     if name.eq_ignore_ascii_case("transfer-encoding") {
         return Err(Unread::Ambiguous);
+    }
+    if name.eq_ignore_ascii_case("last-event-id") {
+        head.last_event_id.record(value);
     }
     if name.eq_ignore_ascii_case("content-length") {
         let length = std::str::from_utf8(value)

@@ -81,3 +81,38 @@ a measured 2.x seat on 1.19.
    `std::time::Instant` (`CLOCK_UPTIME_RAW`) paused. The OpenCode driver
    compares that same absolute deadline directly on `CLOCK_MONOTONIC`
    rather than converting it to `std::time::Instant`. Linux is unchanged.
+
+## Addendum 2026-12-29 — OpenCode 2.6.4 boxed rejoin (#1825)
+
+Status: proposed
+
+For OpenCode, amend decisions 0161 and 0176 to keep a namespace work
+seat with boxed hands in the site's protected tree. Require the exact
+[measured version](../evidence/adapters/opencode-cli-2-6.md) and sealed
+resume shape for each standing. The same export proof applies to both.
+A boxed replacement rebuilds the cold store with the same hands.
+A failed MCP connection or completed native tool refuses either visit.
+
+Separate store names bind native, boxed API-key and boxed Ultra visits
+under the directory lease. An offer across these boundaries starts cold.
+For a kept Ultra seat the private mode-0600 database holds the credential
+and its masking history for the lifetime of the kept store. Refresh the
+single active row transactionally from the operator snapshot before
+launch, preserving session rows and checking the history triggers.
+Reattach the credential watch to a fresh database on cold replacement.
+Without a kept home the database still expires with the launch.
+
+## Addendum 2026-12-29 — Kept-store integrity (#1825)
+
+Status: proposed
+
+The sealed boundary and hands must match both standing markers before
+the driver can use the descriptor's resume shape. A mismatch declines
+the offer as `restrictions-unavailable` and starts cold. Require a
+nonempty regular mode-0600 database under the lease. Only a fresh store
+may initialize Ultra history. A warm refresh must validate the existing
+history and its triggers before writing, and seed the watch with every
+previous secret and the new credential. A damaged Ultra database refuses
+launch. Publish a cold decline only after replacement staging succeeds.
+Prepare each checkpoint before calling the live emitter so it can refresh
+the credential watch and result cleanup can run.

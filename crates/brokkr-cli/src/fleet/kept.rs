@@ -464,6 +464,7 @@ pub(super) fn lasting(error: &StoreError) -> bool {
                 | Damage::Orders
                 | Damage::Worktrees
                 | Damage::MissingManifest
+                | Damage::MissingEvents
                 | Damage::NonUtf8RunDir
                 | Damage::MalformedJson { .. },
             ..

@@ -107,10 +107,6 @@ pub(in crate::ports) fn append_clear_fenced_checked(
     ops.append_clear_fenced_checked((run_id, routes, now), load_pending, check_lock, append)
 }
 
-pub(in crate::ports) fn fenced_append_handles_cooldown_lock() -> bool {
-    true
-}
-
 pub(in crate::ports) fn apply_cooldowns_counted(
     ops: super::SqliteCoordOps<'_>,
     run_id: &str,

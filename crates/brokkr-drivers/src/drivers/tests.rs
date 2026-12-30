@@ -40,7 +40,7 @@ use crate::env_guard::EnvGuard;
 use crate::overrides::Override;
 use crate::RefusalClass;
 
-mod fake_harness;
+pub(crate) mod fake_harness;
 pub(crate) mod helpers;
 mod shipped_argv;
 
@@ -726,6 +726,7 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     let seat = SeatArgv::parse_for(AdapterKind::Claude, &[]);
     let input = json!({"workdir": dir.path()});
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: fake_cli.to_str().unwrap(),
         seat: &seat,
         prompt: "hi",
@@ -1099,6 +1100,7 @@ fn run_held_on_epipe_rejects_unabsorbed_exit_zero() {
     let seat = SeatArgv::parse_for(AdapterKind::Claude, &[]);
     let input = json!({"workdir": dir.path()});
     let closed_ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: closed_cli.to_str().unwrap(),
         seat: &seat,
         prompt: &large_prompt,
@@ -1856,7 +1858,7 @@ const DISPATCH_CASES: &[DispatchCase] = &[
         Override::MuseBin,
         "muse-code",
         "muse",
-        false,
+        true,
         false,
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED),
     ),
@@ -1892,6 +1894,54 @@ fn all_drivers_cover_driver_dispatch_methods_exhaustively() {
         assert_eq!(driver.default_sentinels(), sentinels, "{kind:?}");
         assert!(!driver.is_probe_answer(&noop_row), "{kind:?}");
         assert_eq!(driver.classify_refusal(&noop_row), None, "{kind:?}");
+    }
+}
+
+#[test]
+fn dispatch_routes_positive_probes_and_refusals() {
+    let claude = json!({"type": "assistant", "message": {"content": []}});
+    let codex = json!({"type": "item.completed", "item": {"type": "agent_message"}});
+    let dsh = json!({"type": "assistant/message"});
+    let rate_limit = json!({"type": "rate_limit_event", "message": "quota exceeded"});
+    let error = json!({"type": "error", "message": "failed"});
+    let quota = json!({"data": {"reason": {"kind": "error", "error": {"status": 429}}}});
+
+    for &kind in AdapterKind::ALL {
+        let driver = Driver::of(kind);
+        let claude_family = matches!(kind, AdapterKind::Claude | AdapterKind::Lanetally);
+        for (event, expected) in [
+            (&claude, claude_family),
+            (&codex, kind == AdapterKind::Codex),
+            (&dsh, kind == AdapterKind::Dsh),
+        ] {
+            assert_eq!(
+                driver.is_probe_answer(&Row::new(event, &[])),
+                expected,
+                "{kind:?} {event}"
+            );
+        }
+        for (event, expected) in [
+            (
+                &rate_limit,
+                (claude_family || kind == AdapterKind::Qoder).then_some(RefusalClass::RateLimit),
+            ),
+            (
+                &error,
+                (kind == AdapterKind::Codex).then_some(RefusalClass::Other),
+            ),
+            (
+                &quota,
+                (kind == AdapterKind::Dsh).then_some(RefusalClass::RateLimit),
+            ),
+        ] {
+            assert_eq!(
+                driver
+                    .classify_refusal(&Row::new(event, &[]))
+                    .map(|r| r.class()),
+                expected,
+                "{kind:?} {event}"
+            );
+        }
     }
 }
 

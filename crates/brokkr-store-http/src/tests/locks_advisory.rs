@@ -359,6 +359,21 @@ fn sample_from_body<Q: serde::Serialize>(create: Q) -> Vec<u8> {
     .unwrap()
 }
 
+fn sample_adoption(stream: crate::body::StreamReq) -> Vec<u8> {
+    serde_json::to_vec(&crate::body::AdoptionReq {
+        stream: crate::body::StreamReq {
+            run_id: stream.run_id,
+            manifest: stream.manifest.try_into().unwrap(),
+            envelopes: stream.envelopes,
+        },
+        arrival: brokkr_store::Arrival {
+            imported_at: "now".into(),
+            imported_from: "r1.ndjson".into(),
+        },
+    })
+    .unwrap()
+}
+
 fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
     use crate::body::{
         AdoptReq, AppendReq, ApplyReq, FencedCreateReq, LeaseReq, LinkReq, ManifestReq,
@@ -378,12 +393,17 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
         worker: "w".to_owned(),
         generation: 1,
     };
+    let step = || StepReq {
+        lease: lease(),
+        reason: "r".into(),
+    };
     match op {
         Op::Log(LogOp::CreateRun) => serde_json::to_vec(&ManifestReq {
             run_id: run(),
             manifest: super::manifest("f"),
         })
         .unwrap(),
+        Op::Log(LogOp::AdoptRunStream) => sample_adoption(stream()),
         Op::Log(LogOp::CreateRunWithEvents | LogOp::ImportRunStream) => {
             serde_json::to_vec(&stream()).unwrap()
         }
@@ -405,7 +425,13 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
             fence: None,
         })
         .unwrap(),
-        Op::Log(LogOp::Head | LogOp::Manifest | LogOp::RunMetadata | LogOp::RunClaimLease)
+        Op::Log(
+            LogOp::Head
+            | LogOp::Manifest
+            | LogOp::Arrival
+            | LogOp::RunMetadata
+            | LogOp::RunClaimLease,
+        )
         | Op::Origin(OriginOp::RunOriginHost)
         | Op::Lock(LockOp::Run) => serde_json::to_vec(&RunReq { run_id: run() }).unwrap(),
         Op::Log(LogOp::ReadStream) => serde_json::to_vec(&ReadReq {
@@ -425,27 +451,18 @@ fn sample_body_for(op: crate::op::Op) -> Vec<u8> {
         })
         .unwrap(),
         Op::Claim(ClaimOp::LinkPort | ClaimOp::ReconcileLink) => serde_json::to_vec(&LinkReq {
-            step: StepReq {
-                lease: lease(),
-                reason: "r".to_owned(),
-            },
+            step: step(),
             run_id: run(),
         })
         .unwrap(),
         Op::AdoptPort => serde_json::to_vec(&AdoptReq {
-            step: StepReq {
-                lease: lease(),
-                reason: "r".to_owned(),
-            },
+            step: step(),
             expected_lease: "1:w".to_owned(),
             pin: None,
         })
         .unwrap(),
         Op::SpawnPort => serde_json::to_vec(&SpawnReq {
-            step: StepReq {
-                lease: lease(),
-                reason: "r".to_owned(),
-            },
+            step: step(),
             pin: None,
         })
         .unwrap(),
@@ -468,10 +485,12 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
             | LogOp::CreateRunWithEvents
             | LogOp::AppendEnvelopes
             | LogOp::ImportRunStream
+            | LogOp::AdoptRunStream
             | LogOp::Head
             | LogOp::ReadStream
             | LogOp::ReadPendingCooldownStream
             | LogOp::Manifest
+            | LogOp::Arrival
             | LogOp::RunMetadata
             | LogOp::RunClaimLease,
         )
@@ -516,7 +535,12 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
         ) => (false, true, true, false),
 
         Op::Lock(LockOp::CooldownAppend) => (false, true, false, false),
-        Op::Log(LogOp::ListRunIds | LogOp::Identity)
+        Op::Log(
+            LogOp::ListRunIds
+            | LogOp::ListActiveRunIds
+            | LogOp::FindRunByClaimLease
+            | LogOp::Identity,
+        )
         | Op::Projection(
             ProjectionOp::ListRuns | ProjectionOp::KeptRuns | ProjectionOp::CatchUpRun,
         )
@@ -524,6 +548,7 @@ fn expected_subject_flags(op: crate::op::Op) -> (bool, bool, bool, bool) {
         | Op::Entry(
             EntryOp::Enqueue
             | EntryOp::ListQueue
+            | EntryOp::ListActiveQueue
             | EntryOp::QueueEntry
             | EntryOp::Repin
             | EntryOp::ClaimGeneration

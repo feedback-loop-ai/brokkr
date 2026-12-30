@@ -1434,12 +1434,14 @@ fn explicit_inputs_suffixes_and_manifest_nonfiles_are_deterministic() {
             fixture.dir.path(),
             "fixture",
             &[],
-            None,
-            None,
-            &BTreeMap::new(),
-            &serde_json::Map::new(),
+            crate::bundle::ManifestRecords {
+                agents: None,
+                drivers: None,
+                hands: &BTreeMap::new(),
+                select: &serde_json::Map::new(),
+                capabilities: None,
+            },
             (Boundary::Namespace, HandsBoundary::Namespace),
-            None,
             &BTreeMap::new(),
         )
         .is_ok());

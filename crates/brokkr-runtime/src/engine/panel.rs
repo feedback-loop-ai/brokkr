@@ -86,7 +86,8 @@ impl Engine {
         &mut self,
         reports: &[(String, AttemptReport)],
     ) -> Option<Box<brokkr_hands::hands::KeptStore<brokkr_hands::hands::StoreError>>> {
-        super::private_git::promote_after_run(self.private_git.take(), all_settled(reports)).err()
+        super::private_git::promote_after_run(self.attempt.private_git.take(), all_settled(reports))
+            .err()
     }
 
     /// Run a parallel panel INSIDE one effect (decision 0002): members
@@ -128,7 +129,7 @@ impl Engine {
         );
         let (reports, stamped) =
             self.run_panel(effect_id, attempt_id, &runs, bound.remaining, "")?;
-        self.usage.panel(attempt_id, &reports);
+        self.attempt.usage.panel(attempt_id, &reports);
         self.journal_panel_members(effect_id, attempt_id, &reports, &runs, "")?;
         if !self.check_close_before_host(effect_id, attempt_id)? {
             return Ok(());
@@ -160,7 +161,7 @@ impl Engine {
         );
         let all_start_failed = reports.iter().all(|(_, r)| failed_to_start(r));
         let transport_limit_exceeded = reports.iter().any(|(_, r)| r.transport_limit_exceeded);
-        self.active_sites = super::effect_replay::panel_executed_sites(seat_name, &reports);
+        self.attempt.active_sites = super::effect_replay::panel_executed_sites(seat_name, &reports);
         let name = bound.deadline.panel_namer(&reports);
         let members = (reports, stamped);
         let mut outcome = outcome_under(&join, carry, members, &record.span, attempt_id)?;
@@ -352,7 +353,7 @@ impl Engine {
             (runs.iter().map(|run| self.begun(&run.spawn))).collect::<Result<Vec<_>, _>>()?;
         // Split the borrows: member threads run drivers, while the
         // main-thread receive loop below needs the store and causal cursor.
-        let (bundle, held) = (&self.bundle, self.held.as_ref());
+        let (bundle, held) = (&self.bundle, self.attempt.held.as_ref());
         let attempt = checkpoints::Attempt {
             run_id: &self.run_id,
             effect_id,
@@ -375,7 +376,6 @@ impl Engine {
             let (sender, receiver) = checkpoints::arrivals::<(String, Value)>();
             let handles: Vec<_> = (runs.iter().zip(begun))
                 .map(|(run, begun)| {
-                    let name = run.name.clone();
                     let checkpoint_name = Tag::prefixed(tag_prefix, &run.name).0;
                     let workdir = workdir.clone();
                     let sender = sender.clone();
@@ -388,9 +388,12 @@ impl Engine {
                         let door = (bundle, held, begun.as_ref());
                         // A member whose driver did not spawn started no
                         // broker: nothing of it is folded (CR3).
-                        match run.report(door, &workdir, deadline, effect_id, attempt_id, forward) {
-                            DriverRun::Ran(report) => (name, report, begun),
-                            DriverRun::SpawnFailed(error) => (name, unspawned(&error), None),
+                        let result =
+                            run.report(door, &workdir, deadline, effect_id, attempt_id, forward);
+                        let denied = run.spawn.shutdown_egress();
+                        match result {
+                            DriverRun::Ran(report) => (report, begun, denied),
+                            DriverRun::SpawnFailed(error) => (unspawned(&error), None, denied),
                         }
                     })
                 })
@@ -430,17 +433,21 @@ impl Engine {
         &mut self,
         ids: [&str; 2],
         runs: &[MemberRun],
-        reports: Vec<(String, AttemptReport, Option<Begun>)>,
+        mut reports: Vec<(AttemptReport, Option<Begun>, super::egress::Counts)>,
         settled: Result<checkpoints::Settled, EngineError>,
         tag_prefix: &str,
     ) -> Result<Members, EngineError> {
-        for ((_, report, _), run) in reports.iter().zip(runs) {
-            ended(&mut self.held, &run.driver_seat, &report.cleanup);
+        for ((report, _, _), run) in reports.iter().zip(runs) {
+            ended(&mut self.attempt.held, &run.driver_seat, &report.cleanup);
         }
         let settled = settled?;
+        for ((_, _, denied), run) in reports.iter_mut().zip(runs) {
+            self.finish_egress([ids[0], ids[1], &run.driver_seat], std::mem::take(denied))?;
+        }
         let mut members = Vec::with_capacity(reports.len());
         let mut stamped = Stamped::new();
-        for ((name, mut report, begun), run) in reports.into_iter().zip(runs) {
+        for ((mut report, begun, _), run) in reports.into_iter().zip(runs) {
+            let name = run.name.clone();
             settled.carry(&Tag::prefixed(tag_prefix, &name).0, &mut report);
             // Each member's findings carry the member's own site.
             let report = self.settled_by(ids, &run.spawn, begun, report)?;

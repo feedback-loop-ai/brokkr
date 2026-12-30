@@ -28,7 +28,7 @@ mod fold;
 mod wire;
 
 #[cfg(test)]
-mod oidc_tests;
+pub(crate) mod oidc_tests;
 #[cfg(test)]
 mod tests;
 
@@ -62,6 +62,8 @@ pub(crate) enum TurnError {
         outcome: &'static str,
         exit_code: i32,
     },
+    #[error("vibe boxed workspace MCP integration is unavailable")]
+    IntegrationUnavailable,
     #[error("vibe export usage is inconsistent")]
     Usage,
     #[error("vibe export finished without a step")]
@@ -100,7 +102,7 @@ pub(crate) fn invoke(
     let (outcome, started) = track_launch(emit, |emit| {
         run_turn(&mut plan, ctx, observed_version, emit)
     });
-    plan.absorb_oidc_masks(ctx);
+    plan.finish_oidc();
     let decline = if !started {
         let bindings = ctx.secrets.current();
         publish_decline(
@@ -115,8 +117,6 @@ pub(crate) fn invoke(
         Ok(())
     };
     let verified = ctx.secrets.verify_staged().map_err(TurnError::Staged);
-    plan.sync_oidc_reverted(ctx);
-    plan.sync_refreshed_oidc();
     decline?;
     verified?;
     outcome
@@ -135,9 +135,9 @@ fn run_turn(
         eprintln!("{}", decline_diagnostic(decline, &ctx.secrets.current()));
     }
     require_absent(ctx.input)?;
-    plan.prepare_oidc_for_turn(ctx);
-    let _oidc_watch = plan.start_oidc_watch();
-    let bindings = ctx.secrets.current();
+    plan.coordinate_oidc();
+    ctx.secrets.verify_staged()?;
+    let bindings = ctx.secrets.bindings();
     let child = spawn_null_clean(CleanCommand {
         command: &plan.argv,
         env: &plan.env,
@@ -148,12 +148,11 @@ fn run_turn(
     let mut fold = Fold::new(&plan.session_id, plan.offered.as_deref(), &plan.seen_turns);
     let mut fault = None;
     let mut read = |fold: &mut Fold, bytes: &[u8]| {
-        plan.absorb_oidc_masks(ctx);
+        ctx.secrets.refresh();
         let result = fold.read_settled(bytes, emit, &mut |turn_id| {
             plan.record_turn_id(turn_id).map_err(TurnError::from)
         });
-        plan.sync_oidc_reverted(ctx);
-        plan.sync_refreshed_oidc();
+        ctx.secrets.refresh();
         match result {
             Ok(()) => Line::Read,
             Err(error) => {
@@ -163,10 +162,7 @@ fn run_turn(
         }
     };
     let turn = streamed_lines(child, &mut fold, &mut read, |_| false)?;
-    ctx.secrets.refresh();
-    plan.sync_oidc_reverted(ctx);
-    drop(_oidc_watch);
-    plan.absorb_oidc_masks(ctx);
+    plan.finish_oidc();
     if let Some(error) = fault {
         return Err(error);
     }
@@ -185,10 +181,7 @@ fn settle_turn(
     // Authoritatively verify the staged credential before any child-derived
     // text is masked or printed, so a truncated refresh cannot leak a token
     // through a warning or stderr under the previous mask.
-    if let Err(err) = ctx.secrets.verify_staged() {
-        plan.sync_oidc_reverted(ctx);
-        return Err(TurnError::Staged(err));
-    }
+    ctx.secrets.verify_staged()?;
     let stderr = {
         let bindings = ctx.secrets.current();
         masked_stderr(turn, &bindings)
@@ -212,6 +205,9 @@ fn settle_turn(
         }
     }
     export::verify(&export, plan.pin.served, &plan.session_id, turn.exit_code)?;
+    if plan.boxed && export.warnings.iter().any(wire::Warning::unavailable) {
+        return Err(TurnError::IntegrationUnavailable);
+    }
     log_warnings(&export, &ctx.secrets.current());
     if export.outcome != Outcome::Finished {
         return settle_non_finished(
@@ -390,7 +386,7 @@ fn require_absent(input: &Value) -> Result<(), TurnError> {
 
 fn log_warnings(export: &Export, bindings: &[secret::BoundSecret]) {
     for warning in &export.warnings {
-        let words = without_ansi(warning);
+        let words = without_ansi(warning.message());
         eprintln!("vibe warning: {}", secret::mask_projected(&words, bindings));
     }
 }

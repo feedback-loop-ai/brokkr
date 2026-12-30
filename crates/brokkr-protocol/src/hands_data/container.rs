@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::str::FromStr;
 
+pub use brokkr_core::egress::HARNESS_HOME_ENV_NAMES;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -50,17 +51,6 @@ pub const PROXY_ENV_NAMES: [&str; 6] = [
     "http_proxy",
     "https_proxy",
     "no_proxy",
-];
-
-/// Bounded harness-home path environment variable names a container profile
-/// may explicitly opt into forwarding. Values must resolve to clean absolute
-/// paths without parent-directory traversal.
-pub const HARNESS_HOME_ENV_NAMES: [&str; 5] = [
-    "CODEX_HOME",
-    "CLAUDE_CONFIG_DIR",
-    "DSH_HOME",
-    "QODER_HOME",
-    "AGY_HOME",
 ];
 
 /// Which execution mechanism `brokkr hands serve` and `brokkr hands exec` run under.

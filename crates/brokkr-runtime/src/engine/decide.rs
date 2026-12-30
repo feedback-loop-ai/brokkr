@@ -13,7 +13,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::findings::{CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
 use brokkr_core::policy::{Outcome, RuleSeverity, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
-use brokkr_core::realms::LEGACY_REALM_KEY;
+use brokkr_core::realms::{Boundary, LEGACY_REALM_KEY};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -184,6 +184,9 @@ impl Engine {
     fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
         let excludes = self.verified_scratch_excludes();
         match self.candidate_duty(phase, payload) {
+            CandidateDuty::Bind if self.boundary == Boundary::MicroVm => {
+                park(payload, crate::bundle::MICROVM_GATE);
+            }
             CandidateDuty::Bind => {
                 apply_bind_reading(self.live_candidate_reading(excludes), payload)
             }

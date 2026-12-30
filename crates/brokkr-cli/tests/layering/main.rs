@@ -49,11 +49,14 @@ struct Metadata {
 
 #[derive(Deserialize)]
 struct Package {
+    description: Option<String>,
     id: String,
     name: String,
     version: String,
     /// `None` for a path package, the registry or git URL otherwise.
     source: Option<String>,
+    /// Cargo reports an empty registry list for `publish = false`.
+    publish: Option<Vec<String>>,
     dependencies: Vec<Dependency>,
     /// Every root Cargo compiles for the package: lib, bins, tests,
     /// examples, benches and a build script alike.
@@ -139,6 +142,33 @@ pub(crate) fn workspace_member_names() -> BTreeSet<String> {
         .collect()
 }
 
+pub(crate) fn publishable_workspace_names() -> BTreeSet<String> {
+    members(metadata())
+        .into_iter()
+        .filter(|package| {
+            package
+                .publish
+                .as_ref()
+                .is_none_or(|registries| registries.iter().any(|registry| registry == "crates-io"))
+        })
+        .map(|package| package.name.clone())
+        .collect()
+}
+
+/// The ownership text for decision 0186's module cards.
+pub(crate) fn workspace_descriptions() -> BTreeMap<&'static str, &'static str> {
+    members(metadata())
+        .into_iter()
+        .map(|package| {
+            let description = package
+                .description
+                .as_deref()
+                .expect("a crate describes its responsibility");
+            (package.name.as_str(), description)
+        })
+        .collect()
+}
+
 /// Every edge between two workspace crates that is not a dev edge, as
 /// `(parent, child)`: the graph the shipped crates link, which the crate
 /// diagram in `ARCHITECTURE.md` draws (#364). Cargo reads every table form,
@@ -157,6 +187,45 @@ pub(crate) fn shipped_workspace_edges() -> BTreeSet<(String, String)> {
                 .map(|dependency| (package.name.clone(), dependency.name.clone()))
         })
         .collect()
+}
+
+/// The wrapper rules govern direct edges. Also check the complete driver
+/// tree, including build scripts, test dependencies and target-specific edges.
+/// Cargo prints the package name even when an intermediate crate renames it.
+#[test]
+fn driver_dependency_tree_excludes_provider_io_libraries() {
+    let output = Command::new(env!("CARGO"))
+        .current_dir(workspace())
+        .args([
+            "tree",
+            "--locked",
+            "--all-features",
+            "--target",
+            "all",
+            "--package",
+            "brokkr-drivers",
+            "--prefix",
+            "none",
+            "--format",
+            "{p}",
+        ])
+        .output()
+        .expect("cargo tree runs");
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let tree = String::from_utf8(output.stdout).expect("Cargo prints UTF-8");
+    let mut names = tree
+        .lines()
+        .filter_map(|line| line.split_whitespace().next());
+    assert_eq!(names.next(), Some("brokkr-drivers"));
+    let forbidden: BTreeSet<_> = names
+        .filter(|name| matches!(*name, "rusqlite" | "ureq"))
+        .collect();
+    assert_eq!(forbidden, BTreeSet::new());
 }
 
 /// The one registry every package outside the workspace comes from.
@@ -506,8 +575,10 @@ fn the_graph_refuses_every_edge_it_does_not_allow() {
     let package = |name: &str, dependencies: &[(&str, Option<Kind>)]| Package {
         id: name.to_string(),
         name: name.to_string(),
+        description: None,
         version: "0.0.0".to_string(),
         source: None,
+        publish: None,
         dependencies: dependencies
             .iter()
             .map(|(name, kind)| Dependency {
@@ -531,7 +602,27 @@ fn the_graph_refuses_every_edge_it_does_not_allow() {
         ),
         package("brokkr-runtime", &[("rusqlite", Some(Kind::Build))]),
         package("brokkr-bridge", &[("brokkr-cli", Some(Kind::Dev))]),
-        package("brokkr-cli", &[("rusqlite", Some(Kind::Dev))]),
+        package(
+            "brokkr-cli",
+            &[
+                ("brokkr-provider-io", None),
+                ("rusqlite", Some(Kind::Dev)),
+                ("rusqlite", None),
+                ("ureq", None),
+            ],
+        ),
+        package(
+            "brokkr-provider-io",
+            &[("brokkr-drivers", None), ("rusqlite", None), ("ureq", None)],
+        ),
+        package(
+            "brokkr-drivers",
+            &[
+                ("ureq", None),
+                ("rusqlite", None),
+                ("brokkr-provider-io", None),
+            ],
+        ),
     ];
     assert_eq!(
         refused_edges(&packages.iter().collect::<Vec<_>>(), &parents),
@@ -541,6 +632,11 @@ fn the_graph_refuses_every_edge_it_does_not_allow() {
             "brokkr-store -> brokkr-runtime (Dev): its [bans] wrappers do not name the parent",
             "brokkr-runtime -> rusqlite (Build): a dev-only wrapper",
             "brokkr-bridge -> brokkr-cli (Dev): a workspace crate deny.toml does not govern",
+            "brokkr-cli -> rusqlite (Normal): a dev-only wrapper",
+            "brokkr-cli -> ureq (Normal): its [bans] wrappers do not name the parent",
+            "brokkr-drivers -> ureq (Normal): its [bans] wrappers do not name the parent",
+            "brokkr-drivers -> rusqlite (Normal): its [bans] wrappers do not name the parent",
+            "brokkr-drivers -> brokkr-provider-io (Normal): its [bans] wrappers do not name the parent",
         ]
     );
 }
@@ -659,8 +755,10 @@ fn the_target_check_refuses_every_root_the_scan_does_not_read() {
     let package = |targets: Vec<Target>| Package {
         id: "brokkr-core".to_string(),
         name: "brokkr-core".to_string(),
+        description: None,
         version: "0.0.0".to_string(),
         source: None,
+        publish: None,
         dependencies: Vec::new(),
         targets,
         manifest_path: dir.join("Cargo.toml"),
@@ -833,6 +931,7 @@ fn the_dependency_surface_table_matches_the_lockfile() {
         .packages
         .iter()
         .map(|package| Package {
+            description: package.description.clone(),
             id: package.id.clone(),
             name: package.name.clone(),
             version: if package.name == "url" && package.source.is_some() {
@@ -841,6 +940,7 @@ fn the_dependency_surface_table_matches_the_lockfile() {
                 package.version.clone()
             },
             source: package.source.clone(),
+            publish: package.publish.clone(),
             dependencies: Vec::new(),
             targets: Vec::new(),
             manifest_path: PathBuf::new(),

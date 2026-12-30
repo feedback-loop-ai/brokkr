@@ -366,6 +366,14 @@ pub(super) fn stamp_route_credential(
     let Some(credential) = credential else {
         return;
     };
+    if let Some(launch) = &spawn.egress {
+        if launch.shadows(&credential.variable) {
+            spawn
+                .refusal
+                .get_or_insert_with(|| "route credential conflicts with hands.egress".to_string());
+            return;
+        }
+    }
     match store.to_str() {
         Some(path) => {
             input[ROUTE_CREDENTIAL] = json!(credential.variable);

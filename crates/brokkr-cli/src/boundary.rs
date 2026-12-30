@@ -24,6 +24,7 @@ pub(crate) fn doctor_line(offers: &BTreeMap<Boundary, Offer>) -> String {
                 offered.push(format!("{boundary} (bubblewrap {detail})"));
             }
             Offer::Offered(_) => offered.push(boundary.to_string()),
+            Offer::Executor(reason) => withheld.push(reason.to_string()),
             Offer::MissingTool(tool) => {
                 withheld.push(format!("{boundary} needs {tool} on PATH (not found)"));
             }
@@ -71,14 +72,15 @@ pub(crate) fn hands_line(
                 ),
             }
         }
-        Offer::Offered(detail) if boundary == Boundary::Container => (
+        Offer::Offered(detail) if matches!(boundary, Boundary::Container | Boundary::MicroVm) => (
             true,
-            format!("{seats} can run under `container` — {detail}"),
+            format!("{seats} can run under `{boundary}` — {detail}"),
         ),
         Offer::Offered(_) => (
             true,
             format!("{seats} can run under `{boundary}` — no box of Brokkr's is built there"),
         ),
+        Offer::Executor(reason) => (false, format!("{reason}, launch refused")),
         Offer::MissingTool(tool) => (
             false,
             format!(

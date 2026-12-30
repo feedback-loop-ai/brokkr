@@ -104,16 +104,19 @@ pub const SCHEMA_V8: &str = "forge.realms/v8";
 /// A grant may name a tool dialect for each provider (decision 0126).
 pub const SCHEMA_V9: &str = "forge.realms/v9";
 
+/// The optional microVM turn executor (decision 0186).
+pub const SCHEMA_V10: &str = "forge.realms/v10";
+
 /// Every label this build reads, oldest first — the one list a refusal
 /// spells out and the version gates are written against.
-pub const SCHEMAS: [&str; 9] = [
+pub const SCHEMAS: [&str; 10] = [
     SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7, SCHEMA_V8,
-    SCHEMA_V9,
+    SCHEMA_V9, SCHEMA_V10,
 ];
 
 /// What stands between a box's hands and the machine (decision 0046
 /// ruling 1). A closed vocabulary that names the MECHANISM and never the
-/// operating system, frozen the way a contract is: a sixth word is a new
+/// operating system, frozen the way a contract is: another word is a new
 /// decision, not a new variant.
 ///
 /// Deliberately no `Default`. Absence becomes `namespace` in exactly one
@@ -131,6 +134,8 @@ pub enum Boundary {
     /// A pinned image with the worktree mounted — decision 0008's
     /// `confine`, re-homed.
     Container,
+    /// An ephemeral executor for a whole driver turn (decision 0186).
+    MicroVm,
     /// Nothing of Brokkr's; the harness's own sandbox as its adapter
     /// fragment addresses it.
     Harness,
@@ -138,12 +143,13 @@ pub enum Boundary {
     Open,
 }
 
-/// The five words, in ruling order, for every refusal that spells the
+/// The boundary words, in ruling order, for every refusal that spells the
 /// closed set out.
-pub const BOUNDARIES: [Boundary; 5] = [
+pub const BOUNDARIES: [Boundary; 6] = [
     Boundary::Namespace,
     Boundary::Seatbelt,
     Boundary::Container,
+    Boundary::MicroVm,
     Boundary::Harness,
     Boundary::Open,
 ];
@@ -177,7 +183,7 @@ pub mod recorded_boundary {
 
 #[derive(Debug, Error, PartialEq, Eq)]
 #[error(
-    "'{0}' is not a boundary; the vocabulary is namespace, seatbelt, container, \
+    "'{0}' is not a boundary; the vocabulary is namespace, seatbelt, container, microvm, \
      harness and open, and a new boundary is a new decision (decision 0046 ruling 1)"
 )]
 pub struct BoundaryError(pub String);
@@ -189,6 +195,7 @@ impl Boundary {
             Boundary::Namespace => "namespace",
             Boundary::Seatbelt => "seatbelt",
             Boundary::Container => "container",
+            Boundary::MicroVm => "microvm",
             Boundary::Harness => "harness",
             Boundary::Open => "open",
         }
@@ -205,7 +212,7 @@ impl Boundary {
     }
 
     /// Read a recorded word back: `Some(Some(word))` for a boundary,
-    /// `Some(None)` for the sentinel, `None` for a word outside the six —
+    /// `Some(None)` for the sentinel, `None` for a word outside the vocabulary —
     /// which every reader renders as *not recorded*, never as a boundary
     /// (design DD14).
     pub fn from_recorded(word: &str) -> Option<Option<Boundary>> {
@@ -215,9 +222,9 @@ impl Boundary {
         word.parse().ok().map(Some)
     }
 
-    /// Does Brokkr itself build this boundary's box? Under these three
+    /// Does Brokkr itself build this boundary's box? Under these mechanisms
     /// the workspace tool is served and the seat is told its hands are
-    /// boxed; under `harness` and `open` nothing of Brokkr's stands.
+    /// boxed. A remote turn cannot attest a local box (decision 0186).
     pub fn is_boxed(self) -> bool {
         matches!(
             self,
@@ -501,7 +508,7 @@ impl RealmMap {
         // keeps the reading it has always had.
         if matches!(
             content.get("schema").and_then(Value::as_str),
-            Some(SCHEMA_V6 | SCHEMA_V7 | SCHEMA_V8 | SCHEMA_V9)
+            Some(SCHEMA_V6 | SCHEMA_V7 | SCHEMA_V8 | SCHEMA_V9 | SCHEMA_V10)
         ) {
             crate::canonical::parse_strict(text).map_err(|detail| RealmsError::Malformed {
                 path: path.to_string(),

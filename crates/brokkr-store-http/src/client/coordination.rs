@@ -10,7 +10,7 @@ use brokkr_core::Held;
 use brokkr_store::ports::{
     CallbackCheckUnsupported, ClaimCheck, ClaimOutcome, ClaimRequest, ClearAppend, CooldownApply,
     CooldownLockCheck, CoordinationStore, Judge, OffsetDateTime, PendingEvents, PortLock,
-    PortLockOutcome,
+    PortLockOutcome, PortStoreIdentity,
 };
 use brokkr_store::{
     Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
@@ -44,7 +44,18 @@ fn with_cooldown_lock_check<T>(
     }
 }
 
+impl HttpStore {
+    fn queue_listing(&self, op: EntryOp) -> Result<Vec<QueueEntry>, StoreError> {
+        let rows: Vec<WireQueueEntry> = self.call(Op::Entry(op), &Empty {})?;
+        Ok(rows.into_iter().map(QueueEntry::from).collect())
+    }
+}
+
 impl CoordinationStore for HttpStore {
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Http(self.inner.id)
+    }
+
     fn enqueue(&self, new: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
         let req = EnqueueReq {
             payload: new.payload.to_string(),
@@ -56,8 +67,13 @@ impl CoordinationStore for HttpStore {
     }
 
     fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
-        let rows: Vec<WireQueueEntry> = self.call(Op::Entry(EntryOp::ListQueue), &Empty {})?;
-        Ok(rows.into_iter().map(QueueEntry::from).collect())
+        self.queue_listing(EntryOp::ListQueue)
+    }
+
+    fn list_active_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+        Self::dispatch_read(self.queue_listing(EntryOp::ListActiveQueue), || {
+            brokkr_store::ports::scan_active_queue(self)
+        })
     }
 
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {

@@ -4,6 +4,7 @@ Status: accepted — operator ruled 2026-10-19 (PR #769), every choice asked tak
 Date: 2026-10-18
 
 Built: partial (#753) — slice 1, the fleet, is built but Muninn's queue, which still reads the kept way, and the console's last page by the reverse order; of slice 2, `event_index` is built, its trigger, backfill, keyed reads, each event's id and ruling 4's check, and `seat_summary` is built, its table, writer, seat head, backfill, ruling 4's check, the seat-rows read and the facts the run view reads of a seat's records, a sequence's finished steps, a visit's models and the live block among them (a run whose live start names an effect not yet asked, or none, which no row is of, keeps no seat head, so its rows read stale and the run is read whole; a run whose participant record landed before its effect's first request keeps none for good, `Account::seats_kept` being the rule's home), and the run and seat views that read them are built (`inspect`, `seats`, `watch`, `transcript`, and the console's run level, detail pane, live column and participant level, the live column in the ruled journal order and the participant level oldest-first); of slice 3, those run readers and the console's run screens are built, and `costs` and `compare` read their runs' seat rows at the head each opening verified; of slice 4, `run_summary`'s aggregate columns are built, written from brokkr-core's one reading of a run that `analytics` and `graph` now share, with their `(finished_ms)` index and ruling 4's check, but no readout reads them yet, and `event_index`'s parks' dated facts are built, written from brokkr-core's one reading that `brokkr analytics` still derives from, with their `(span_class, at_ms)` index, their partial index of rows still to write and ruling 4's check, but no readout reads them yet, and its metered checkpoints' dated facts are built, written from brokkr-core's one reading that `brokkr analytics` still derives from, with their `(at_ms)` index, whether each turn repeats its site's last message, and ruling 4's check, but no readout reads them yet, and the seats' dated facts are built, each row's start as milliseconds, its phase, provider and model cut as group keys and how its tokens are metered, from brokkr-core's one reading of the run's sites, with their `(started_ms)` index and ruling 4's check, but no readout reads them yet, and the run selectors are built by a key range on `runs`, `latest` through the `(created_at)` index
+Amends: 0156
 Supersedes in part: 0088
 
 ## Context
@@ -1546,3 +1547,29 @@ As ruled above for the fleet, a corrupt event below a run's head is refused
 when the run is opened, not in the listing. An `fs:` journal keeps no row,
 nor does a PostgreSQL journal whose projections and events lie in different
 schemas; both are read as before.
+
+## Addendum — 2026-12-27 — One version per run in a port listing (#1805)
+
+Addendum status: proposed
+
+A PostgreSQL or HTTP listing can read a summary before a run finishes and
+its details afterwards. Replacing just that row lets a completed run past
+`--hide-settled` and can leave `next` pointing to the wrong place.
+
+1. Keep the run ID and folded sequence and hash selected by the listing.
+   Check them when expanding running rows and again when reading page
+   details. Where a projection is missing or the reader falls back to
+   streams, check membership again after reading the streams. For a single
+   run the whole row comes from one stream read between matching ID lists.
+   A writer may keep appending while that row is listed. With multiple
+   runs, require both passes to agree on heads too. Under append-only
+   writes those versions coexist between the passes. These checks and the
+   retry bound also apply without `--limit` or `--after`.
+2. On movement or disappearance, discard the attempt, including filtering,
+   ordering, page fill and cursor. After three attempts report the change
+   without printing a page. This bounds the wait under continuous writes.
+3. Decision 0071 rulings 7 and 9 apply. The view still places rows and
+   derives the cursor. The CLI integration tests in `store_runs_snapshot`
+   change the journal at read boundaries and follow the cursor with writers
+   paused. Wire and cursor formats stay the same. Each invocation reads
+   afresh.

@@ -14,9 +14,9 @@ fn every_lib_test_that_writes_path_runs_in_an_engine_of_its_own() {
         [
             ("adapters/agy/tests.rs:1329", true),
             ("adapters/dsh_hands/tests.rs:1448", true),
-            ("drivers/vibe/tests.rs:1170", true),
-            ("drivers/vibe/tests.rs:1183", true),
+            ("drivers/vibe/tests.rs:1177", true),
             ("drivers/vibe/tests.rs:1190", true),
+            ("drivers/vibe/tests.rs:1197", true),
             ("probe/tests.rs:950", true),
             ("probe/tests.rs:953", true),
         ]

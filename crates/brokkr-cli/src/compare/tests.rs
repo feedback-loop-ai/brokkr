@@ -193,9 +193,15 @@ fn assert_stale_read_is_current(
 #[test]
 fn run_facts_ignores_missing_display_only_phase_join() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let db = dir.path().join("compare-missing-join.db");
+    let mut store = Store::open(&db).unwrap();
     store
-        .create_run("run", "feature", "bundle", &json!({"bundle_name":"bundle"}))
+        .create_run(
+            "run-1",
+            "feature",
+            "bundle",
+            &json!({"bundle_name":"bundle"}),
+        )
         .unwrap();
     for (event_type, payload) in [
         (EventType::RunStarted, json!({"feature":"feature"})),
@@ -210,10 +216,10 @@ fn run_facts_ignores_missing_display_only_phase_join() {
         ),
     ] {
         store
-            .append_next("run", event_type, payload, None, None)
+            .append_next("run-1", event_type, payload, None, None)
             .unwrap();
     }
-    let facts = run_facts(&store, "run").unwrap();
+    let facts = run_facts(&store, "run-1").unwrap();
     assert_eq!(facts.attempts, 1);
     assert_eq!(value(&facts.summary)["phases_visited"], json!({}));
 }

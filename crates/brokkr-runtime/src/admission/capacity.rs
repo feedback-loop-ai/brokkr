@@ -853,14 +853,14 @@ pub(crate) fn live_run_of(
     Ok(Live { run, seats })
 }
 
-/// Read every run of `journal` once and return the ones currently `Running`,
+/// Verify and fold the active candidates once and return the ones currently `Running`,
 /// propagating listing, verification, fold, and manifest errors fail-closed
 /// (matching SQLite's `census::census`; decision 0095 ruling 6).
 pub(crate) fn port_live_runs(
     journal: &brokkr_store::ports::DynJournal,
 ) -> Result<Vec<Live>, crate::engine::EngineError> {
     let mut live = Vec::new();
-    for run in journal.event_log().list_run_ids()? {
+    for run in journal.event_log().list_active_run_ids()? {
         let events = journal.load_verified(&run)?;
         if super::awaited::never_started(&events) {
             continue;

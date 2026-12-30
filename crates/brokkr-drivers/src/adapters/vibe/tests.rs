@@ -21,6 +21,7 @@ use crate::native_controls::SERVING_INPUTS;
 use crate::secret::{self, BoundSecret, Secret};
 
 mod bound_words;
+mod boxed;
 
 const SESSION: &str = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";
 const MODEL: &str = "mistral-large-4-0";
@@ -295,7 +296,7 @@ fn fold_effect_emits_a_closed_seat_turn_checkpoint() {
 fn valid_export() -> Value {
     json!({
         "schema_version": 1,
-        "vibe_version": "3.2.7",
+        "vibe_version": "3.2.9",
         "session_id": SESSION,
         "outcome": "finished",
         "steps": 2,
@@ -352,7 +353,7 @@ fn export_verification_pins_schema_version_session_exit_usage_and_model() {
         Err(TurnError::Version {
             ref found,
             measured
-        }) if found == "4.0.0" && measured == "3.2.7"
+        }) if found == "4.0.0" && measured == "3.2.9"
     ));
     assert!(matches!(
         export_from(&json!({"x": 1})),
@@ -605,6 +606,7 @@ fn write_fake(root: &Path) -> String {
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 if [ "$1" = "--version" ]; then cat "$here/version"; exit 0; fi
+printf '%s\n' "$@" > "$here/seen-argv"
 chosen_model=""
 session=""
 mode=""
@@ -619,11 +621,13 @@ while test "$#" -ne 0; do
   esac
 done
 if [ "$mode" = "resume" ]; then
+  chosen_model=$(cat "$VIBE_HOME/model")
   if [ ! -f "$VIBE_HOME/sessions" ] || ! grep -Fxq "$session" "$VIBE_HOME/sessions"; then
     exit 9
   fi
 else
   if [ "$mode" != "session-id" ]; then exit 9; fi
+  printf '%s' "$chosen_model" > "$VIBE_HOME/model"
   printf '%s\n' "$session" >> "$VIBE_HOME/sessions"
 fi
 printf '%s' "$mode" > "$here/seen-mode"
@@ -812,7 +816,9 @@ fn drive_failed_turn(case: &Case, bin: &str) -> (Invocation, Vec<Step>) {
 
 #[test]
 fn invoke_folds_success_and_masks_answers_and_stderr() {
-    let (case, bin) = prepared(|export| export["warnings"] = json!(["warn top-secret"]));
+    let (case, bin) = prepared(|export| {
+        export["warnings"] = json!(["warn top-secret", {"source": "integrations_unavailable", "message": "offline"}]);
+    });
     fs::write(
         case.root.join("stream.tpl"),
         format!(
@@ -1125,7 +1131,7 @@ fn invoke_refuses_a_bad_stream_session_or_content() {
 fn kept_input(case: &Case, home: &Path) -> Value {
     let mut input = kept_session_input(case.input(), home, &case.root);
     let mut sealed = sealed_resume_serving();
-    sealed.isolation.measured_versions = vec!["3.2.7".into()];
+    sealed.isolation.measured_versions = vec!["3.2.9".into()];
     input[SERVING_INPUTS] = sealed.value();
     input
 }
@@ -1162,7 +1168,7 @@ impl KeptFixture {
         let root = case.root.canonicalize().unwrap();
         let home = keyed_seat_home(&root, "kept-vibe-test");
         let bin = write_fake(&case.root);
-        fs::write(case.root.join("version"), "vibe 3.2.7\n").unwrap();
+        fs::write(case.root.join("version"), "vibe 3.2.9\n").unwrap();
         write_template(&case, &valid_export());
         let input = kept_input(&case, &home);
         Self {
@@ -1181,7 +1187,7 @@ impl KeptFixture {
             "persistence_locator": session,
             "persistence_home": kept_home,
         });
-        input["resume_context"]["originating_harness_version"] = json!("3.2.7");
+        input["resume_context"]["originating_harness_version"] = json!("3.2.9");
         input
     }
 
@@ -1345,7 +1351,7 @@ impl KeptFixture {
         }
         self.case
             .write_stream(&row_turn("turn-2", "effect", None, "__SESSION__", "ran"));
-        let (retry, rows) = self.invoke_turn(rejoin, Some(session), Some("3.2.7"));
+        let (retry, rows) = self.invoke_turn(rejoin, Some(session), Some("3.2.9"));
         assert!(matches!(retry, Err(TurnError::UnconfirmedResume)));
         assert!(rows.is_empty(), "{rows:?}");
     }
@@ -1371,7 +1377,7 @@ fn kept_session_cold_and_rejoin_publish_the_exact_root() {
     assert!(Path::new(&kept_home).starts_with(&fixture.home));
     assert!(kept_home.contains("vibe-home-"));
     let launch = fixture.assert_cold_root(&rows, &session);
-    assert_eq!(launch["root_session"]["harness_version"], "3.2.7");
+    assert_eq!(launch["root_session"]["harness_version"], "3.2.9");
     assert_eq!(launch["root_session"]["persistent"], true);
 
     fs::remove_file(fixture.case.root.join("work/result.json")).unwrap();
@@ -1437,7 +1443,7 @@ fn kept_rejoin_refuses_a_finished_export_the_stream_never_confirmed() {
     let fixture = KeptFixture::new();
     let (session, kept_home) = fixture.cold_and_clear_result();
     let rejoin = fixture.rejoin_input(&session, &kept_home);
-    let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.7"));
+    let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
     assert!(matches!(result, Err(TurnError::UnconfirmedResume)));
     assert!(rows.is_empty(), "{rows:?}");
 }
@@ -1463,7 +1469,7 @@ fn kept_rejoin_refuses_unconfirmed_failure_exports_of_every_class() {
         write_template(&fixture.case, &export);
         fs::write(fixture.case.root.join("exit"), exit.to_string()).unwrap();
         let rejoin = fixture.rejoin_input(&session, &kept_home);
-        let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.7"));
+        let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
         assert!(
             matches!(result, Err(TurnError::UnconfirmedResume)),
             "{outcome}"
@@ -1493,7 +1499,7 @@ fn kept_rejoin_drops_a_replayed_prior_turn_row_and_never_recounts_it() {
     write_template(&fixture.case, &export);
     let rejoin = fixture.rejoin_input(&session, &kept_home);
 
-    let (only_old, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.7"));
+    let (only_old, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
     assert!(matches!(only_old, Err(TurnError::UnconfirmedResume)));
     assert!(rows.is_empty(), "{rows:?}");
     fs::remove_file(fixture.case.root.join("work/result.json")).unwrap();
@@ -1510,7 +1516,7 @@ fn kept_rejoin_drops_a_replayed_prior_turn_row_and_never_recounts_it() {
         )
     );
     fs::write(fixture.case.root.join("stream.tpl"), fresh).unwrap();
-    let (warm, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.7"));
+    let (warm, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
     let warm = warm.expect("the current turn row confirms the rejoin");
     assert_eq!(warm.launch, LaunchTerminal::Resumed);
     assert_eq!(warm.answer, Some(Value::String("fresh".into())));
@@ -1527,7 +1533,7 @@ fn discordant_probe_and_export_versions_never_publish_a_root() {
     assert!(matches!(
         result,
         Err(TurnError::ProbeVersion { observed, export })
-            if observed == "3.2.8" && export == "3.2.7"
+            if observed == "3.2.8" && export == "3.2.9"
     ));
     assert!(rows.is_empty(), "{rows:?}");
 }
@@ -1573,25 +1579,8 @@ fn kept_rejoin_version_drift_declines_cold_and_refuses_the_discordant_export() {
     assert!(matches!(
         result,
         Err(TurnError::Version { found, measured })
-            if found == "4.0.0" && measured == "3.2.7"
+            if found == "4.0.0" && measured == "3.2.9"
     ));
-    assert_ne!(
-        fs::read_to_string(fixture.case.root.join("seen-session")).unwrap(),
-        session
-    );
-}
-
-#[test]
-fn kept_rejoin_same_major_patch_declines_to_cold_and_accepts_schema_v1_export() {
-    let fixture = KeptFixture::new();
-    let (session, kept_home) = fixture.cold_and_clear_result();
-    let mut export = valid_export();
-    export["vibe_version"] = json!("3.2.9");
-    write_template(&fixture.case, &export);
-    let rejoin = fixture.rejoin_input(&session, &kept_home);
-    let (result, _) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
-    let invocation = result.expect("same-major 3.2.9 cold fallback should accept schema 1 export");
-    assert_eq!(invocation.exit_code, 0);
     assert_ne!(
         fs::read_to_string(fixture.case.root.join("seen-session")).unwrap(),
         session
@@ -1601,13 +1590,13 @@ fn kept_rejoin_same_major_patch_declines_to_cold_and_accepts_schema_v1_export() 
 #[test]
 fn export_version_accepts_same_major_newer_and_refuses_incompatible() {
     let base = valid_export();
-    for accepted in ["3.2.7", "3.2.9", "3.3.0"] {
+    for accepted in ["3.2.9", "3.2.10", "3.3.0"] {
         let mut export = base.clone();
         export["vibe_version"] = json!(accepted);
         assert_eq!(export_from(&export).unwrap().vibe_version, accepted);
     }
     for rejected in [
-        "3.2.6",
+        "3.2.8",
         "2.9.9",
         "4.0.0",
         "3.2.9-rc.1",
@@ -1625,10 +1614,10 @@ fn export_version_accepts_same_major_newer_and_refuses_incompatible() {
             Err(TurnError::Version {
                 ref found,
                 measured
-            }) if found == rejected && measured == "3.2.7"
+            }) if found == rejected && measured == "3.2.9"
         ));
     }
-    assert!(!super::export::export_version_compatible("3.2.7", "bad"));
+    assert!(!super::export::export_version_compatible("3.2.9", "bad"));
 }
 
 #[test]
@@ -1777,7 +1766,7 @@ fn cold_kept_aborted_cancel_without_stream_rows_publishes_nothing() {
     export["stop_reason"] = json!("user aborted");
     write_template(&fixture.case, &export);
     fs::write(fixture.case.root.join("exit"), "4").unwrap();
-    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.7"));
+    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.9"));
     let invocation = result.unwrap();
     assert_eq!(invocation.exit_code, 4);
     assert!(invocation.refusal.is_none());
@@ -1838,7 +1827,7 @@ fn kept_rejoin_records_a_turn_id_before_its_effect_and_refuses_malformed_tail_re
             let plan = VibeDriver.plan_launch(ctx, false).unwrap();
             let mut rows = Vec::new();
             let mut seat_marker = None;
-            let result = super::invoke(plan, ctx, Some("3.2.7".into()), &mut |emitted| {
+            let result = super::invoke(plan, ctx, Some("3.2.9".into()), &mut |emitted| {
                 if emitted.step == Step::SeatTurn {
                     seat_marker = Some(kept_identity(&kept_home)["turn_ids"].clone());
                 }
@@ -1886,7 +1875,7 @@ fn kept_rejoin_records_an_observed_user_echo_before_unread_stdout() {
         assert!(!fold.confirmed());
         let turn = unread_turn();
         let result =
-            super::settle_turn(&plan, ctx, &fold, &turn, Some("3.2.7".into()), &mut |_| {});
+            super::settle_turn(&plan, ctx, &fold, &turn, Some("3.2.9".into()), &mut |_| {});
         assert!(matches!(result, Err(TurnError::Unread)));
     });
     fixture.retry_unconfirmed_rejoin(&rejoin, &session, &kept_home);
@@ -1917,7 +1906,7 @@ fn kept_turn_with_an_oversized_turn_id_fails_closed_without_a_root() {
         ),
     )
     .unwrap();
-    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.7"));
+    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.9"));
     assert!(matches!(
         result,
         Err(TurnError::Launch(
@@ -1931,7 +1920,7 @@ fn kept_turn_with_an_oversized_turn_id_fails_closed_without_a_root() {
 fn kept_rejoin_confirmed_failed_turn_publishes_the_resumed_launch_and_root() {
     let fixture = KeptFixture::new();
     let (session, rejoin) = fixture.confirmed_failed_turn();
-    let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.7"));
+    let (result, rows) = fixture.invoke_turn(&rejoin, Some(&session), Some("3.2.9"));
     let invocation = result.unwrap();
     assert_eq!(invocation.exit_code, 3);
     assert_eq!(invocation.launch, LaunchTerminal::Resumed);
@@ -1970,7 +1959,7 @@ fn cold_kept_failed_turn_after_fresh_work_publishes_the_confirmed_session() {
         ),
     )
     .unwrap();
-    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.7"));
+    let (result, rows) = fixture.invoke_turn(&fixture.input, None, Some("3.2.9"));
     let invocation = result.unwrap();
     assert_eq!(invocation.exit_code, 3);
     assert!(invocation.refusal.is_none());
@@ -2108,7 +2097,11 @@ fn fold_and_export_accept_live_vibe_327_wire_shape() {
     with_structured_warnings["usage"] = json!(null);
     let parsed_warnings = export_from(&with_structured_warnings).unwrap();
     assert_eq!(
-        parsed_warnings.warnings,
+        parsed_warnings
+            .warnings
+            .iter()
+            .map(super::wire::Warning::message)
+            .collect::<Vec<_>>(),
         ["skill could not be loaded", "plain warning"]
     );
     assert_eq!(parsed_warnings.cost_usd, 0.0);

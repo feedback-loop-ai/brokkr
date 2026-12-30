@@ -315,7 +315,7 @@ impl SigningKey {
             }
             .into());
         }
-        let mut raw = Zeroizing::new(Vec::new());
+        let mut raw = Zeroizing::new(Vec::with_capacity(KEY_FILE_MAX_BYTES as usize + 1));
         read_bounded_into(path, file, KEY_FILE_MAX_BYTES, &mut raw)
             .map_err(|err| map_key_file_error(KeyFileRole::Signing, err))?;
         let (key_pair, mut forbidden_digests) = parse_signing_key(path, &raw)?;
@@ -340,16 +340,32 @@ impl SigningKey {
         &self.guard
     }
 
+    pub(crate) fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    pub(crate) fn verifier(&self) -> VerifyKeyring {
+        let mut public = [0; ED25519_PUBLIC_KEY_LEN];
+        public.copy_from_slice(self.key_pair.public_key().as_ref());
+        VerifyKeyring {
+            keys: BTreeMap::from([(self.key_id.clone(), public)]),
+        }
+    }
+
+    pub(crate) fn sign_detached(&self, message: &[u8]) -> String {
+        STANDARD.encode(self.key_pair.sign(message).as_ref())
+    }
+
     /// Produce the canonical detached [`BundleSignature`] over exact `bundle.json` bytes.
     pub(crate) fn sign_manifest(&self, manifest_bytes: &[u8]) -> BundleSignature {
         let message = domain_separated_message(manifest_bytes);
-        let signature = self.key_pair.sign(&message);
+        let signature_base64 = self.sign_detached(&message);
         BundleSignature {
             schema: BUNDLE_SIGNATURE_SCHEMA.into(),
             algorithm: BUNDLE_SIGNATURE_ALGORITHM.into(),
             key_id: self.key_id.clone(),
             manifest_sha256: sha256_bytes(manifest_bytes),
-            signature_base64: STANDARD.encode(signature.as_ref()),
+            signature_base64,
         }
     }
 }
@@ -407,22 +423,31 @@ impl VerifyKeyring {
             }
             .into());
         }
-        let pub_key = self
-            .keys
-            .get(&sig.key_id)
-            .ok_or_else(|| SignatureError::UntrustedKey {
-                key_id: sig.key_id.clone(),
-            })?;
         let message = domain_separated_message(manifest_bytes);
-        UnparsedPublicKey::new(&ED25519, pub_key)
-            .verify(&message, &raw_sig)
-            .map_err(|_| SignatureError::InvalidCryptographicSignature {
-                key_id: sig.key_id.clone(),
-            })?;
+        self.verify_detached(&sig.key_id, &message, &raw_sig)?;
         Ok(VerifiedSignature {
             key_id: sig.key_id,
             sidecar_bytes: sig_bytes.len() as u64,
         })
+    }
+
+    pub(crate) fn verify_detached(
+        &self,
+        key_id: &str,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<(), SignatureError> {
+        let pub_key = self
+            .keys
+            .get(key_id)
+            .ok_or_else(|| SignatureError::UntrustedKey {
+                key_id: key_id.to_owned(),
+            })?;
+        UnparsedPublicKey::new(&ED25519, pub_key)
+            .verify(message, signature)
+            .map_err(|_| SignatureError::InvalidCryptographicSignature {
+                key_id: key_id.to_owned(),
+            })
     }
 }
 

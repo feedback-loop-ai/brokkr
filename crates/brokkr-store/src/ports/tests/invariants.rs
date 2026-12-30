@@ -305,6 +305,37 @@ fn import_ndjson_enforces_adoption_gates_and_attested_manifest() {
 }
 
 #[test]
+fn single_export_persists_arrival_or_rolls_back_on_sqlite() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(&dir.path().join("adoption.db")).unwrap();
+    // A receipt that cannot land must leave the id free for a retry.
+    let journal = sqlite_journal(&store);
+    let adopted_run = started_event("receipt", "atomic", "2026-11-25T11:10:00Z");
+    let adopt = || {
+        journal.import_run(
+            &single_ndjson(&adopted_run),
+            &Default::default(),
+            Path::new("source.ndjson"),
+        )
+    };
+    store.conn.execute_batch(
+        "CREATE TEMP TRIGGER refuse_receipt BEFORE INSERT ON runs WHEN NEW.imported_at IS NOT NULL
+         BEGIN SELECT RAISE(ABORT, 'no arrival'); END;"
+    ).unwrap();
+    assert!(matches!(
+        adopt(),
+        Err(ImportError::Store(StoreError::Sqlite(_)))
+    ));
+    assert_eq!(store.list_runs().unwrap(), Vec::new());
+    store
+        .conn
+        .execute_batch("DROP TRIGGER refuse_receipt")
+        .unwrap();
+    let adopted = adopt().unwrap();
+    assert_eq!(store.arrival("receipt").unwrap(), Some(adopted.arrival));
+}
+
+#[test]
 fn import_run_stream_is_atomic_on_failure_and_allows_retry() {
     let dir = tempdir().unwrap();
     let store = Store::open(&dir.path().join("atomic.db")).unwrap();
@@ -861,8 +892,12 @@ fn journal_seals_and_preserves_attempt_id_through_export_and_import() {
 
     let ndjson = journal.export_ndjson("r-att").unwrap();
     let mut dst = Store::open(&dir.path().join("attempt-dst.db")).unwrap();
-    dst.import_run(&ndjson, &manifest, Path::new("r-att.ndjson"))
-        .unwrap();
+    dst.import_run(
+        &ndjson,
+        &serde_json::from_value(manifest.clone()).unwrap(),
+        Path::new("r-att.ndjson"),
+    )
+    .unwrap();
     let imported = dst.load("r-att").unwrap();
     let ids: Vec<Option<&str>> = imported.iter().map(|e| e.attempt_id.as_deref()).collect();
     assert_eq!(
@@ -921,6 +956,71 @@ impl EventLog for FailingImportLog {
 }
 
 #[test]
+fn projection_lag_identifies_the_committed_batch_after_a_peer_appends() {
+    let run = "lagged-batch";
+    let log = MemEventLog::default();
+    let journal = Journal::new(
+        &log,
+        FailingProjectionStore::fail_once(MemProjectionStore::default()),
+        MemCoordinationStore::default(),
+    )
+    .unwrap();
+    journal.create_run(run, &sample_manifest(run)).unwrap();
+    let ts = "2026-12-10T00:00:00Z";
+    let first = started_event(run, run, ts);
+    let last = sealed_event(
+        run,
+        2,
+        EventType::PhaseEntered,
+        json!({"phase": "implement"}),
+        &first.event_hash,
+        ts,
+    );
+    let peer = sealed_event(
+        run,
+        3,
+        EventType::PhaseEntered,
+        json!({"phase": "review"}),
+        &last.event_hash,
+        ts,
+    );
+    let lag = journal
+        .append_clear_fenced(run, &[], OffsetDateTime::UNIX_EPOCH, &mut || {
+            journal.append_envelopes_if_head(
+                run,
+                (0, ZERO_HASH),
+                &[first.clone(), last.clone()],
+            )?;
+            Ok(last.clone())
+        })
+        .unwrap_err();
+    log.append_envelopes(run, (2, &last.event_hash), std::slice::from_ref(&peer))
+        .unwrap();
+    assert_eq!(journal.head(run).unwrap(), (3, peer.event_hash));
+    let StoreError::ProjectionLag {
+        run_id,
+        committed_head: Some(head),
+        source,
+    } = &lag
+    else {
+        panic!("missing committed head: {lag:?}");
+    };
+    assert_eq!(run_id, run);
+    assert_eq!(**head, (2, last.event_hash.clone()));
+    assert!(matches!(
+        **source,
+        StoreError::Contended {
+            operation: "apply_envelopes",
+            waited_ms: 3
+        }
+    ));
+    assert_eq!(lag.to_string(), format!(
+        "projection lag for run '{run}': event log committed at seq 2 ({}), but projection update failed (contended: a peer still held the journal's write lock after 3ms of apply_envelopes; nothing was written)",
+        last.event_hash
+    ));
+}
+
+#[test]
 fn post_commit_projection_lag_is_not_contention_and_heals_via_reindex() {
     let mem_src = Journal::new(
         MemEventLog::default(),
@@ -965,8 +1065,8 @@ fn post_commit_projection_lag_is_not_contention_and_heals_via_reindex() {
         .unwrap_err();
     assert!(matches!(
         err,
-        ImportError::Store(ref store_err @ StoreError::ProjectionLag { ref run_id, ref source })
-            if run_id == "heal-1"
+        ImportError::Store(ref store_err @ StoreError::ProjectionLag { ref run_id, committed_head: Some(ref head), ref source })
+            if run_id == "heal-1" && **head == mem_src.head("heal-1").unwrap()
                 && !store_err.is_contention()
                 && matches!(
                     source.as_ref(),

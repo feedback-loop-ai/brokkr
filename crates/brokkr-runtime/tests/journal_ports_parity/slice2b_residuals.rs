@@ -44,11 +44,14 @@ macro_rules! fwd_log {
 }
 
 impl EventLog for CountingLog {
-    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
+    fn list_active_run_ids(&self) -> Result<Vec<String>, StoreError> {
         self.list_calls.fetch_add(1, Ordering::SeqCst);
+        // A conservative backend can offer a bare run. The census must
+        // still check the stream before folding it.
         self.inner.list_run_ids()
     }
     fwd_log! {
+        fn list_run_ids(&self) -> Result<Vec<String>, StoreError>;
         fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError>;
         fn create_run_with_events(&self, run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> Result<(), StoreError>;
         fn append_envelopes(&self, run_id: &str, expected_head: (u64, &str), envelopes: &[EventEnvelope]) -> Result<(), StoreError>;
@@ -302,6 +305,22 @@ fn item2_port_live_runs_fail_closed_and_single_census_per_pass() {
         .event_log()
         .create_run("run-empty-census", &minimal_manifest())
         .unwrap();
+    let done = start_ev(
+        &journal,
+        "run-done-census",
+        &minimal_manifest(),
+        "done",
+        "2026-12-06T00:00:00Z",
+    );
+    append_ev(
+        &journal,
+        "run-done-census",
+        EventType::RunCompleted,
+        json!({"summary": "done"}),
+        Some(&done.event_id),
+        None,
+        "2026-12-06T00:00:01Z",
+    );
     let payload = mk_adm_payload(&ws, &bundle, &fs_root);
     let e1 = journal
         .coordination()

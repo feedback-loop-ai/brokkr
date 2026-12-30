@@ -47,11 +47,10 @@ pub(super) struct JournalArgs {
     pub(super) db: Option<PathBuf>,
 }
 
-/// What `runs` and `runs inspect` read, the journal or a storage backend,
-/// and how they print it, asked the same way at both.
+/// Journal selection shared by run readers and single-run exchange.
 #[derive(clap::Args, Default)]
 #[group(skip)]
-pub(super) struct ReadViewArgs {
+pub(super) struct TargetArgs {
     #[command(flatten)]
     pub(super) journal: JournalArgs,
     /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, `postgres://`, or `https://` (loopback `http://`)). Falls back to
@@ -63,6 +62,14 @@ pub(super) struct ReadViewArgs {
     /// .brokkr/state/secrets.env or .forge/secrets.env).
     #[arg(long)]
     pub(super) secrets_file: Option<PathBuf>,
+}
+
+/// Run listings and individual run views share the same selection and format.
+#[derive(clap::Args, Default)]
+#[group(skip)]
+pub(super) struct ReadViewArgs {
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
     /// Emit the view model verbatim — this is what scripts read.
     #[arg(long)]
     pub(super) json: bool,
@@ -84,24 +91,13 @@ pub(super) struct InitArgs {
 
 #[derive(clap::Args)]
 #[group(skip)]
-pub(super) struct CostsArgs {
-    /// The run whose seats are accounted: a full run id, a unique run-id
-    /// prefix, or `latest`.
-    #[arg(long)]
-    pub(super) run: String,
-    #[command(flatten)]
-    pub(super) journal: JournalArgs,
-}
-
-#[derive(clap::Args)]
-#[group(skip)]
 pub(super) struct LedgerArgs {
     /// The run whose ledger is rendered: a full run id, a unique run-id
     /// prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
     #[command(flatten)]
-    pub(super) journal: JournalArgs,
+    pub(super) target: TargetArgs,
     /// Write `<run>.md` under this repository's `.brokkr/state/ledger/`, or
     /// `.forge/ledger/` with no folder; without it, print the ledger.
     #[arg(long)]
@@ -134,14 +130,8 @@ pub(super) struct TuiArgs {
     /// directly at that run's level.
     #[arg(long)]
     pub(super) run: Option<String>,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
 }
 
 #[derive(clap::Args)]
@@ -221,9 +211,22 @@ pub(super) struct DeliveryArgs {
     pub(super) model: Vec<String>,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
+#[group(skip)]
+pub(super) struct SigningArgs {
+    /// Owner-only Ed25519 private key (raw seed or unencrypted PKCS 8 in DER or PEM format). Keep outside the workspace.
+    #[arg(long, requires = "receipt_dir")]
+    pub(super) sign_key: Option<PathBuf>,
+    /// Existing private directory for the signed journal snapshot and detached proof.
+    #[arg(long, requires = "sign_key")]
+    pub(super) receipt_dir: Option<PathBuf>,
+}
+
+#[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct RunArgs {
+    #[command(flatten)]
+    pub(super) signing: SigningArgs,
     #[command(flatten)]
     pub(super) entry: EntryArgs,
     #[command(flatten)]
@@ -240,7 +243,7 @@ pub(super) struct RunArgs {
 
 /// The launch a new run is: what `brokkr run` starts and `brokkr queue
 /// add` queues.
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct LaunchArgs {
     #[command(flatten)]
@@ -271,9 +274,11 @@ pub(super) struct LaunchArgs {
     pub(super) dispatch: Option<PathBuf>,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct ResumeArgs {
+    #[command(flatten)]
+    pub(super) signing: SigningArgs,
     #[command(flatten)]
     pub(super) delivery: DeliveryArgs,
     /// Full run id, a unique run-id prefix, or `latest`.
@@ -296,9 +301,11 @@ pub(super) struct ResumeArgs {
     pub(super) no_view: bool,
 }
 
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct RerunArgs {
+    #[command(flatten)]
+    pub(super) signing: SigningArgs,
     /// The source run whose feature is re-run.
     #[arg(long)]
     pub(super) run: String,
@@ -322,7 +329,7 @@ pub(super) struct CompareArgs {
     /// The second run, named the same ways.
     pub(super) run_b: String,
     #[command(flatten)]
-    pub(super) journal: JournalArgs,
+    pub(super) target: TargetArgs,
 }
 
 #[derive(clap::Args)]
@@ -469,14 +476,8 @@ pub(super) struct TranscriptArgs {
     /// Emit the `brokkr.transcript/v1` document.
     #[arg(long)]
     pub(super) json: bool,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
 }
 
 #[derive(clap::Args)]
@@ -486,7 +487,7 @@ pub(super) struct SeatsArgs {
     #[arg(long)]
     pub(super) run: String,
     #[command(flatten)]
-    pub(super) journal: JournalArgs,
+    pub(super) target: TargetArgs,
     /// Emit the view model verbatim — `runs inspect --json`'s own bytes.
     #[arg(long)]
     pub(super) json: bool,
@@ -498,19 +499,13 @@ pub(super) struct WatchArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
     /// Print one frame and exit.
     #[arg(long)]
     pub(super) once: bool,
-    /// Poll interval in milliseconds (floored at 100).
-    #[arg(long = "interval", default_value_t = 750)]
+    /// Fallback head check interval in milliseconds (floored at 100).
+    #[arg(long = "interval", default_value_t = 10_000)]
     pub(super) interval_ms: u64,
     /// On a terminal, redraw the text frames instead of opening the run
     /// view. Off a terminal, and with `--once`, they always print.
@@ -520,12 +515,12 @@ pub(super) struct WatchArgs {
 
 #[derive(clap::Args)]
 #[group(skip)]
-pub(super) struct ReplayArgs {
+pub(super) struct RunReadArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
     #[command(flatten)]
-    pub(super) journal: JournalArgs,
+    pub(super) target: TargetArgs,
 }
 
 #[derive(clap::Args)]
@@ -538,14 +533,8 @@ pub(super) struct ExportArgs {
     /// written into, created when absent.
     #[arg(long, default_value = ".")]
     pub(super) out: PathBuf,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
     /// Also write a sanitized copy for publishable fixtures —
     /// `<run>.redacted.ndjson` and `<run>.redacted.manifest.json` —
     /// with every absolute path in event payloads rewritten to a
@@ -563,19 +552,19 @@ pub(super) struct ImportArgs {
     /// sidecar is read from beside it and must be there.
     #[arg(long)]
     pub(super) from: PathBuf,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The destination journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) target: TargetArgs,
 }
 
 #[derive(clap::Args)]
 #[group(skip)]
 pub(super) struct VerifyRunArgs {
+    /// Require a signed final receipt beside the exported journal, trusted by this Ed25519 key or keyring.
+    #[arg(long, conflicts_with = "db")]
+    pub(super) verify_key: Option<PathBuf>,
+    /// Require this lowercase SHA-256 public key fingerprint within the trusted keyring.
+    #[arg(long, requires = "verify_key")]
+    pub(super) key_id: Option<String>,
     /// The exported `<run>.ndjson` journal to verify.
     #[arg(conflicts_with = "db", required_unless_present = "db")]
     pub(super) file: Option<PathBuf>,

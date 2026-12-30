@@ -155,12 +155,23 @@ pub(crate) fn stopped_mid_flight_copy(
     manifest: &Value,
     charters: Option<&Value>,
 ) {
+    stopped_mid_flight_prefix(db, run_id, manifest, charters, usize::MAX);
+}
+
+pub(crate) fn stopped_mid_flight_prefix(
+    db: &std::path::Path,
+    run_id: &str,
+    manifest: &Value,
+    charters: Option<&Value>,
+    count: usize,
+) {
     let ndjson = std::fs::read_to_string(
         workspace().join("fixtures/journals/tui-graph-the-selection-box-gets-80f98deb.ndjson"),
     )
     .unwrap();
     let events: Vec<brokkr_core::envelope::EventEnvelope> = ndjson
         .lines()
+        .take(count)
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     let mut store = Store::open(db).unwrap();
@@ -212,9 +223,7 @@ pub(crate) fn every_run(realms: Option<PathBuf>, db: Option<PathBuf>, json: bool
     let journal = JournalArgs { realms, db };
     Cmd::Runs(RunsArgs {
         read: ReadViewArgs {
-            journal,
-            store: None,
-            secrets_file: None,
+            target: journal.into(),
             json,
         },
         ..RunsArgs::default()
@@ -230,7 +239,7 @@ fn ledger_command_renders_to_stdout_or_the_repository() {
     assert_eq!(
         run(cli(Cmd::Ledger(LedgerArgs {
             run: "ledger-run".into(),
-            journal: at(&db),
+            target: at(&db).into(),
             repo: None,
         })))
         .unwrap(),
@@ -239,7 +248,7 @@ fn ledger_command_renders_to_stdout_or_the_repository() {
     assert_eq!(
         run(cli(Cmd::Ledger(LedgerArgs {
             run: "ledger-run".into(),
-            journal: at(&db),
+            target: at(&db).into(),
             repo: Some(dir.path().to_path_buf()),
         })))
         .unwrap(),
@@ -250,7 +259,7 @@ fn ledger_command_renders_to_stdout_or_the_repository() {
     let missing = dir.path().join("missing.db");
     assert!(run(cli(Cmd::Ledger(LedgerArgs {
         run: "ledger-run".into(),
-        journal: at(&missing),
+        target: at(&missing).into(),
         repo: None,
     })))
     .is_err());
@@ -424,8 +433,7 @@ fn operator_args(run: &str, command: &str, reason: &str, db: &std::path::Path) -
 pub(crate) fn watching(run: &str, db: &std::path::Path, once: bool, interval_ms: u64) -> WatchArgs {
     WatchArgs {
         run: run.into(),
-        realms: None,
-        db: Some(db.to_path_buf()),
+        target: at(db).into(),
         once,
         interval_ms,
         no_view: true,
@@ -440,12 +448,19 @@ pub(crate) fn at(db: &std::path::Path) -> JournalArgs {
     }
 }
 
+impl From<JournalArgs> for TargetArgs {
+    fn from(journal: JournalArgs) -> Self {
+        Self {
+            journal,
+            ..Self::default()
+        }
+    }
+}
+
 /// [`at`] with no storage backend, the view model printed where `json`.
 pub(crate) fn read_at(db: &std::path::Path, json: bool) -> ReadViewArgs {
     ReadViewArgs {
-        journal: at(db),
-        store: None,
-        secrets_file: None,
+        target: at(db).into(),
         json,
     }
 }
@@ -497,9 +512,9 @@ fn summaries_costs_inspect_export_and_error_closures_are_exercised() {
     );
 
     assert_eq!(
-        run(cli(Cmd::Costs(CostsArgs {
+        run(cli(Cmd::Costs(RunReadArgs {
             run: "r1".into(),
-            journal: at(&db),
+            target: at(&db).into(),
         })))
         .unwrap(),
         ExitCode::SUCCESS
@@ -510,8 +525,7 @@ fn summaries_costs_inspect_export_and_error_closures_are_exercised() {
         run(cli(Cmd::Export(ExportArgs {
             run: "r1".into(),
             out: out.clone(),
-            realms: None,
-            db: Some(db.clone()),
+            target: at(&db).into(),
             redact: false,
         })))
         .unwrap(),
@@ -524,8 +538,7 @@ fn summaries_costs_inspect_export_and_error_closures_are_exercised() {
     assert!(run(cli(Cmd::Export(ExportArgs {
         run: "r1".into(),
         out: blocked,
-        realms: None,
-        db: Some(db.clone()),
+        target: at(&db).into(),
         redact: false,
     })))
     .is_err());
@@ -565,7 +578,7 @@ fn summaries_costs_inspect_export_and_error_closures_are_exercised() {
         run: "missing-feature".into(),
         delivery: bundled(workspace().join("recipes/fast")),
         journal: at(&db),
-        repo: None,
+        ..Default::default()
     })))
     .unwrap_err()
     .to_string()
@@ -620,8 +633,7 @@ fn export_redact_writes_a_marked_sanitized_copy_alongside_the_verbatim() {
     run(cli(Cmd::Export(ExportArgs {
         run: "r1".into(),
         out: plain.clone(),
-        realms: None,
-        db: Some(db.clone()),
+        target: at(&db).into(),
         redact: false,
     })))
     .unwrap();
@@ -632,8 +644,7 @@ fn export_redact_writes_a_marked_sanitized_copy_alongside_the_verbatim() {
     run(cli(Cmd::Export(ExportArgs {
         run: "r1".into(),
         out: marked.clone(),
-        realms: None,
-        db: Some(db.clone()),
+        target: at(&db).into(),
         redact: true,
     })))
     .unwrap();
@@ -711,8 +722,7 @@ fn export_redact_writes_a_marked_sanitized_copy_alongside_the_verbatim() {
     assert!(run(cli(Cmd::Export(ExportArgs {
         run: "r1".into(),
         out: blocked,
-        realms: None,
-        db: Some(db),
+        target: at(&db).into(),
         redact: true,
     })))
     .is_err());
@@ -821,8 +831,7 @@ fn tui_opens(dir: &std::path::Path) -> Option<Vec<PathBuf>> {
     run_with(
         cli(Cmd::Tui(TuiArgs {
             run: None,
-            realms: None,
-            db: None,
+            target: Default::default(),
         })),
         dir,
         ui::serve,
@@ -1044,8 +1053,6 @@ fn run_dispatch_refuses_io_and_json_then_accepts_a_verified_envelope() {
     let bundle_path = stage_hands_free_fast(dir.path(), "fast-hands-free", false);
     let dispatched = |bundle: &std::path::Path, dispatch| {
         Cmd::Run(RunArgs {
-            store: None,
-            entry: Default::default(),
             launch: LaunchArgs {
                 delivery: DeliveryArgs {
                     secrets_file: Some(dir.path().join("secrets.env")),
@@ -1058,6 +1065,7 @@ fn run_dispatch_refuses_io_and_json_then_accepts_a_verified_envelope() {
                 dispatch,
             },
             no_view: true,
+            ..Default::default()
         })
     };
     let base = |dispatch| dispatched(&bundle_path, dispatch);
@@ -1507,13 +1515,10 @@ fn watch_redraws_on_seq_and_on_a_hash_only_change_and_leaves_the_journal_alone()
     let code = {
         let mut sleep = |ms: u64| ticks.push(ms);
         watch_loop(
-            &db,
+            &crate::run_view::Watching::Sqlite(db.clone()),
             "r1",
             5,
-            false,
-            &style,
-            &mut frames,
-            &mut fixed_clock,
+            crate::WatchFrames::new(false, &style, &mut frames, &mut fixed_clock),
             &mut sleep,
             2,
         )
@@ -1547,13 +1552,10 @@ fn watch_redraws_on_seq_and_on_a_hash_only_change_and_leaves_the_journal_alone()
             }
         };
         watch_loop(
-            &db,
+            &crate::run_view::Watching::Sqlite(db.clone()),
             "r1",
             1000,
-            false,
-            &style,
-            &mut frames,
-            &mut fixed_clock,
+            crate::WatchFrames::new(false, &style, &mut frames, &mut fixed_clock),
             &mut sleep,
             2,
         )
@@ -1599,13 +1601,10 @@ fn watch_redraws_on_seq_and_on_a_hash_only_change_and_leaves_the_journal_alone()
             }
         };
         watch_loop(
-            &tampered,
+            &crate::run_view::Watching::Sqlite(tampered.clone()),
             "r1",
             1000,
-            true,
-            &style,
-            &mut frames,
-            &mut fixed_clock,
+            crate::WatchFrames::new(true, &style, &mut frames, &mut fixed_clock),
             &mut sleep,
             2,
         )
@@ -1629,27 +1628,26 @@ fn watch_redraws_on_seq_and_on_a_hash_only_change_and_leaves_the_journal_alone()
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn watch_frames_a_transient_error_gives_up_on_a_persistent_one_and_reports_a_closed_pipe() {
     let dir = tempfile::tempdir().unwrap();
     let style = render::Style::plain(80);
     // A journal not there yet; one that is damaged is refused at once (#1000).
     let corrupt = dir.path().join("not-yet.db");
 
+    let poll_corrupt = |limit, out: &mut Vec<u8>| {
+        watch_loop(
+            &crate::run_view::Watching::Sqlite(corrupt.clone()),
+            "r1",
+            1000,
+            crate::WatchFrames::new(false, &style, out, &mut fixed_clock),
+            &mut |_| {},
+            limit,
+        )
+    };
+
     // A transient store error is a frame that says so, not an exit.
     let mut frames = Vec::new();
-    let code = watch_loop(
-        &corrupt,
-        "r1",
-        1000,
-        false,
-        &style,
-        &mut frames,
-        &mut fixed_clock,
-        &mut |_| {},
-        1,
-    )
-    .unwrap();
+    let code = poll_corrupt(1, &mut frames).unwrap();
     assert_eq!(code, ExitCode::from(1));
     let text = String::from_utf8(frames).unwrap();
     assert!(
@@ -1659,32 +1657,17 @@ fn watch_frames_a_transient_error_gives_up_on_a_persistent_one_and_reports_a_clo
 
     // A persistent one exits nonzero.
     let mut frames = Vec::new();
-    let error = watch_loop(
-        &corrupt,
-        "r1",
-        1000,
-        false,
-        &style,
-        &mut frames,
-        &mut fixed_clock,
-        &mut |_| {},
-        9,
-    )
-    .unwrap_err()
-    .to_string();
+    let error = poll_corrupt(9, &mut frames).unwrap_err().to_string();
     assert!(error.contains("unreadable polls"), "{error}");
 
     // An unknown run: head_hash answers zero, the load does not.
     let db = dir.path().join("forge.db");
     running_store(&db, "r1");
     let missing = watch_loop(
-        &db,
+        &crate::run_view::Watching::Sqlite(db.clone()),
         "nobody",
         1000,
-        false,
-        &style,
-        &mut Vec::new(),
-        &mut fixed_clock,
+        crate::WatchFrames::new(false, &style, &mut Vec::new(), &mut fixed_clock),
         &mut |_| {},
         1,
     )
@@ -1708,13 +1691,10 @@ fn watch_frames_a_transient_error_gives_up_on_a_persistent_one_and_reports_a_clo
         .unwrap();
     let mut frames = Vec::new();
     watch_loop(
-        &unfoldable,
+        &crate::run_view::Watching::Sqlite(unfoldable.clone()),
         "r1",
         1000,
-        false,
-        &style,
-        &mut frames,
-        &mut fixed_clock,
+        crate::WatchFrames::new(false, &style, &mut frames, &mut fixed_clock),
         &mut |_| {},
         1,
     )
@@ -1724,25 +1704,19 @@ fn watch_frames_a_transient_error_gives_up_on_a_persistent_one_and_reports_a_clo
 
     // A closed pipe is an error, not a silent no-op.
     let closed = watch_loop(
-        &db,
+        &crate::run_view::Watching::Sqlite(db.clone()),
         "r1",
         1000,
-        false,
-        &style,
-        &mut ClosedPipe,
-        &mut fixed_clock,
+        crate::WatchFrames::new(false, &style, &mut ClosedPipe, &mut fixed_clock),
         &mut |_| {},
         1,
     );
     assert!(closed.is_err());
     let closed_tty = watch_loop(
-        &db,
+        &crate::run_view::Watching::Sqlite(db.clone()),
         "r1",
         1000,
-        true,
-        &style,
-        &mut ClosedPipe,
-        &mut fixed_clock,
+        crate::WatchFrames::new(true, &style, &mut ClosedPipe, &mut fixed_clock),
         &mut |_| {},
         1,
     );
@@ -1763,9 +1737,9 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
     let verbs = [
         (
             "costs",
-            Cmd::Costs(CostsArgs {
+            Cmd::Costs(RunReadArgs {
                 run: "x".into(),
-                journal: at(&db),
+                target: at(&db).into(),
             }),
         ),
         (
@@ -1783,16 +1757,16 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
             "seats",
             Cmd::Seats(SeatsArgs {
                 run: "x".into(),
-                journal: at(&db),
+                target: at(&db).into(),
                 json: false,
             }),
         ),
         ("watch", Cmd::Watch(watching("x", &db, true, 750))),
         (
             "replay",
-            Cmd::Replay(ReplayArgs {
+            Cmd::Replay(RunReadArgs {
                 run: "x".into(),
-                journal: at(&db),
+                target: at(&db).into(),
             }),
         ),
         (
@@ -1800,8 +1774,7 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
             Cmd::Export(ExportArgs {
                 run: "x".into(),
                 out: dir.path().join("out"),
-                realms: None,
-                db: Some(db.clone()),
+                target: at(&db).into(),
                 redact: false,
             }),
         ),
@@ -1811,7 +1784,7 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
             Cmd::Compare(CompareArgs {
                 run_a: "x".into(),
                 run_b: "y".into(),
-                journal: at(&db),
+                target: at(&db).into(),
             }),
         ),
     ];
@@ -1862,13 +1835,10 @@ fn watch_never_opens_a_live_journal_read_write() {
             .unwrap();
     };
     watch_loop(
-        &db,
+        &crate::run_view::Watching::Sqlite(db.clone()),
         "r1",
         750,
-        false,
-        &style,
-        &mut frames,
-        &mut fixed_clock,
+        crate::WatchFrames::new(false, &style, &mut frames, &mut fixed_clock),
         &mut sleep,
         2,
     )
@@ -1890,24 +1860,28 @@ fn the_tui_verb_resolves_its_run_and_never_opens_a_database_it_might_create() {
     let db = dir.path().join("forge.db");
     running_store(&db, "run-alpha");
 
-    let mut seen = None;
-    let code = run_with(
-        cli(Cmd::Tui(TuiArgs {
-            run: Some("run-al".into()),
-            realms: None,
-            db: Some(db.clone()),
-        })),
-        unmapped(),
-        ui::serve,
-        None,
-        None,
-        |hearths, run, tab| {
-            seen = Some((hearths[0].journal.clone(), run, tab));
-            Ok(tui::Closed::Quit)
-        },
-    )
-    .unwrap();
-    assert_eq!(code, ExitCode::SUCCESS);
+    let opened = |path: &std::path::Path, run| {
+        let mut seen = None;
+        let command = Cmd::Tui(TuiArgs {
+            run,
+            target: at(path).into(),
+        });
+        let code = run_with(
+            cli(command),
+            unmapped(),
+            ui::serve,
+            None,
+            None,
+            |hearths, run, tab| {
+                seen = Some((hearths[0].journal.clone(), run, tab));
+                Ok(tui::Closed::Quit)
+            },
+        )
+        .unwrap();
+        assert_eq!(code, ExitCode::SUCCESS);
+        seen
+    };
+    let seen = opened(&db, Some("run-al".into()));
     assert_eq!(
         seen,
         Some((db.clone(), Some("run-alpha".to_string()), 0)),
@@ -1917,45 +1891,13 @@ fn the_tui_verb_resolves_its_run_and_never_opens_a_database_it_might_create() {
     // A missing database: the selector is not consulted, nothing is
     // opened, and `brokkr tui` does the refusing.
     let missing = dir.path().join("nowhere.db");
-    let mut seen = None;
-    run_with(
-        cli(Cmd::Tui(TuiArgs {
-            run: Some("latest".into()),
-            realms: None,
-            db: Some(missing.clone()),
-        })),
-        unmapped(),
-        ui::serve,
-        None,
-        None,
-        |hearths, run, tab| {
-            seen = Some((hearths[0].journal.clone(), run, tab));
-            Ok(tui::Closed::Quit)
-        },
-    )
-    .unwrap();
+    let seen = opened(&missing, Some("latest".into()));
     assert_eq!(seen, Some((missing.clone(), Some("latest".to_string()), 0)));
     assert!(!missing.exists(), "a read never creates a database");
     assert!(!dir.path().join("nowhere.db-wal").exists());
 
     // No `--run` at all: the fleet is where the console opens.
-    let mut seen = None;
-    run_with(
-        cli(Cmd::Tui(TuiArgs {
-            run: None,
-            realms: None,
-            db: Some(db.clone()),
-        })),
-        unmapped(),
-        ui::serve,
-        None,
-        None,
-        |hearths, run, tab| {
-            seen = Some((hearths[0].journal.clone(), run, tab));
-            Ok(tui::Closed::Quit)
-        },
-    )
-    .unwrap();
+    let seen = opened(&db, None);
     assert_eq!(seen, Some((db, None, 0)));
 
     use clap::CommandFactory;
@@ -3011,7 +2953,6 @@ fn resume_concludes_an_accepted_but_unconcluded_operator_stop_and_exits_three() 
         run_in(
             &workspace(),
             cli(Cmd::Resume(ResumeArgs {
-                store: None,
                 delivery: DeliveryArgs {
                     secrets_file: Some(dir.path().join("secrets.env")),
                     ..bundled(bundle_path.clone())
@@ -3020,6 +2961,7 @@ fn resume_concludes_an_accepted_but_unconcluded_operator_stop_and_exits_three() 
                 journal: at(&db),
                 repo: Some(dir.path().to_path_buf()),
                 no_view: true,
+                ..Default::default()
             })),
         )
     };
@@ -3128,9 +3070,9 @@ fn one_unfoldable_journal_is_quarantined_by_the_fleet_and_fatal_to_its_own_verbs
             capability_call: None,
             repo: None,
         }),
-        Cmd::Replay(ReplayArgs {
+        Cmd::Replay(RunReadArgs {
             run: "poisoned".into(),
-            journal: at(&db),
+            target: at(&db).into(),
         }),
     ] {
         let error = run(cli(command)).unwrap_err().to_string();
@@ -3486,7 +3428,6 @@ fn the_realms_verb_reads_the_world_or_says_there_is_none() {
 /// journal it came from renders it. The arrival is queryable beside the
 /// chain (decision 0027) and appears in no readout that existed before.
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
     let dir = tempfile::tempdir().unwrap();
     let native = dir.path().join("native.db");
@@ -3497,8 +3438,7 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
         run(cli(Cmd::Export(ExportArgs {
             run: "r1".into(),
             out: out.clone(),
-            realms: None,
-            db: Some(native.clone()),
+            target: at(&native).into(),
             redact: true,
         })))
         .unwrap(),
@@ -3509,8 +3449,7 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
     assert_eq!(
         run(cli(Cmd::Import(ImportArgs {
             from: out.join("r1.ndjson"),
-            realms: None,
-            db: Some(adopted.clone()),
+            target: at(&adopted).into(),
         })))
         .unwrap(),
         ExitCode::SUCCESS
@@ -3521,8 +3460,7 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
     run(cli(Cmd::Export(ExportArgs {
         run: "r1".into(),
         out: reexport.clone(),
-        realms: None,
-        db: Some(adopted.clone()),
+        target: at(&adopted).into(),
         redact: false,
     })))
     .unwrap();
@@ -3585,26 +3523,21 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
         );
     }
 
+    let refused = |from| {
+        let command = Cmd::Import(ImportArgs {
+            from,
+            target: at(&adopted).into(),
+        });
+        run(cli(command)).unwrap_err().to_string()
+    };
     // A second import of the same export is the collision refusal, not a
     // quiet success.
-    let refusal = run(cli(Cmd::Import(ImportArgs {
-        from: out.join("r1.ndjson"),
-        realms: None,
-        db: Some(adopted.clone()),
-    })))
-    .unwrap_err()
-    .to_string();
+    let refusal = refused(out.join("r1.ndjson"));
     assert!(refusal.contains("already carries run 'r1'"), "{refusal}");
 
     // The redacted derivative, named in full: refused by name, and its
     // sidecar carries the second mark either way.
-    let refusal = run(cli(Cmd::Import(ImportArgs {
-        from: out.join("r1.redacted.ndjson"),
-        realms: None,
-        db: Some(adopted.clone()),
-    })))
-    .unwrap_err()
-    .to_string();
+    let refusal = refused(out.join("r1.redacted.ndjson"));
     assert!(refusal.contains("redacted derivative"), "{refusal}");
 
     // The sidecar is required, not optional: it is where an export
@@ -3612,31 +3545,14 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
     let lonely = dir.path().join("lonely");
     std::fs::create_dir(&lonely).unwrap();
     std::fs::copy(out.join("r1.ndjson"), lonely.join("r1.ndjson")).unwrap();
-    let refusal = run(cli(Cmd::Import(ImportArgs {
-        from: lonely.join("r1.ndjson"),
-        realms: None,
-        db: Some(adopted.clone()),
-    })))
-    .unwrap_err()
-    .to_string();
+    let refusal = refused(lonely.join("r1.ndjson"));
     assert!(refusal.contains("r1.manifest.json"), "{refusal}");
 
     // A sidecar that is not JSON, and a journal that is not a file.
     std::fs::write(lonely.join("r1.manifest.json"), "{").unwrap();
-    let refusal = run(cli(Cmd::Import(ImportArgs {
-        from: lonely.join("r1.ndjson"),
-        realms: None,
-        db: Some(adopted.clone()),
-    })))
-    .unwrap_err()
-    .to_string();
+    let refusal = refused(lonely.join("r1.ndjson"));
     assert!(refusal.contains("parsing"), "{refusal}");
-    assert!(run(cli(Cmd::Import(ImportArgs {
-        from: PathBuf::from("/"),
-        realms: None,
-        db: Some(adopted),
-    })))
-    .is_err());
+    assert!(refused(PathBuf::from("/")).contains("reading /"));
 }
 
 /// The conclude fixture pairs, replayed into a store the way
@@ -4015,8 +3931,6 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     let refusal = run_in(
         &root,
         cli(Cmd::Run(RunArgs {
-            store: None,
-            entry: Default::default(),
             launch: LaunchArgs {
                 delivery: bundled(root.join("recipes/triage")),
                 feature: "dialect refusal".into(),
@@ -4026,6 +3940,7 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
                 dispatch: None,
             },
             no_view: true,
+            ..Default::default()
         })),
     )
     .unwrap_err()
@@ -4035,12 +3950,11 @@ fn resume_compilation_reads_the_dialect_from_the_pinned_world() {
     let resume_db = dir.path().join("resume.db");
     running_store(&resume_db, "resume-missing-bundle");
     let resume = ResumeArgs {
-        store: None,
         delivery: bundled(dir.path().join("missing-bundle")),
         run: "resume-missing-bundle".into(),
         journal: at(&resume_db),
-        repo: None,
         no_view: true,
+        ..Default::default()
     };
     assert!(run_in(&root, cli(Cmd::Resume(resume))).is_err());
 }
@@ -4058,7 +3972,7 @@ fn brokkr_seats_is_a_thin_verb_over_inspects_view() {
         assert_eq!(
             run(cli(Cmd::Seats(SeatsArgs {
                 run: "r1".into(),
-                journal: at(&db),
+                target: at(&db).into(),
                 json,
             })))
             .unwrap(),
@@ -4068,7 +3982,7 @@ fn brokkr_seats_is_a_thin_verb_over_inspects_view() {
     // The selector's refusal is the verb's, as it is `inspect`'s.
     let unknown = run(cli(Cmd::Seats(SeatsArgs {
         run: "nobody".into(),
-        journal: at(&db),
+        target: at(&db).into(),
         json: false,
     })))
     .unwrap_err()

@@ -169,6 +169,7 @@ pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::CodexThread
 pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
 pub brokkr_protocol::adapter_data::TranscriptKind::GrokSession
+pub brokkr_protocol::adapter_data::TranscriptKind::MuseSession
 pub brokkr_protocol::adapter_data::TranscriptKind::None
 pub brokkr_protocol::adapter_data::TranscriptKind::OpencodeSession
 pub brokkr_protocol::adapter_data::TranscriptKind::PiSession
@@ -236,6 +237,7 @@ pub const brokkr_protocol::adapter_data::PI_ULTRA_ROUTE: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
+pub const brokkr_protocol::adapter_data::VIBE_STAGE_ROOT: &str
 pub fn brokkr_protocol::adapter_data::assess_harness_versions<'a>(&str, impl core::iter::traits::collect::IntoIterator<Item = &'a str>) -> (brokkr_protocol::adapter_data::VersionCompatibility, alloc::vec::Vec<&'a str>)
 pub fn brokkr_protocol::adapter_data::compare_harness_version(&str, &str) -> brokkr_protocol::adapter_data::VersionCompatibility
 pub fn brokkr_protocol::adapter_data::compare_version_floor(&str, &str) -> brokkr_protocol::adapter_data::VersionFloor
@@ -362,6 +364,7 @@ pub brokkr_protocol::checkpoint::RootSession::wrapper_digest: core::option::Opti
 pub struct brokkr_protocol::checkpoint::SessionRef(pub core::option::Option<alloc::string::String>)
 pub struct brokkr_protocol::checkpoint::StampedBoundary(pub core::option::Option<brokkr_core::realms::Boundary>)
 pub mod brokkr_protocol::hands_data
+pub use brokkr_protocol::hands_data::HARNESS_HOME_ENV_NAMES
 pub use brokkr_protocol::hands_data::egress
 pub use brokkr_protocol::hands_data::valid_name
 pub enum brokkr_protocol::hands_data::BindMode
@@ -411,6 +414,9 @@ pub enum brokkr_protocol::hands_data::SpecRefusal
 pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::BindRefusal)
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
 pub brokkr_protocol::hands_data::SpecRefusal::Boundary
+pub brokkr_protocol::hands_data::SpecRefusal::Egress
+pub brokkr_protocol::hands_data::SpecRefusal::Egress::cause: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::EgressNetwork
 pub brokkr_protocol::hands_data::SpecRefusal::Kind
 pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus
 pub brokkr_protocol::hands_data::SpecRefusal::MaxCpus::got: alloc::string::String
@@ -442,6 +448,11 @@ pub fn brokkr_protocol::hands_data::ContainerProfile::network_isolated(&self) ->
 pub fn brokkr_protocol::hands_data::ContainerProfile::parse(&str, &str) -> core::result::Result<Self, brokkr_protocol::hands_data::ContainerProfileError>
 pub fn brokkr_protocol::hands_data::ContainerProfile::sealed_serve(&self, core::option::Option<std::path::PathBuf>) -> brokkr_protocol::hands_data::SealedContainer
 pub fn brokkr_protocol::hands_data::ContainerProfile::workspace_scratch(&self) -> bool
+pub struct brokkr_protocol::hands_data::EgressMount
+pub brokkr_protocol::hands_data::EgressMount::placeholders: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub brokkr_protocol::hands_data::EgressMount::socket: brokkr_protocol::hands_data::Source
+impl core::fmt::Debug for brokkr_protocol::hands_data::EgressMount
+pub fn brokkr_protocol::hands_data::EgressMount::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_protocol::hands_data::EnvAllowlist
 pub brokkr_protocol::hands_data::EnvAllowlist::harness_homes: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::hands_data::EnvAllowlist::proxy: alloc::vec::Vec<alloc::string::String>
@@ -460,9 +471,11 @@ pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::HandsBoundaryError(pub alloc::string::String)
 pub struct brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands_data::Bind>
+pub brokkr_protocol::hands_data::HandsSpec::egress: core::option::Option<brokkr_core::egress::EgressPolicy>
 pub brokkr_protocol::hands_data::HandsSpec::max_cpus: core::option::Option<usize>
 pub brokkr_protocol::hands_data::HandsSpec::network: bool
 impl brokkr_protocol::hands_data::HandsSpec
+pub fn brokkr_protocol::hands_data::HandsSpec::has_egress(&self) -> bool
 pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
 pub fn brokkr_protocol::hands_data::HandsSpec::to_value(&self) -> serde_json::value::Value
 pub struct brokkr_protocol::hands_data::PrivateCommon
@@ -473,6 +486,7 @@ pub fn brokkr_protocol::hands_data::PrivateCommon::trusted(&self) -> &brokkr_pro
 pub struct brokkr_protocol::hands_data::Sealed
 impl brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
+pub fn brokkr_protocol::hands_data::Sealed::egress(&self) -> core::option::Option<&brokkr_protocol::hands_data::EgressMount>
 pub fn brokkr_protocol::hands_data::Sealed::for_run_state(self, brokkr_protocol::hands_data::StateKey) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
 pub fn brokkr_protocol::hands_data::Sealed::home(&self) -> core::option::Option<&std::path::Path>
@@ -481,6 +495,7 @@ pub fn brokkr_protocol::hands_data::Sealed::private_common(&self) -> core::optio
 pub fn brokkr_protocol::hands_data::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub fn brokkr_protocol::hands_data::Sealed::run_state(&self) -> core::option::Option<&brokkr_protocol::hands_data::StateKey>
 pub fn brokkr_protocol::hands_data::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
+pub fn brokkr_protocol::hands_data::Sealed::with_egress(self, brokkr_protocol::hands_data::EgressMount) -> Self
 pub fn brokkr_protocol::hands_data::Sealed::with_extra_bind(&self, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::with_private_common(self, brokkr_protocol::hands_data::PrivateCommon) -> brokkr_protocol::hands_data::Sealed
 pub fn brokkr_protocol::hands_data::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
@@ -532,7 +547,6 @@ pub const brokkr_protocol::hands_data::BOUNDARY_IS_THE_REALMS: &str
 pub const brokkr_protocol::hands_data::BOUNDARY_OPTION: &str
 pub const brokkr_protocol::hands_data::CONTAINER_PROFILE_FILE: &str
 pub const brokkr_protocol::hands_data::CONTAINER_SERVE: &str
-pub const brokkr_protocol::hands_data::HARNESS_HOME_ENV_NAMES: [&str; 5]
 pub const brokkr_protocol::hands_data::NETWORK_ISOLATED_OPTION: &str
 pub const brokkr_protocol::hands_data::PROXY_ENV_NAMES: [&str; 6]
 pub const brokkr_protocol::hands_data::REACH_BASE64URL_OPTION: &str
@@ -1207,6 +1221,7 @@ pub brokkr_protocol::process::Unsettled::Reap::pid: i32
 pub brokkr_protocol::process::Unsettled::Signal
 pub brokkr_protocol::process::Unsettled::Signal::error: alloc::string::String
 pub brokkr_protocol::process::Unsettled::Signal::pid: i32
+pub brokkr_protocol::process::Unsettled::Stage(core::io::error::ErrorKind)
 pub brokkr_protocol::process::Unsettled::Stderr
 pub brokkr_protocol::process::Unsettled::Stdout
 pub brokkr_protocol::process::Unsettled::Strays
@@ -1320,6 +1335,31 @@ pub struct brokkr_protocol::seat_input::StepInput
 pub brokkr_protocol::seat_input::StepInput::allowed_results: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::seat_input::StepInput::body: brokkr_protocol::seat_input::StepBody
 pub brokkr_protocol::seat_input::StepInput::name: alloc::string::String
+pub mod brokkr_protocol::turn
+pub enum brokkr_protocol::turn::Fault
+pub brokkr_protocol::turn::Fault::Cleanup
+pub brokkr_protocol::turn::Fault::Protocol
+pub brokkr_protocol::turn::Fault::Result
+pub brokkr_protocol::turn::Fault::Transport
+pub struct brokkr_protocol::turn::Reply
+pub brokkr_protocol::turn::Reply::accepted: brokkr_protocol::Message
+pub brokkr_protocol::turn::Reply::artifacts: alloc::vec::Vec<alloc::vec::Vec<u8>>
+pub brokkr_protocol::turn::Reply::patch: core::option::Option<alloc::vec::Vec<u8>>
+pub brokkr_protocol::turn::Reply::result: brokkr_protocol::Message
+pub struct brokkr_protocol::turn::Returned
+pub brokkr_protocol::turn::Returned::artifacts: alloc::vec::Vec<alloc::vec::Vec<u8>>
+pub brokkr_protocol::turn::Returned::patch: core::option::Option<alloc::vec::Vec<u8>>
+pub brokkr_protocol::turn::Returned::result: alloc::string::String
+pub struct brokkr_protocol::turn::Turn<'a>
+pub brokkr_protocol::turn::Turn::attempt: &'a str
+pub brokkr_protocol::turn::Turn::effect: &'a str
+pub brokkr_protocol::turn::Turn::feature: &'a str
+pub brokkr_protocol::turn::Turn::input_digest: &'a str
+pub brokkr_protocol::turn::Turn::site: &'a str
+impl brokkr_protocol::turn::Turn<'_>
+pub fn brokkr_protocol::turn::Turn<'_>::admit(&self, brokkr_protocol::turn::Reply) -> core::result::Result<brokkr_protocol::turn::Returned, brokkr_protocol::turn::Fault>
+pub fn brokkr_protocol::turn::Turn<'_>::start(&self) -> brokkr_protocol::Message
+pub fn brokkr_protocol::turn::pin() -> serde_json::value::Value
 pub mod brokkr_protocol::zstd
 pub enum brokkr_protocol::zstd::Refused
 pub brokkr_protocol::zstd::Refused::Mismatch(u32)
@@ -1391,6 +1431,7 @@ pub brokkr_protocol::Cleanup::Unresolved::reason: brokkr_protocol::process::Unse
 pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
 pub brokkr_protocol::DeclaredTranscriptKind::GrokSession
+pub brokkr_protocol::DeclaredTranscriptKind::MuseSession
 pub brokkr_protocol::DeclaredTranscriptKind::OpencodeSession
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
 pub brokkr_protocol::DeclaredTranscriptKind::PiSession

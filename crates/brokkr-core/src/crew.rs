@@ -225,6 +225,11 @@ pub fn base_recipe_digest(
         "bundle_name": manifest["bundle_name"],
         "files": manifest["files"],
     });
+    // Virtual site pins describe the selected agent. Real recipe files
+    // (including a literal @egress directory) stay in the base identity.
+    if let Some(files) = base["files"].as_object_mut() {
+        files.retain(|key, _| !key.starts_with(crate::egress::MANIFEST_PREFIX));
+    }
     if let Some(chain) = chain {
         let stages: Vec<serde_json::Value> = chain
             .stages

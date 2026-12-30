@@ -13,6 +13,8 @@ pub mod fake;
 pub mod oneshot;
 pub mod overrides;
 pub mod probe;
+pub mod services;
+use services::DriverServices;
 mod served_home;
 mod transcript;
 

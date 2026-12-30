@@ -13,8 +13,9 @@ use serde_json::Value;
 use crate::{import, origin, seat_record, ImportError, StoreError, VerifyError};
 
 use super::{
-    catch_up_runs, has_wait_event, keeping::Keeping, ClaimLease, ClearAppend, CooldownApply,
-    CoordinationStore, EventLog, PortLock, ProjectionStore, RunStarter,
+    append_ops::AppendState, catch_up_runs, has_wait_event, keeping::Keeping, ClaimLease,
+    ClearAppend, CooldownApply, CooldownLockCheck, CooldownPorts, CooldownStore, CoordinationStore,
+    EventLog, PortLock, ProjectionStore, QueueClaims, QueuePorts, RunStarter,
 };
 
 struct PendingWaitAppend {
@@ -101,7 +102,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
     /// refusing mixed PostgreSQL store handles with
     /// [`crate::TopologyRefusal::MixedStoreHandles`].
     pub fn new(event_log: E, projections: P, coordination: C) -> Result<Self, StoreError> {
-        super::check_port_topology(
+        super::PortStoreIdentity::check_composition(
             event_log.store_identity(),
             projections.store_identity(),
             coordination.store_identity(),
@@ -198,10 +199,11 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
     ) -> Result<EventEnvelope, StoreError> {
         import::recordable(run_id)?;
         super::validate_manifest(run_id, manifest)?;
-        if !self
-            .coordination
-            .claim_lease_stands(lease.entry, lease.worker, lease.generation)?
-        {
+        if !QueuePorts::new(&self.coordination).claim_lease_stands(
+            lease.entry,
+            lease.worker,
+            lease.generation,
+        )? {
             return Err(crate::QueueRefusal::Superseded(lease.generation).into());
         }
         let envelope = started.seal(run_id, 1, uuid::Uuid::new_v4().to_string(), ZERO_HASH);
@@ -303,7 +305,7 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<u64, StoreError> {
-        self.coordination.apply_cooldowns(run_id, envelopes)
+        CooldownPorts::new(&self.coordination).apply_cooldowns(run_id, envelopes)
     }
 
     /// Derive and idempotently persist provider cooldowns from committed
@@ -313,18 +315,18 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         run_id: &str,
         envelopes: &[EventEnvelope],
     ) -> Result<CooldownApply, StoreError> {
-        self.coordination.apply_cooldowns_counted(run_id, envelopes)
+        CooldownPorts::new(&self.coordination).apply_cooldowns_counted(run_id, envelopes)
     }
 
     /// Catch up provider cooldowns and resolve pending writer markers.
     pub fn sync_pending_cooldowns(&self) -> Result<u64, StoreError> {
-        self.coordination
+        CooldownPorts::new(&self.coordination)
             .sync_pending_cooldowns(&mut |peer, abandoned| self.load_pending(peer, abandoned))
     }
 
     /// Process only markers whose run subjects were checked by the caller.
     pub fn sync_pending_cooldowns_for(&self, runs: &[String]) -> Result<u64, StoreError> {
-        self.coordination
+        CooldownPorts::new(&self.coordination)
             .sync_pending_cooldowns_for(Some(runs), &mut |peer, abandoned| {
                 self.load_pending(peer, abandoned)
             })
@@ -351,13 +353,13 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         now: time::OffsetDateTime,
         append: ClearAppend<'_>,
     ) -> Result<EventEnvelope, StoreError> {
-        let mut load_pending = |peer: &str, abandoned| self.load_pending(peer, abandoned);
-        let mut prepared = || {
-            self.event_log.prepare_route_fence(run_id, routes)?;
-            append()
-        };
-        self.coordination
-            .append_clear_fenced(run_id, routes, now, &mut load_pending, &mut prepared)
+        self.coordination.append_fenced_checked(
+            &self.event_log,
+            (run_id, routes, now),
+            &mut |peer, abandoned| self.load_pending(peer, abandoned),
+            CooldownLockCheck::Available,
+            append,
+        )
     }
 
     /// Export `run_id`'s verified stream as canonical NDJSON after validating
@@ -394,6 +396,31 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
                 ChainError::ForeignRun { seq: 1 },
             )));
         }
+        self.import_verified(run_id, &events, state, None)?;
+        Ok(events.len() as u64)
+    }
+
+    /// Adopt a single export, deriving its id from the verified stream.
+    /// The event log persists the arrival alongside the verified stream.
+    pub fn import_run(
+        &self,
+        ndjson: &str,
+        manifest: &crate::ImportSidecar,
+        origin: &std::path::Path,
+    ) -> Result<crate::Adoption, ImportError> {
+        let (events, state, adoption) = import::incoming(ndjson, manifest, origin)?;
+        import::admit_run_id(&adoption.run_id)?;
+        self.import_verified(&adoption.run_id, &events, state, Some(&adoption.arrival))?;
+        Ok(adoption)
+    }
+
+    fn import_verified(
+        &self,
+        run_id: &str,
+        events: &[EventEnvelope],
+        state: brokkr_core::RunState,
+        arrival: Option<&crate::Arrival>,
+    ) -> Result<(), ImportError> {
         let attested = events[0]
             .payload
             .get("manifest")
@@ -402,20 +429,29 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             return Err(ImportError::Redacted(run_id.to_string()));
         }
         super::validate_manifest(run_id, attested)?;
-        let _feature = state
-            .feature
-            .as_deref()
-            .or_else(|| attested.get("feature").and_then(Value::as_str))
-            .ok_or(ImportError::Unattested { field: "feature" })?;
-        self.event_log
-            .import_run_stream(run_id, attested, &events)
-            .map_err(|error| match error {
-                StoreError::RunExists(id) => ImportError::Collision(id),
-                other => ImportError::Store(other),
-            })?;
-        self.apply_projections(run_id, attested, &events)?;
-        self.keep_row(run_id, &events);
-        Ok(events.len() as u64)
+        match arrival {
+            Some(receipt) => {
+                super::attest_feature(events)?;
+                let manifest = super::AdoptionManifest(attested.clone());
+                self.event_log
+                    .adopt_run_stream(run_id, &manifest, events, receipt)
+            }
+            None => {
+                state
+                    .feature
+                    .as_deref()
+                    .or_else(|| attested.get("feature").and_then(Value::as_str))
+                    .ok_or(ImportError::Unattested { field: "feature" })?;
+                self.event_log.import_run_stream(run_id, attested, events)
+            }
+        }
+        .map_err(|error| match error {
+            StoreError::RunExists(id) => ImportError::Collision(id),
+            other => ImportError::Store(other),
+        })?;
+        self.apply_projections(run_id, attested, events)?;
+        self.keep_row(run_id, events);
+        Ok(())
     }
 
     /// Rebuild all read-model projections from the underlying [`EventLog`],
@@ -525,44 +561,29 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
         manifest: &Value,
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        let last_seq = envelopes.last().map_or(0, |e| e.seq);
+        let head = envelopes
+            .last()
+            .expect("only nonempty batches are projected");
+        let last_seq = head.seq;
         let first_try = self
             .projections
             .apply_envelopes(run_id, Some(manifest), envelopes);
+        let state = AppendState::of(&self.event_log, run_id);
         let after_suffix = match first_try {
             Ok(()) => return Ok(()),
             Err(StoreError::Chain(ChainError::SeqGap { expected, .. }))
-                if expected >= 1 && expected < last_seq =>
+                if matches!(state, AppendState::Committed)
+                    && expected >= 1
+                    && expected < last_seq =>
             {
                 self.catchup_projection(run_id, manifest, expected, last_seq)
             }
             Err(other) => Err(other),
         };
-        let final_res = match after_suffix {
-            Ok(()) => return Ok(()),
-            Err(StoreError::DivergentEventLog { .. })
-                if !self.event_log.in_shared_fence_tx(run_id) =>
-            {
-                self.load_verified(run_id).and_then(|full| {
-                    self.projections
-                        .apply_envelopes(run_id, Some(manifest), &full)
-                })
-            }
-            Err(other) => Err(other),
-        };
-        final_res.map_err(|source| {
-            if self.event_log.in_shared_fence_tx(run_id) {
-                self.event_log.poison_shared_fence(run_id);
-                StoreError::FencedAppendRolledBack {
-                    run_id: run_id.to_string(),
-                    source: Box::new(source),
-                }
-            } else {
-                StoreError::ProjectionLag {
-                    run_id: run_id.to_string(),
-                    source: Box::new(source),
-                }
-            }
+        state.finish_projection(head, after_suffix, || {
+            let full = self.load_verified(run_id)?;
+            self.projections
+                .apply_envelopes(run_id, Some(manifest), &full)
         })
     }
 
@@ -592,9 +613,13 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
     ) -> Result<(), StoreError> {
         self.projections
             .apply_envelopes(run_id, Some(manifest), envelopes)
-            .map_err(|error| StoreError::ProjectionLag {
-                run_id: run_id.to_string(),
-                source: Box::new(error),
+            .map_err(|error| {
+                StoreError::projection_lag(
+                    envelopes
+                        .last()
+                        .expect("verified import contains run/started"),
+                    error,
+                )
             })
     }
 }

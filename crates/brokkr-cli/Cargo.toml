@@ -58,6 +58,7 @@ brokkr-store-http = { workspace = true }
 brokkr-protocol = { workspace = true }
 brokkr-hands = { workspace = true }
 brokkr-drivers = { workspace = true }
+brokkr-provider-io = { workspace = true }
 brokkr-runtime = { workspace = true }
 brokkr-view = { workspace = true }
 serde_json = { workspace = true }
@@ -197,6 +198,9 @@ name = "heap_pi"
 
 [[test]]
 name = "heap_opencode"
+
+[[test]]
+name = "heap_muse"
 
 # The fleet page's (decision 0089 ruling 9): dhat's peak beside SQLite's own
 # high-water, for the console's first page at two journal sizes.

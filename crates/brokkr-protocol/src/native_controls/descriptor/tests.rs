@@ -170,8 +170,11 @@ const EXPECTED: [Expected; 12] = [
     },
     Expected {
         kind: AdapterKind::Muse,
+        boxed_launch: BoxedLaunch::DriverComposed,
         name: "muse",
         shape: Some(ServingShape::Muse),
+        declared_root: DeclaredRootRejoin::KeptStandingOnly,
+        transcript: Some(TranscriptKind::MuseSession),
         ..OPAQUE_EXPECTED
     },
     Expected {
@@ -194,6 +197,10 @@ fn descriptor_table_matches_every_adapter_kind_uniquely_and_in_order() {
     for &kind in AdapterKind::ALL {
         let entry = of(kind);
         assert_eq!(entry.kind, kind);
+        let mut standings = BTreeSet::new();
+        for &(standing, _) in entry.kept_rejoin_standings {
+            assert!(standings.insert(standing), "ambiguous rejoin for {kind:?}");
+        }
         assert!(
             names.insert(entry.command_name),
             "duplicate command_name '{}'",

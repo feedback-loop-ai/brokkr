@@ -13,14 +13,17 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::dispatch::{build_run_manifest_v2, DispatchEnvelopeV2, DispatchError};
 use brokkr_core::entry::RunEntry;
+use brokkr_hands::turn::TurnExecutor;
 use brokkr_store::{Claim, EntryId, Generation};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
 
 use super::journal::{EngineStore, StartClaim};
 use super::{
-    moved_capability_input, operated_repo, refuse_moved_charter, refuse_unbuilt, EngineError,
+    moved_capability_input, operated_repo, refuse_moved_charter, refuse_unbuilt, shell, Engine,
+    EngineError,
 };
+
 use crate::bundle::{Bundle, SeatBody, StepBody};
 use crate::realms::World;
 use crate::run_lock::{self, RunLock};
@@ -49,6 +52,7 @@ pub(super) fn door(
     repo: Option<PathBuf>,
     (world, entry): (Option<&World>, Option<&RunEntry>),
     preassigned_run_id: Option<String>,
+    executor: Option<&dyn TurnExecutor>,
 ) -> Result<Admitted, EngineError> {
     let run_id = preassigned_run_id.unwrap_or_else(|| run_id_for(feature));
     // Decision 0046 ruling 1 at the door, before `create_run` and
@@ -56,7 +60,7 @@ pub(super) fn door(
     // the word the bundle was compiled under for the operated
     // repository — and no world resolves `namespace`, which is what
     // every run meant before the word existed (design DD3).
-    refuse_unbuilt(bundle)?;
+    super::error::refuse_unbuilt_with(bundle, executor)?;
     entry.map_or(Ok(()), RunEntry::check)?;
     // The operated repository is what `workdir()` will answer: the
     // named one, else the directory the engine stands in.
@@ -113,6 +117,7 @@ pub(super) fn journaled(
         Option<&str>,
         Option<String>,
     ),
+    executor: Option<&dyn TurnExecutor>,
 ) -> Result<Admitted, EngineError> {
     let mut admitted = door(
         store,
@@ -121,6 +126,7 @@ pub(super) fn journaled(
         repo,
         (world, entry),
         preassigned_run_id,
+        executor,
     )?;
     admitted.lock = Some(run_lock::take_for_store(store, &admitted.run_id)?);
     let digest = bundle.manifest_digest();
@@ -313,4 +319,45 @@ pub(crate) fn verify_dispatch_bundle_bounds(
         return Err(DispatchError::UnsafeBounds);
     }
     Ok(())
+}
+
+pub(super) type StartContext = (
+    Option<crate::realms::World>,
+    Option<brokkr_core::entry::RunEntry>,
+);
+pub(super) type StartArgs<'a> = (Option<QueueStartClaim<'a>>, Option<&'a str>, Option<String>);
+
+impl Engine {
+    pub(super) fn start_with_executor(
+        mut store: EngineStore,
+        bundle: Bundle,
+        feature: &str,
+        repo: Option<PathBuf>,
+        (world, entry): StartContext,
+        started: StartArgs<'_>,
+        executor: Option<Box<dyn TurnExecutor>>,
+    ) -> Result<Engine, EngineError> {
+        let begun = (world.as_ref(), entry.as_ref());
+        let admitted = journaled(
+            &mut store,
+            &bundle,
+            feature,
+            repo,
+            begun,
+            started,
+            executor.as_deref(),
+        )?;
+        let Admitted {
+            run_id,
+            operated,
+            lock,
+            ..
+        } = admitted;
+        let mut engine = shell(store, bundle, run_id, feature.to_string(), operated);
+        engine.run_lock = lock;
+        engine.entry = entry;
+        engine.world = world;
+        engine.executor = executor;
+        Ok(engine)
+    }
 }

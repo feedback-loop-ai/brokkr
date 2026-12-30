@@ -324,6 +324,7 @@ fn dsh_test_ctx<'a>(
     input: &'a serde_json::Value,
 ) -> LaunchContext<'a> {
     LaunchContext {
+        services: crate::DriverServices::default(),
         bin,
         seat,
         prompt,

@@ -34,11 +34,11 @@ fn boxed_seat() -> (tempfile::TempDir, Engine, HandsSpec, PathBuf) {
 fn admitted(engine: &mut Engine, coordination: Coordination<'_>) -> bool {
     let seat = engine.bundle.seats["work"].clone();
     let (body, _) = seat.body.selected(None).unwrap();
-    let ids = ["effect", "attempt", "work"];
+    let ids = Attempt::work("attempt");
     let admitted = engine.admit_in(
         coordination,
-        ids,
-        (body, false),
+        &ids,
+        Target { body, gate: false },
         &Selection::new(),
         unhurried(),
     );
@@ -71,6 +71,7 @@ fn a_seats_box_is_built_from_the_reach_its_admission_sealed() {
             "{leased}"
         );
         let held = engine
+            .attempt
             .reach
             .sealed(&spec)
             .cloned()
@@ -171,8 +172,11 @@ fn seal_and_recheck_foreign_git(repo: &Path) {
         let (claim, private) = engine
             .claim_with_git(
                 host.home(),
-                ["attempt", "work"],
-                (body, false),
+                ClaimSite {
+                    attempt: "attempt",
+                    site: "work",
+                },
+                Target { body, gate: false },
                 &Selection::new(),
             )
             .unwrap();
@@ -242,7 +246,7 @@ fn a_reservation_sealed_without_the_store_no_longer_reads() {
             Some(path) => sealed["store"] = json!(path),
         }
         std::fs::write(&at, serde_json::to_vec(&read).unwrap()).unwrap();
-        let held = engine.held.clone().expect("a lease");
+        let held = engine.attempt.held.clone().expect("a lease");
         let refused = release(&held, unhurried());
         assert_eq!(refused, Err(Unadmitted::Identity(Unknown::Participant(at))));
     }

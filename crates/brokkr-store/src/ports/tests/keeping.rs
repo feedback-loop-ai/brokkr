@@ -266,3 +266,20 @@ fn a_store_that_keeps_no_rows_is_handed_none() {
 fn through(projections: &impl ProjectionStore) -> Option<Kept> {
     projections.catch_up_run("run-1").unwrap()
 }
+
+#[test]
+fn folded_run_verifies_the_requested_stream_before_listing() {
+    let (log, rows) = (MemEventLog::default(), Rows::default());
+    start(&writer(&log, &rows), "a");
+    let foreign = log.read_stream("a", 1).unwrap();
+    log.plant_raw_stream("b", sample_manifest("b"), foreign);
+    assert!(matches!(
+        folded_run(&log, "b"),
+        Err(StoreError::Chain(ChainError::ForeignRun { seq: 1 }))
+    ));
+    log.tamper_payload("a", 0, json!({}));
+    assert!(matches!(
+        folded_run(&log, "a"),
+        Err(StoreError::Chain(ChainError::BadHash { seq: 1 }))
+    ));
+}

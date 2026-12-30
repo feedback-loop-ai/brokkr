@@ -51,6 +51,50 @@ impl Kept {
 }
 
 impl Row {
+    /// Keep only page values (decision 0089 ruling 2). The whole record
+    /// stays separate from a stored or retained fleet row.
+    pub fn compact(&mut self) {
+        use crate::ending::Citation;
+        use crate::summary::{cut, CITATION_BYTES};
+
+        self.created_at.whole = None;
+        for value in [
+            self.last_recorded_at.as_mut(),
+            self.phase.as_mut(),
+            self.park_reason.as_mut(),
+            self.hired.as_mut().map(|hired| &mut hired.seat),
+            self.refused.as_mut().map(|refused| &mut refused.words),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            value.whole = None;
+        }
+        if let Some(ruled) = &mut self.ruled {
+            ruled.from.whole = None;
+            if let Some(rule) = &mut ruled.rule_id {
+                rule.whole = None;
+            }
+        }
+        let bound = |text: &mut String| {
+            *text = cut(text, CITATION_BYTES).to_owned();
+        };
+        match self
+            .closing
+            .as_mut()
+            .and_then(|closing| closing.ended.cited.as_mut())
+        {
+            Some(Citation::Ref(reference)) => bound(reference),
+            Some(Citation::Run { realm, run_id }) => {
+                if let Some(realm) = realm {
+                    bound(realm);
+                }
+                bound(run_id);
+            }
+            None => {}
+        }
+    }
+
     /// The row `summary` states for `run_id`, listed in the page's order: a
     /// run whose stamp does not read is listed first.
     fn of(run_id: &str, summary: Summary) -> Row {

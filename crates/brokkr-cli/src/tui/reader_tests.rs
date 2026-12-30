@@ -4,7 +4,6 @@
 
 use super::tests::{lines_of, script, test_ops, views, SCRIPT, TERMINAL};
 use super::*;
-use ratatui::backend::TestBackend;
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
@@ -120,7 +119,7 @@ fn a_key_redraws_while_the_first_read_is_still_out() {
     };
     script(&[Key::Char('?')]);
     behind(slow, |source| {
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut terminal = test_terminal(100, 30);
         let mut tui = Tui::new(None);
         let code = drive(&mut terminal, &test_ops(), source, &mut tui, 2).unwrap();
         assert!(
@@ -223,7 +222,7 @@ fn a_journal_that_stays_unreadable_gives_up_however_slow_each_read_is() {
     };
     script(&[]);
     let gave_up = behind(slow, |source| {
-        let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+        let mut terminal = test_terminal(100, 30);
         drive(
             &mut terminal,
             &test_ops(),
@@ -289,7 +288,7 @@ fn a_hearth_entered_draws_none_of_the_hearth_left_while_its_read_is_out() {
         ..test_ops()
     };
     let (drawn, tab) = behind(hearths, |source| {
-        let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+        let mut terminal = test_terminal(160, 48);
         let tabs = vec!["alpha".to_string(), "beta".to_string()];
         let mut tui = Tui::over(None, tabs, 0);
         drive(&mut terminal, &ops, source, &mut tui, 3).unwrap();
@@ -326,7 +325,7 @@ fn drawn_while_out(keys: &[Key]) -> (String, Tui) {
     };
     let mut tui = super::tests::at_seats("eff-i");
     script(&[&[Key::Enter, Key::Enter][..], keys].concat());
-    let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
+    let mut terminal = test_terminal(160, 48);
     let iterations = keys.len() + 3;
     drive(&mut terminal, &test_ops(), &mut slow, &mut tui, iterations).unwrap();
     assert!(out, "the seat's own read answered");

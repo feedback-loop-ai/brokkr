@@ -64,21 +64,16 @@ impl Stream {
 
     pub(super) fn drive(&self, kind: AdapterKind, extra: &[String]) -> Driven {
         self.drive_with(kind, |prompt, input, bindings, mut emit| {
-            let pinned = Pinned {
-                binary: self.shim.to_str().unwrap(),
-                extra,
-                idempotency_key: None,
-            };
-            invoke_with_stager(
+            let pinned = Pinned::of(self.shim.to_str().unwrap(), extra);
+            SeatInvocation {
                 kind,
                 pinned,
                 prompt,
-                &SeatStart::for_invocation(input, false),
-                None,
-                bindings.clone(),
-                &mut emit,
-                stage_prompt,
-            )
+                start: &SeatStart::for_invocation(input, false),
+                session: None,
+                secrets: bindings.clone(),
+            }
+            .invoke_with_stager(&mut emit, stage_prompt)
         })
     }
 

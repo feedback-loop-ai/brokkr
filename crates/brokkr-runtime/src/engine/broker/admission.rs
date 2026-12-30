@@ -52,7 +52,7 @@ use super::inventory::{inventory, Budget};
 use super::root::{identified, locked, present, read, Commit, Record, Root};
 use super::settlement::{keyed, recovered, reserved_in, unchanged, Driver};
 use super::sources::{records_unopened, unserved, Served, Unroutable};
-use super::{startup, Observed};
+use super::{startup, Attempt, Observed};
 use crate::bundle::ExecutableBody;
 use crate::engine::boxed::{artifact_root, make_root, Unrooted};
 use crate::engine::{
@@ -398,6 +398,19 @@ pub(in crate::engine) struct Held {
 /// where it cannot be protected or made.
 pub(super) type Coordination<'r> = (PathBuf, &'r dyn Fn() -> Option<Root>);
 
+/// The identity shared by effect and probe claims. A probe has no effect.
+struct ClaimSite<'a> {
+    attempt: &'a str,
+    site: &'a str,
+}
+
+/// Admission uses the selected body's gate status, including a gate
+/// sequence whose individual steps own their observation spans.
+pub(in crate::engine) struct Target<'a> {
+    pub(in crate::engine) body: ExecutableBody<'a>,
+    pub(in crate::engine) gate: bool,
+}
+
 /// The startup deadline of the attempt that began at `began` with the bound
 /// `bound`, the HOME `observed` names as spelled, and the coordination root
 /// opened under it: one derivation for dispatch's `admit` and the probe's.
@@ -424,10 +437,11 @@ impl Engine {
     /// anywhere else.
     pub(in crate::engine) fn admit(
         &mut self,
-        ids: [&str; 3],
-        target: (ExecutableBody<'_>, bool),
+        ids: &Attempt<'_>,
+        target: Target<'_>,
         selection: &Selection,
-        (began, bound): (Instant, Duration),
+        began: Instant,
+        bound: Duration,
         observed: &Observed,
     ) -> Result<bool, EngineError> {
         let (deadline, spelled, root) = observed_coordination(observed, (began, bound));
@@ -445,21 +459,26 @@ impl Engine {
     pub(super) fn admit_in(
         &mut self,
         (home, root): Coordination<'_>,
-        [effect, attempt, site]: [&str; 3],
-        target: (ExecutableBody<'_>, bool),
+        ids: &Attempt<'_>,
+        target: Target<'_>,
         selection: &Selection,
         deadline: Instant,
     ) -> Result<bool, EngineError> {
-        match self.admitted_in((home, root), [attempt, site], target, selection, deadline) {
+        let site = ClaimSite {
+            attempt: ids.attempt,
+            site: ids.site,
+        };
+        match self.admitted_in((home, root), site, target, selection, deadline) {
             Ok(_) => match self.restage_effect_tree() {
                 Ok(()) => Ok(true),
                 Err(error) => {
-                    self.spans.abandon();
-                    let settled = self.settle_refused_arm(effect, Some(attempt.into()), &error);
-                    self.settle(attempt, settled).map(|()| false)
+                    self.attempt.spans.abandon();
+                    let settled =
+                        self.settle_refused_arm(ids.effect, Some(ids.attempt.into()), &error);
+                    self.settle(ids.attempt, settled).map(|()| false)
                 }
             },
-            Err(refusal) => self.refuse_admission(effect, attempt, refusal),
+            Err(refusal) => self.refuse_admission(ids.effect, ids.attempt, refusal),
         }
     }
 
@@ -483,8 +502,8 @@ impl Engine {
     fn claim_with_git(
         &self,
         home: &Path,
-        [attempt, site]: [&str; 2],
-        (body, gate): (ExecutableBody<'_>, bool),
+        ClaimSite { attempt, site }: ClaimSite<'_>,
+        Target { body, gate }: Target<'_>,
         selection: &Selection,
     ) -> Result<(Claim, Option<(hands::GitScope, hands::SeatGitStore)>), Unadmitted> {
         let (workdir, repo) = keyed(&self.workdir())?;
@@ -894,7 +913,7 @@ pub(super) fn settled(mut reservation: Reservation, attempt: &str) -> Result<Res
 
 /// The directory `path`'s device and inode, where it is a directory of its
 /// own.
-pub(super) fn identity(path: &Path) -> Result<(u64, u64), Unrooted> {
+pub(in crate::engine) fn identity(path: &Path) -> Result<(u64, u64), Unrooted> {
     let found = std::fs::symlink_metadata(path);
     let found = found.map_err(|error| Unrooted::Unmade(path.to_path_buf(), error.kind()))?;
     let own = found.file_type().is_dir();

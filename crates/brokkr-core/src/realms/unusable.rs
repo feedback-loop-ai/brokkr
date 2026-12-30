@@ -6,7 +6,8 @@ use thiserror::Error;
 
 use super::grants::GrantError;
 use super::{
-    BoundaryError, SCHEMAS, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6, SCHEMA_V7,
+    BoundaryError, SCHEMAS, SCHEMA_V10, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5, SCHEMA_V6,
+    SCHEMA_V7,
 };
 
 /// A per-realm word a version introduced, held to the version that
@@ -17,6 +18,7 @@ pub enum Word {
     House,
     Dialect,
     Boundary,
+    MicroVm,
     Publishes,
     Consumes,
     Capabilities,
@@ -30,6 +32,7 @@ impl Word {
             Word::House => "house",
             Word::Dialect => "dialect",
             Word::Boundary => "boundary",
+            Word::MicroVm => "boundary: microvm",
             Word::Publishes => "publishes",
             Word::Consumes => "consumes",
             Word::Capabilities => "capabilities",
@@ -42,6 +45,7 @@ impl Word {
             Word::Journal => SCHEMA_V2,
             Word::House | Word::Dialect => SCHEMA_V3,
             Word::Boundary => SCHEMA_V4,
+            Word::MicroVm => SCHEMA_V10,
             Word::Publishes | Word::Consumes => SCHEMA_V5,
             Word::Capabilities => SCHEMA_V6,
         }
@@ -52,7 +56,7 @@ impl Word {
         match self {
             Word::Journal => "its own journal".to_string(),
             Word::Publishes | Word::Consumes => format!("what it {}", self.field()),
-            Word::House | Word::Dialect | Word::Boundary | Word::Capabilities => {
+            Word::House | Word::Dialect | Word::Boundary | Word::MicroVm | Word::Capabilities => {
                 format!("its {}", self.field())
             }
         }
@@ -73,7 +77,7 @@ fn readable_schemas() -> String {
 /// their crossings and grants, and the world's provisional offices.
 #[derive(Debug, PartialEq, Eq, Error)]
 pub enum Unusable {
-    /// A boundary word outside the five; `realm` is `None` when the realm
+    /// A boundary word outside the vocabulary; `realm` is `None` when the realm
     /// that wrote it has no string name.
     #[error("realm '{}' declares boundary {error}", unnamed(.realm))]
     Boundary {

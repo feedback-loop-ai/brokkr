@@ -1785,17 +1785,7 @@ fn final_validation(
         })?,
     };
     let segments = vec![Segment::new(Origin::Template, &adapter.driver)];
-    let mut spawn = crate::engine::SiteSpawn {
-        argv: adapter.driver.clone(),
-        env: brokkr_protocol::process::SpawnEnv::Inherit,
-        rewalk: None,
-        refusal: None,
-        segments,
-        record: None,
-        serving: None,
-        class: None,
-        charter: None,
-    };
+    let mut spawn = crate::engine::SiteSpawn::of(segments);
     let expected = Expected {
         identity: outcome.identity(),
         native: outcome.native.expected(),

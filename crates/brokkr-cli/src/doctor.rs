@@ -747,6 +747,15 @@ fn report_realm_dialects(
                 continue;
             }
         };
+        let name = &dialect.name;
+        if boundary == Boundary::MicroVm {
+            report.missing(
+                &what,
+                format!("{name} · microvm does not support dialect gates"),
+            );
+            report_required(report, &what, &world.path_of(realm), &dialect.requires);
+            continue;
+        }
         let binary = &dialect.tool.binary;
         let pinned = &dialect.tool.version;
         // The host answer is taken once whether or not it is the surface:
@@ -761,30 +770,22 @@ fn report_realm_dialects(
         } else {
             (on_host.clone(), Surface::Host)
         };
+        let probed = surface.probed(boundary);
         match &found {
-            Some(version) if version.contains(pinned) => report.ok(
-                &what,
-                format!(
-                    "{} · tool '{binary}' {version} · pinned {pinned} · {}",
-                    dialect.name,
-                    surface.probed(boundary)
-                ),
-            ),
-            Some(version) => report.warn(
-                &what,
-                format!(
-                    "{} · tool '{binary}' {version} · pinned {pinned} (version differs) · {}",
-                    dialect.name,
-                    surface.probed(boundary)
-                ),
-            ),
+            Some(version) => {
+                let tool = format!("{name} · tool '{binary}' {version} · pinned {pinned}");
+                if version.contains(pinned) {
+                    report.ok(&what, format!("{tool} · {probed}"));
+                } else {
+                    report.warn(&what, format!("{tool} (version differs) · {probed}"));
+                }
+            }
             None => match (&surface, &on_host) {
                 (Surface::Box, Some(_)) => report.warn(
                     &what,
                     format!(
-                        "{} · tool '{binary}' present on PATH, not reachable inside the box; \
-                         install under /usr/local or declare a bind · pinned {pinned}",
-                        dialect.name
+                        "{name} · tool '{binary}' present on PATH, not reachable inside the box; \
+                         install under /usr/local or declare a bind · pinned {pinned}"
                     ),
                 ),
                 // Not found anywhere doctor could look — and the line
@@ -794,23 +795,24 @@ fn report_realm_dialects(
                 _ => report.warn(
                     &what,
                     format!(
-                        "{} · tool binary '{binary}' not found · pinned {pinned} — the design route will refuse to run · {}",
-                        dialect.name,
-                        surface.probed(boundary)
+                        "{name} · tool binary '{binary}' not found · pinned {pinned} — the design route will refuse to run · {probed}"
                     ),
                 ),
             },
         }
 
-        let realm_root = world.path_of(realm);
-        for required in &dialect.requires {
-            let path = realm_root.join(required);
-            let required_what = format!("dialect {} requires {required}", realm.name);
-            if path.is_file() {
-                report.ok(&required_what, format!("present at {}", path.display()));
-            } else {
-                report.missing(&required_what, format!("missing at {}", path.display()));
-            }
+        report_required(report, &what, &world.path_of(realm), &dialect.requires);
+    }
+}
+
+fn report_required(report: &mut Report, what: &str, realm_root: &Path, requires: &[String]) {
+    for required in requires {
+        let path = realm_root.join(required);
+        let required_what = format!("{what} requires {required}");
+        if path.is_file() {
+            report.ok(&required_what, format!("present at {}", path.display()));
+        } else {
+            report.missing(&required_what, format!("missing at {}", path.display()));
         }
     }
 }
@@ -1002,6 +1004,7 @@ fn doctor_observed(
     let judged = boundary.as_ref().map_or(Boundary::Namespace, |read| *read);
     match boundary::hands_line(judged, &offers[&judged], hands) {
         (true, line) => report.ok("hands", line),
+        (false, line) if judged == Boundary::MicroVm => report.missing("hands", line),
         (false, line) => report.warn("hands", line),
     }
     // Optional: each agent CLI matters only to bundles whose seats use

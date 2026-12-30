@@ -219,9 +219,11 @@ fn box_words(boundary: Boundary) -> String {
             "a seat here is eligible only with boxed workspace hands and network off, on a model \
              harness whose strictness is measured and whose adapter carries MCP"
         }
-        Boundary::Seatbelt | Boundary::Container | Boundary::Harness | Boundary::Open => {
-            "so no seat in this realm can hold it"
-        }
+        Boundary::MicroVm
+        | Boundary::Seatbelt
+        | Boundary::Container
+        | Boundary::Harness
+        | Boundary::Open => "so no seat in this realm can hold it",
     };
     format!(
         "static eligibility (MB2): an MCP capability is served only through the engine's broker, \

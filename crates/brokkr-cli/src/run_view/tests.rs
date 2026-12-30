@@ -5,18 +5,26 @@
 //! viewer's injected answer, and the shell's own keys are proved under
 //! `TestBackend` in `tui::view_tests`.
 
+use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use brokkr_runtime::Bundle;
+use brokkr_core::EventType;
+use brokkr_runtime::{Bundle, EngineError};
+use brokkr_store::Store;
+use serde_json::json;
 
 use super::*;
 use crate::cli_args::ResumeArgs;
 use crate::tests::{at, bundled, running_store, stage_hands_free_fast, stopped_mid_flight_copy};
 use crate::tests::{watching, workspace};
+use crate::verbs::receipt::{
+    tests::{rewrite, signing},
+    ReceiptError, Signer,
+};
 use crate::verbs::{delivery, readouts};
 
 /// The view opens on a terminal, stdin and stdout both, and nowhere
@@ -136,6 +144,62 @@ fn role() {
     if std::env::var(ROLE).as_deref() == Ok("interrupt") {
         interrupt().unwrap();
     }
+    if let Some(dir) = std::env::var_os("BROKKR_TEST_RESUME_DIR") {
+        let dir = Path::new(&dir);
+        let run = std::env::var(ROLE).unwrap();
+        if run == "gap" || run == "swapped" {
+            let mut engine = resume_engine(dir, &run);
+            let mut keys = signing(dir).0;
+            let receipts = dir.join("receipts");
+            if run == "swapped" {
+                keys.receipt_dir = Some(receipts.clone());
+            }
+            let signer = Signer::load(keys).unwrap();
+            let viewer = Viewer {
+                terminal: on_a_terminal,
+                ..PRODUCTION
+            };
+            let result = drive_with(&mut engine, false, &viewer, signer, |_, watched| {
+                let Watched::Driven(ended) = watched else {
+                    unreachable!()
+                };
+                assert_eq!(awaited(&ended), Some(DriveEnd::Returned));
+                if run == "swapped" {
+                    std::fs::rename(&receipts, dir.join("moved")).unwrap();
+                    std::fs::create_dir(&receipts).unwrap();
+                }
+                eprintln!("view closed");
+                Ok(Closed::Ended)
+            });
+            if run == "swapped" {
+                assert_eq!(result.unwrap(), ExitCode::from(3));
+                return;
+            }
+            let error = result.unwrap_err();
+            assert!(
+                matches!(error.downcast_ref(), Some(ReceiptError::Io(err)) if err.kind() == std::io::ErrorKind::AlreadyExists)
+            );
+            return;
+        }
+        let mut args = resume_args(dir, &run, false);
+        let (viewer, expected) = if dir.join("seed").exists() {
+            args.signing = signing(dir).0;
+            (PRODUCTION, ExitCode::from(2))
+        } else {
+            (
+                Viewer {
+                    terminal: on_a_terminal,
+                    console: classify_when_held,
+                    ..PRODUCTION
+                },
+                ExitCode::from(3),
+            )
+        };
+        assert_eq!(
+            delivery::resume(&workspace(), args, &viewer).unwrap(),
+            expected
+        );
+    }
 }
 
 /// Ctrl+C in the view is the SIGINT a terminal sends outside raw mode,
@@ -249,23 +313,34 @@ fn counted() -> std::io::Result<()> {
 /// Runs stopped mid-flight under the hands-free fast bundle, each with
 /// an operator stop its resume concludes before any seat is spawned: the
 /// bundle staged in `dir`, and the journal holding them.
-fn stopped_runs(dir: &Path, runs: &[&str]) -> (PathBuf, PathBuf) {
+fn staged_bundle(dir: &Path) -> Bundle {
     let staged = stage_hands_free_fast(dir, "viewed-hands-free", false);
-    let agents = workspace().join("agents");
-    let compiled = Bundle::compile_with(&staged, &agents, &workspace().join("adapters")).unwrap();
+    Bundle::compile_with(
+        &staged,
+        &workspace().join("agents"),
+        &workspace().join("adapters"),
+    )
+    .unwrap()
+}
+
+fn stopped_runs(dir: &Path, runs: &[&str]) -> (PathBuf, PathBuf) {
+    let compiled = staged_bundle(dir);
     let charters = brokkr_runtime::bundle::charters_intact(&compiled).unwrap();
     let db = dir.join("forge.db");
     for run in runs {
         stopped_mid_flight_copy(&db, run, &compiled.manifest, Some(&charters));
     }
-    (staged, db)
+    (dir.join("viewed-hands-free"), db)
 }
 
 /// `brokkr resume --run <run>` of a run [`stopped_runs`] staged in `dir`.
 fn resumed(dir: &Path, run: &str, no_view: bool, viewer: &Viewer) -> ExitCode {
+    delivery::resume(&workspace(), resume_args(dir, run, no_view), viewer).unwrap()
+}
+
+fn resume_args(dir: &Path, run: &str, no_view: bool) -> ResumeArgs {
     let (staged, db) = (dir.join("viewed-hands-free"), dir.join("forge.db"));
-    let args = ResumeArgs {
-        store: None,
+    ResumeArgs {
         delivery: crate::DeliveryArgs {
             secrets_file: Some(dir.join("secrets.env")),
             ..bundled(staged)
@@ -274,8 +349,392 @@ fn resumed(dir: &Path, run: &str, no_view: bool, viewer: &Viewer) -> ExitCode {
         journal: at(&db),
         repo: Some(dir.to_path_buf()),
         no_view,
+        ..Default::default()
+    }
+}
+
+fn signed_resume(dir: &Path) -> (ResumeArgs, PathBuf, PathBuf) {
+    let run = "signed";
+    let (_, db) = stopped_runs(dir, &[run]);
+    let events = Store::open(&db).unwrap().load(run).unwrap();
+    signed_args(dir, run, &events)
+}
+
+fn signed_args(
+    dir: &Path,
+    run: &str,
+    events: &[brokkr_core::EventEnvelope],
+) -> (ResumeArgs, PathBuf, PathBuf) {
+    let (keys, public) = signing(dir);
+    let signer = Signer::load(crate::cli_args::SigningArgs {
+        sign_key: keys.sign_key.clone(),
+        receipt_dir: keys.receipt_dir.clone(),
+    })
+    .unwrap()
+    .unwrap();
+    let prior = signer.publish(&fold(events).unwrap(), events).unwrap();
+    let mut args = resume_args(dir, run, false);
+    args.signing = keys;
+    (args, prior, public)
+}
+
+#[test]
+fn signed_resume_refuses_a_rehashed_store_before_driving() {
+    let dir = tempfile::tempdir().unwrap();
+    let (args, prior, _) = signed_resume(dir.path());
+    let db = dir.path().join("forge.db");
+    let store = brokkr_store::Store::open(&db).unwrap();
+    let mut events = store.load(&args.run).unwrap();
+    rewrite(&mut events);
+    install_rewritten(&db, &events);
+    assert_refused(args, &prior, &events);
+}
+
+fn install_rewritten(db: &Path, events: &[brokkr_core::EventEnvelope]) {
+    let sql = rusqlite::Connection::open(db).unwrap();
+    let trigger: String = sql
+        .query_row(
+            "SELECT sql FROM sqlite_schema WHERE name = 'events_append_only_update'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    sql.execute_batch("DROP TRIGGER events_append_only_update")
+        .unwrap();
+    for event in events {
+        sql.execute(
+            "UPDATE events SET envelope = ?1, event_hash = ?2 WHERE run_id = ?3 AND seq = ?4",
+            rusqlite::params![
+                serde_json::to_string(event).unwrap(),
+                event.event_hash,
+                event.run_id,
+                event.seq
+            ],
+        )
+        .unwrap();
+    }
+    sql.execute_batch(&trigger).unwrap();
+}
+
+fn assert_refused(args: ResumeArgs, prior: &Path, events: &[brokkr_core::EventEnvelope]) {
+    let dir = prior.parent().unwrap();
+    let store = Store::open(&dir.join("forge.db")).unwrap();
+    let rewritten = store.load(&args.run).unwrap();
+    assert_eq!(
+        fold(&rewritten).unwrap().last_hash,
+        events.last().unwrap().event_hash
+    );
+    assert_eq!(
+        store.head_hash(&args.run).unwrap().1,
+        events.last().unwrap().event_hash
+    );
+    let error = delivery::resume(&workspace(), args, &PRODUCTION).unwrap_err();
+    assert!(
+        matches!(error.downcast_ref(), Some(ReceiptError::PrefixChanged)),
+        "{error:#}"
+    );
+    assert_eq!(store.load(&events[0].run_id).unwrap().len(), events.len());
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext == "ndjson" || ext == "sig")
+        })
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        [prior.to_path_buf(), prior.with_extension("ndjson.sig")]
+    );
+}
+
+fn started(dir: &Path) -> (Store, String) {
+    let db = dir.join("forge.db");
+    let engine = Engine::start(
+        Store::open(&db).unwrap(),
+        staged_bundle(dir),
+        "test",
+        Some(dir.into()),
+    )
+    .unwrap();
+    let run = engine.run_id.clone();
+    drop(engine);
+    (Store::open(&db).unwrap(), run)
+}
+
+#[test]
+fn signed_resume_refuses_forged_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, run) = started(dir.path());
+    let (args, prior, _) = signed_args(dir.path(), &run, &store.load(&run).unwrap());
+    store
+        .append_next(&run, EventType::RunCompleted, json!({}), None, None)
+        .unwrap();
+    let events = store.load(&run).unwrap();
+    assert_eq!(
+        fold(&events).unwrap().run.status(),
+        brokkr_core::fold::Status::Completed
+    );
+    assert_refused(args, &prior, &events);
+}
+
+#[test]
+fn signed_resume_refuses_rewritten_tail_after_checkpoint_deletion() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = staged_bundle(dir.path());
+    let charters = brokkr_runtime::bundle::charters_intact(&bundle).unwrap();
+    let db = dir.path().join("forge.db");
+    crate::tests::stopped_mid_flight_prefix(&db, "signed", &bundle.manifest, Some(&charters), 30);
+    let mut events = Store::open(&db).unwrap().load("signed").unwrap();
+    let (args, prior, _) = signed_args(dir.path(), "signed", &events[..10]);
+    let (_, latest, _) = signed_args(dir.path(), "signed", &events);
+    std::fs::remove_file(latest.with_extension("ndjson.sig")).unwrap();
+    std::fs::remove_file(latest).unwrap();
+    rewrite(&mut events[10..]);
+    install_rewritten(&db, &events[10..]);
+    assert_refused(args, &prior, &events);
+}
+
+#[test]
+fn signed_resume_checks_the_lock_and_first_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, run) = started(dir.path());
+    let (args, prior, _) = signed_args(dir.path(), &run, &store.load(&run).unwrap());
+    let mut engine = resume_engine(dir.path(), &run);
+    let mut signer = Signer::load(signing(dir.path()).0).unwrap().unwrap();
+    let history = engine.pin_resume_history().unwrap();
+    let seq = history.last().unwrap().seq;
+    signer.resume(history).unwrap();
+    store
+        .append_next(&run, EventType::RunCompleted, json!({}), None, None)
+        .unwrap();
+    let error = delivery::resume(&workspace(), args, &PRODUCTION).unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(brokkr_runtime::launch::LaunchError::Engine(
+                EngineError::RunLock(brokkr_runtime::RunLockError::Driven { .. })
+            ))
+        ),
+        "{error:#}"
+    );
+    assert!(matches!(engine.drive(), Err(EngineError::Store(
+        brokkr_store::StoreError::HeadMoved { expected_seq, found_seq }
+    )) if expected_seq == seq && found_seq == seq + 1));
+    assert!(engine.pin_resume_history().is_none());
+    assert_eq!(store.load(&run).unwrap().len(), seq as usize + 1);
+    assert!(prior.with_extension("ndjson.sig").exists());
+}
+
+fn resume_engine(dir: &Path, run: &str) -> Engine {
+    Engine::resume(
+        Store::open(&dir.join("forge.db")).unwrap(),
+        staged_bundle(dir),
+        run,
+        Some(dir.into()),
+    )
+    .unwrap()
+}
+
+fn run_child(dir: &Path, run: &str) -> std::process::Output {
+    let output = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "run_view::tests::role",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(ROLE, run)
+        .env("BROKKR_TEST_RESUME_DIR", dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    output
+}
+
+fn printed_summary(dir: &Path, run: &str) -> serde_json::Value {
+    let output = run_child(dir, run);
+    let stdout = std::str::from_utf8(&output.stdout).unwrap();
+    let start = stdout.find('{').unwrap();
+    let end = stdout.rfind('}').unwrap();
+    serde_json::from_str(&stdout[start..=end]).unwrap()
+}
+
+#[test]
+fn publication_failure_still_reports_the_anchor_gap() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, db) = stopped_runs(dir.path(), &["gap"]);
+    let mut engine = resume_engine(dir.path(), "gap");
+    let end = engine.drive().unwrap();
+    let events = Store::open(&db).unwrap().load("gap").unwrap();
+    assert_eq!(end.state.seq, events.len() as u64);
+    signed_args(dir.path(), "gap", &events);
+    let output = run_child(dir.path(), "gap");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("view closed\nanchor gap for gap: git "),
+        "{stderr}"
+    );
+}
+
+#[test]
+fn signed_path_is_suppressed_after_a_held_view_directory_swap() {
+    let dir = tempfile::tempdir().unwrap();
+    stopped_runs(dir.path(), &["swapped"]);
+    let receipts = dir.path().join("receipts");
+    std::fs::create_dir(&receipts).unwrap();
+    let output = run_child(dir.path(), "swapped");
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("view closed\nanchor gap for swapped: git "),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("signed journal:"), "{stderr}");
+    assert_eq!(std::fs::read_dir(receipts).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(dir.path().join("moved")).unwrap().count(),
+        2
+    );
+}
+
+#[test]
+fn signed_parked_resume_reuses_the_pair_and_prints_the_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, run) = started(dir.path());
+    let park = brokkr_core::park::Park::ruled("waiting");
+    store
+        .append_next(
+            &run,
+            EventType::RunParked,
+            park.payload(json!({})),
+            None,
+            None,
+        )
+        .unwrap();
+    let events = store.load(&run).unwrap();
+    let (_, prior, _) = signed_args(dir.path(), &run, &events);
+    let pair = [prior.clone(), prior.with_extension("ndjson.sig")];
+    let read = || {
+        pair.each_ref().map(|file| {
+            (
+                std::fs::metadata(file).unwrap().ino(),
+                std::fs::read(file).unwrap(),
+            )
+        })
     };
-    delivery::resume(&workspace(), args, viewer).unwrap()
+    let before = read();
+    let state = fold(&events).unwrap();
+    assert_eq!(
+        printed_summary(dir.path(), &run),
+        crate::summarize(&state, &events)
+    );
+    assert_eq!(read(), before);
+    assert_eq!(store.load(&run).unwrap().len(), events.len());
+}
+
+#[test]
+fn unsigned_summary_includes_classification_while_the_view_is_held() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_, db) = stopped_runs(dir.path(), &["held"]);
+    let summary = printed_summary(dir.path(), "held");
+    let events = Store::open(&db).unwrap().load("held").unwrap();
+    assert_eq!(summary["ending"], "withdrawn");
+    assert_eq!(summary["seq"], events.len() - 1);
+}
+
+fn classify_when_held(
+    hearths: Vec<Hearth>,
+    run: Option<String>,
+    _: usize,
+    watched: Watched,
+) -> Result<Closed> {
+    let Watched::Driven(ended) = watched else {
+        panic!("expected drive")
+    };
+    assert_eq!(awaited(&ended), Some(DriveEnd::Returned));
+    classify(&hearths[0].journal, &run.unwrap())?;
+    Ok(Closed::Ended)
+}
+
+fn classify(db: &Path, run: &str) -> Result<()> {
+    let mut store = Store::open(db)?;
+    let cited = brokkr_store::Store::open_read_only(db)?;
+    brokkr_runtime::operator_classify(
+        &mut store,
+        &cited,
+        run,
+        &brokkr_runtime::Named {
+            operator: "operator",
+            reason: "withdrawn during the final frame",
+            cause: brokkr_runtime::Cause {
+                ending: brokkr_core::ending::Ending::Withdrawn,
+                by_realm: None,
+                by_run: None,
+                by_ref: None,
+            },
+        },
+    )?;
+    Ok(())
+}
+
+#[test]
+fn signed_publication_uses_the_returned_prefix_after_classification() {
+    let dir = tempfile::tempdir().unwrap();
+    let (args, _, public) = signed_resume(dir.path());
+    let db = dir.path().join("forge.db");
+    let mut engine = resume_engine(dir.path(), &args.run);
+    let mut signer = Signer::load(args.signing).unwrap().unwrap();
+    signer.resume(engine.pin_resume_history().unwrap()).unwrap();
+    let code = drive_to_end(&mut engine, Some(signer), |engine| {
+        let end = engine.drive()?;
+        classify(&db, &engine.run_id).unwrap();
+        Ok(end)
+    })
+    .unwrap();
+    assert_eq!(code, ExitCode::from(3));
+    verify_classified_prefix(dir.path(), public);
+}
+
+#[test]
+fn signed_resume_keeps_the_stopped_receipt_when_the_view_classifies() {
+    let dir = tempfile::tempdir().unwrap();
+    let (args, _, public) = signed_resume(dir.path());
+    let viewer = Viewer {
+        terminal: on_a_terminal,
+        console: classify_when_held,
+        ..PRODUCTION
+    };
+    assert_eq!(
+        delivery::resume(&workspace(), args, &viewer).unwrap(),
+        ExitCode::from(3)
+    );
+    verify_classified_prefix(dir.path(), public);
+}
+
+fn verify_classified_prefix(dir: &Path, public: PathBuf) {
+    let store = Store::open(&dir.join("forge.db")).unwrap();
+    let mut events = store.load("signed").unwrap();
+    let annotation = events.pop().unwrap();
+    assert_eq!(annotation.payload["command"], "classify");
+    let file = dir.join(format!(
+        "{}-{}.ndjson",
+        brokkr_core::canonical::sha256_bytes(b"signed"),
+        events.len()
+    ));
+    let captured = std::fs::read_to_string(&file).unwrap();
+    let expected = brokkr_store::ports::export_canonical_ndjson(&events).unwrap();
+    assert!(captured == expected, "the receipt must end before classify");
+    assert_eq!(
+        crate::verbs::exchange::verify_run(crate::cli_args::VerifyRunArgs {
+            file: Some(file),
+            db: None,
+            verify_key: Some(public),
+            key_id: None,
+        })
+        .unwrap(),
+        ExitCode::SUCCESS
+    );
 }
 
 /// `brokkr resume` on a terminal opens the view on its run's journal and
@@ -291,6 +750,7 @@ fn resume_on_a_terminal_drives_beside_its_view_whichever_way_it_closes() {
     let viewing = |console| Viewer {
         terminal: on_a_terminal,
         console,
+        browse: super::browse,
         console_port: super::console_port,
         interrupt: counted,
     };
@@ -348,6 +808,7 @@ fn watch_on_a_terminal_is_the_run_view_and_exits_as_its_frames_would() {
     let viewer = Viewer {
         terminal: on_a_terminal,
         console: watched_view,
+        browse: super::browse,
         console_port: super::console_port,
         interrupt: refused,
     };
@@ -380,38 +841,146 @@ fn port_holding(
     Ok(Closed::Ended)
 }
 
+fn port_fixture(dir: &Path) -> (brokkr_store::ports::DynJournal, PortTarget) {
+    let target = PortTarget::Fs(dir.join("fs-view"));
+    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
+    (journal, target)
+}
+
+fn port_args(dir: &Path, run: &str, signing: crate::cli_args::SigningArgs) -> ResumeArgs {
+    ResumeArgs {
+        delivery: crate::DeliveryArgs {
+            secrets_file: Some(dir.join("secrets.env")),
+            ..bundled(dir.join("viewed-hands-free"))
+        },
+        store: Some(format!("fs:{}", dir.join("fs-view").display())),
+        signing,
+        run: run.into(),
+        ..Default::default()
+    }
+}
+
+fn start_port_run(
+    journal: &brokkr_store::ports::DynJournal,
+    dir: &Path,
+    run_id: &str,
+) -> brokkr_core::EventEnvelope {
+    let compiled = staged_bundle(dir);
+    let charters = brokkr_runtime::bundle::charters_intact(&compiled).unwrap();
+    let manifest = compiled.manifest;
+    journal
+        .start_run(
+            run_id,
+            &manifest,
+            brokkr_store::ports::NewEvent {
+                event_type: brokkr_core::envelope::EventType::RunStarted,
+                payload: serde_json::json!({
+                    "feature": run_id,
+                    "manifest": manifest,
+                    "charters": charters,
+                }),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-06T00:00:01Z",
+            },
+        )
+        .unwrap()
+}
+
+#[test]
+fn signed_port_resume_refuses_a_wait_before_coordination_changes() {
+    use brokkr_store::ports::{NewEvent, SqliteProjectionStore};
+
+    let dir = tempfile::tempdir().unwrap();
+    let run = "forged-wait";
+    let (journal, target) = port_fixture(dir.path());
+    start_port_run(&journal, dir.path(), run);
+    for (event_type, payload) in [
+        (EventType::PhaseEntered, json!({"phase": "work"})),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "fx", "seat": "work"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "fx", "attempt_id": "a1"}),
+        ),
+    ] {
+        journal
+            .append_event(
+                run,
+                NewEvent {
+                    event_type,
+                    payload,
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: "2026-12-06T00:00:02Z",
+                },
+            )
+            .unwrap();
+    }
+    let prefix = journal.load_verified(run).unwrap();
+    let (args, _, _) = signed_args(dir.path(), run, &prefix);
+    let head = prefix.last().unwrap();
+    let wait = NewEvent {
+        event_type: EventType::EffectFailed,
+        payload: json!({
+            "effect_id": "fx", "attempt_id": "a1", "error": "429",
+            "waits": [{"provider": "openai", "route": "responses",
+                "until": "2099-01-01T00:00:00Z", "words": "rate limited",
+                "seconds": 3600, "rounds": 1}]
+        }),
+        causation_id: Some(&head.event_id),
+        attempt_id: Some("a1"),
+        ts: "2026-12-06T00:00:03Z",
+    }
+    .seal(run, head.seq + 1, "wait".into(), &head.event_hash);
+    // Model a crash after the event log commit, before projection.
+    journal
+        .coordination()
+        .mark_cooldown_pending(run, wait.seq)
+        .unwrap();
+    journal
+        .event_log()
+        .append_envelopes(run, (head.seq, &head.event_hash), &[wait])
+        .unwrap();
+    let events = journal.load_verified(run).unwrap();
+    assert_eq!(fold(&events).unwrap().waiting, Some(5));
+    let index = crate::store_target::FsStorePaths::of(&dir.path().join("fs-view")).index;
+    let summary = || SqliteProjectionStore::read_projection_snapshot_read_only(&index).unwrap();
+    let before = summary();
+    drop(journal);
+
+    let error = delivery::resume(
+        &workspace(),
+        port_args(dir.path(), run, args.signing),
+        &PRODUCTION,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error.downcast_ref(), Some(ReceiptError::PrefixChanged)),
+        "{error:#}"
+    );
+    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
+    let coord = journal.coordination();
+    let cooldowns = coord.active_cooldowns("2026-12-06T00:00:04Z").unwrap();
+    let pending = coord.pending_cooldown_runs().unwrap();
+    assert_eq!((cooldowns, pending), (vec![], vec![(run.into(), 5)]));
+    assert_eq!(summary(), before);
+    assert_eq!(
+        journal.head(run).unwrap(),
+        (5, events.last().unwrap().event_hash.clone())
+    );
+}
+
 /// `brokkr resume --store fs:<dir>` on an interactive terminal opens the port
 /// run view (`console_port`), and skips it with `--no-view` (`#1455` Slice 2B).
 #[test]
 fn port_resume_on_a_terminal_opens_port_view_unless_no_view() {
     let dir = tempfile::tempdir().unwrap();
-    let fs_root = dir.path().join("fs-view");
-    let fs_spec = format!("fs:{}", fs_root.display());
-    let target = crate::store_target::journal::PortTarget::Fs(fs_root.clone());
-    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
-    let staged = stage_hands_free_fast(dir.path(), "viewed-port-hands-free", false);
-    let agents = workspace().join("agents");
-    let compiled = Bundle::compile_with(&staged, &agents, &workspace().join("adapters")).unwrap();
-    let charters = brokkr_runtime::bundle::charters_intact(&compiled).unwrap();
-    let manifest = compiled.manifest;
+    let (journal, target) = port_fixture(dir.path());
     for run_id in ["fs-view-open", "fs-view-plain"] {
-        let e1 = journal
-            .start_run(
-                run_id,
-                &manifest,
-                brokkr_store::ports::NewEvent {
-                    event_type: brokkr_core::envelope::EventType::RunStarted,
-                    payload: serde_json::json!({
-                        "feature": run_id,
-                        "manifest": manifest,
-                        "charters": charters,
-                    }),
-                    causation_id: None,
-                    attempt_id: None,
-                    ts: "2026-12-06T00:00:01Z",
-                },
-            )
-            .unwrap();
+        let e1 = start_port_run(&journal, dir.path(), run_id);
         let _ = journal
             .append_event(
                 run_id,
@@ -430,38 +999,40 @@ fn port_resume_on_a_terminal_opens_port_view_unless_no_view() {
     let viewer = Viewer {
         terminal: on_a_terminal,
         console: holding,
+        browse: super::browse,
         console_port: port_holding,
         interrupt: refused,
     };
-    let run_resume = |run: &str, no_view: bool| {
-        delivery::resume(
-            &workspace(),
-            ResumeArgs {
-                run: run.to_string(),
-                repo: None,
-                delivery: crate::DeliveryArgs {
-                    bundle: Some(staged.clone()),
-                    recipe: None,
-                    recipes_dir: None,
-                    secrets_file: Some(dir.path().join("secrets.env")),
-                    crew: None,
-                    seat: Vec::new(),
-                    model: Vec::new(),
-                },
-                journal: crate::JournalArgs {
-                    realms: None,
-                    db: None,
-                },
-                store: Some(fs_spec.clone()),
-                no_view,
-            },
-            &viewer,
-        )
-        .unwrap()
+    let run_resume = |run: &str, no_view: bool, signing| {
+        let mut args = port_args(dir.path(), run, signing);
+        args.no_view = no_view;
+        delivery::resume(&workspace(), args, &viewer)
     };
 
-    assert_eq!(run_resume("fs-view-open", false), ExitCode::from(3));
-    assert_eq!(run_resume("fs-view-plain", true), ExitCode::from(3));
+    let error = run_resume("fs-view-open", false, signing(dir.path()).0).unwrap_err();
+    assert!(matches!(
+        error.downcast_ref(),
+        Some(ReceiptError::MissingPrior)
+    ));
+    assert_eq!(
+        run_resume("fs-view-open", false, Default::default()).unwrap(),
+        ExitCode::from(3)
+    );
+    assert_eq!(
+        run_resume("fs-view-plain", true, Default::default()).unwrap(),
+        ExitCode::from(3)
+    );
+    let (journal, _) = crate::store_target::journal::open_port_journal(&target).unwrap();
+    let events = journal.load_verified("fs-view-plain").unwrap();
+    let (args, prior, _) = signed_args(dir.path(), "fs-view-plain", &events);
+    assert_eq!(
+        run_resume("fs-view-plain", true, args.signing).unwrap(),
+        ExitCode::from(3)
+    );
+    assert_eq!(
+        std::fs::read_to_string(prior).unwrap(),
+        brokkr_store::ports::export_canonical_ndjson(&events).unwrap()
+    );
     let seen: Vec<String> = PORT_OPENED
         .lock()
         .unwrap()
@@ -521,4 +1092,34 @@ fn tui_source_port_and_console_port_read_decoupled_runs() {
         err.to_string().contains("needs a terminal"),
         "unexpected console_port error: {err:#}"
     );
+}
+
+#[test]
+fn drive_with_propagates_engine_drive_error_after_closing_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut store, run) = started(dir.path());
+    let mut engine = resume_engine(dir.path(), &run);
+    let seq = engine.pin_resume_history().unwrap().last().unwrap().seq;
+    store
+        .append_next(&run, EventType::RunCompleted, json!({}), None, None)
+        .unwrap();
+    let viewer = Viewer {
+        terminal: on_a_terminal,
+        ..PRODUCTION
+    };
+    let error = drive_with(&mut engine, false, &viewer, None, |_, watched| {
+        let Watched::Driven(ended) = watched else {
+            unreachable!()
+        };
+        assert_eq!(awaited(&ended), Some(DriveEnd::Returned));
+        Ok(Closed::Ended)
+    })
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<EngineError>(),
+        Some(EngineError::Store(brokkr_store::StoreError::HeadMoved {
+            expected_seq,
+            found_seq,
+        })) if *expected_seq == seq && *found_seq == seq + 1
+    ));
 }

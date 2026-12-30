@@ -8,6 +8,7 @@ use super::launch::Pin;
 mod bound_words;
 mod corpus;
 mod host_temp;
+mod kept;
 mod live_tools;
 mod live_wire;
 mod output_refs;
@@ -32,8 +33,8 @@ use crate::drivers::SeatArgv;
 use synth::{synth_committed, synth_output};
 
 pub(crate) const PIN: &str = "muse-spark-1.3";
-const LIVE_SESSION: &str = "0199bbbb-0000-7000-8000-000000000001";
-const UPDATED_SESSION: &str = "01a26cb1-1a67-74b2-a511-eeb987b4fb15";
+pub(super) const LIVE_SESSION: &str = "0199bbbb-0000-7000-8000-000000000001";
+pub(super) const UPDATED_SESSION: &str = "01a26cb1-1a67-74b2-a511-eeb987b4fb15";
 
 pub(crate) fn stream_response_ids(rows: &str) -> Vec<String> {
     rows.lines()
@@ -154,7 +155,7 @@ fn audit_rows(
 }
 
 #[test]
-fn muse_dispatch_declares_only_level_one() {
+fn muse_dispatch_receives_resume_offers() {
     use crate::drivers::Driver;
     let driver = Driver::of(AdapterKind::Muse);
     assert_eq!(driver, Driver::Muse(MuseDriver));
@@ -162,7 +163,7 @@ fn muse_dispatch_declares_only_level_one() {
     assert_eq!(driver.driver_name(), "muse-code");
     assert_eq!(driver.provider_name(), "muse");
     assert!(!driver.advertises_probe());
-    assert!(!driver.supports_resume());
+    assert!(driver.supports_resume());
     assert_eq!(
         MuseDriver.transcript_kind(),
         crate::adapter_data::TranscriptKind::None
@@ -361,11 +362,16 @@ fn envelope(id: Uuid, tag: &str, payload: Value) -> String {
 }
 
 pub(crate) fn first_export() -> Value {
-    let mut export: Value = serde_json::from_str(&recording("live-l2-export.json")).unwrap();
+    first_export_from("live-l2-export.json")
+}
+
+pub(super) fn first_export_from(name: &str) -> Value {
+    let mut export: Value = serde_json::from_str(&recording(name)).unwrap();
     let events = export["events"].as_array_mut().unwrap();
     let end = events
         .iter()
-        .position(|event| event["envelope"]["payload_type"] == "session.end")
+        .map(|event| &event["envelope"])
+        .position(|row| row["payload_type"] == "session.end")
         .unwrap();
     events.truncate(end + 1);
     export
@@ -946,14 +952,14 @@ fn muse_driver_execute_delivers_corrupt_credential_as_typed_refusal() {
     );
 }
 
-fn pinned_seat() -> SeatArgv {
+pub(super) fn pinned_seat() -> SeatArgv {
     SeatArgv::parse_for(
         AdapterKind::Muse,
         &strings(&[MODEL_FLAG, PIN, EFFORT_FLAG, "low"]),
     )
 }
 
-fn temp_home() -> (tempfile::TempDir, Value) {
+pub(super) fn temp_home() -> (tempfile::TempDir, Value) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::create_dir_all(root.join(".config/muse")).unwrap();
@@ -970,7 +976,7 @@ fn with_driver_run<R>(f: impl FnOnce(&mut DriverRun<'_>) -> R) -> R {
     f(&mut run)
 }
 
-fn stage_test_plan(
+pub(super) fn stage_test_plan(
     ctx: &LaunchContext<'_>,
     root: &std::path::Path,
     grants: Vec<gate::Grant>,
@@ -979,6 +985,7 @@ fn stage_test_plan(
         ctx,
         Pin::read(ctx).unwrap(),
         grants,
+        None,
         root,
         std::path::Path::new("/engine/brokkr"),
         &|_| None,
@@ -1277,18 +1284,17 @@ fn turn_refuses_missing_binary_bad_row_late_400_conclude_and_export_spawn() {
         // Missing binary fails spawn_fed_clean inside turn().
         let missing_plan = make_plan(&root.join("no-such-muse"));
         let login = missing_plan.lock().unwrap();
+        let mut launch =
+            |plan: &Plan| super::turn(&keep::Prepared::plain(plan), run, &[], login.as_fd());
         assert!(matches!(
-            super::turn(&missing_plan, run, &[], login.as_fd()),
+            launch(&missing_plan),
             Err(Error::Spawn(Unstarted::Spawn(_)))
         ));
 
         // Unreadable stdout row hits fold fault inside streamed_lines.
         let bad_row_bin = executable(root, "muse-bad-row", "#!/bin/sh\nprintf '{not-json\\n'\n");
         let bad_row_plan = make_plan(&bad_row_bin);
-        assert!(matches!(
-            super::turn(&bad_row_plan, run, &[], login.as_fd()),
-            Err(Error::Row(_))
-        ));
+        assert!(matches!(launch(&bad_row_plan), Err(Error::Row(_))));
 
         // HTTP 400 after stream_succeeded (worked == true) returns Err(Error::Provider), not Ok(refusal).
         let id: Uuid = UPDATED_SESSION.parse().unwrap();
@@ -1313,7 +1319,7 @@ fn turn_refuses_missing_binary_bad_row_late_400_conclude_and_export_spawn() {
         );
         let late400_plan = make_plan(&late400_bin);
         assert!(matches!(
-            super::turn(&late400_plan, run, &[], login.as_fd()),
+            launch(&late400_plan),
             Err(Error::Provider { status: 400, .. })
         ));
 
@@ -1334,7 +1340,13 @@ fn turn_refuses_missing_binary_bad_row_late_400_conclude_and_export_spawn() {
             rustix::process::Pid::from_raw(i32::try_from(child.child().id()).unwrap()).unwrap();
         let _ = rustix::process::waitpid(Some(pid), rustix::process::WaitOptions::empty());
         assert!(matches!(
-            super::turn_on(child, &quick_plan, run, &[], login.as_fd()),
+            super::turn_on(
+                child,
+                &keep::Prepared::plain(&quick_plan),
+                run,
+                &[],
+                login.as_fd()
+            ),
             Err(Error::Conclude(ConcludeError::Unconcluded(_)))
         ));
 
@@ -1486,7 +1498,12 @@ fn audit_locate_and_decision_log_defects_refuse() {
     fs::write(sessions_root.join("session-index.db"), "").unwrap();
     fs::create_dir_all(sessions_root.join(format!("2026/12/13/{other}"))).unwrap();
     assert!(matches!(
-        proof::audit(&plan, id, &Fold::default(), &proof::SessionLog::default()),
+        proof::audit(
+            &keep::Prepared::plain(&plan),
+            id,
+            &Fold::default(),
+            &proof::SessionLog::default()
+        ),
         Err(Error::SessionLog)
     ));
 

@@ -159,7 +159,7 @@ fn brokkr_only() -> Vec<String> {
 /// The digests of Brokkr's verifier, moved byte for byte from
 /// `recipes/fast/scripts/` to `recipes/brokkr-fast/scripts/`, of fast's
 /// shipper, and of preflight's and research's verifiers.
-const VERIFIER: &str = "494242f4eaec29ccce7f65deeffadf5ac74c6f9f3456839132c2761b10b7d52a";
+const VERIFIER: &str = "4f5320f6ee2beadeaa312c8591698d5795499183b09642fd5d61a5e8f1539579";
 const SHIPPER: &str = "d679709526e62cdbfc81cf8eee28ff77f49712eff08cf34e019439087c6e42f2";
 const PREFLIGHT: &str = "59d3f5a43ec22da57352f00e422242d4668d41df81fdc842fbcd40b56c43b6b6";
 const RESEARCH: &str = "cfe1c7da16200cf132d137761c4dcbdae5cfa5c0c9e1a159b0c78fda5762bc58";
@@ -210,6 +210,7 @@ fn brokkr_only_seats() -> Vec<String> {
     );
     [
         fast("brokkr-fast", &single, 2),
+        fast("commission", &checks, 2),
         fast("gpt-flash", &checks, 2),
         fast("landing", &single, 2),
         fast("night-shift", &checks, 1),

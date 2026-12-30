@@ -11,14 +11,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
 
-use super::helpers::{executable, invoke_custom, launch_ctx, run_bounded, shell_quote, strings};
+use super::helpers::{executable, launch_ctx, run_bounded, run_with, shell_quote, strings};
 use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::row::Row;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::tests::binding;
 use crate::adapters::{Invocation, LaunchPlan, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED};
 use crate::drivers::{
-    run_held, ArgvBuilder, DriverError, DriverRun, HarnessDriver, HeldFold, HeldLaunch,
+    run_held, ArgvBuilder, Driver, DriverError, DriverRun, HarnessDriver, HeldFold, HeldLaunch,
     LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
 };
 use crate::overrides::Override;
@@ -26,12 +26,14 @@ use crate::{PreSessionRefusal, RefusalClass};
 
 /// A self-contained fifth harness living solely in this test module.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FakeHarnessDriver;
+pub(crate) struct FakeHarnessDriver;
 
 #[derive(Default)]
 struct FakeFoldState {
     answers: u64,
 }
+
+const FAKE: Driver = Driver::Fake(FakeHarnessDriver);
 
 impl HarnessDriver for FakeHarnessDriver {
     type Plan = LaunchPlan;
@@ -186,16 +188,23 @@ fn finish_fake_stream(
 
 #[test]
 fn fake_fifth_harness_plans_argv_and_refuses_forbidden_flag_before_spawn() {
-    assert_eq!(FakeHarnessDriver.binary_override(), Override::ExecName);
-    assert_eq!(FakeHarnessDriver.driver_name(), "fake-fifth-cli");
-    assert_eq!(FakeHarnessDriver.provider_name(), "fake-fifth");
-    assert!(FakeHarnessDriver.supports_resume());
-    assert!(FakeHarnessDriver.advertises_probe());
+    assert_eq!(FAKE.binary_override(), Override::ExecName);
+    assert_eq!(FAKE.driver_name(), "fake-fifth-cli");
+    assert_eq!(FAKE.provider_name(), "fake-fifth");
+    assert!(FAKE.supports_resume());
+    assert!(FAKE.advertises_probe());
     assert_eq!(FakeHarnessDriver.transcript_kind(), TranscriptKind::None);
     assert_eq!(
-        FakeHarnessDriver.default_sentinels(),
+        FAKE.default_sentinels(),
         (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
     );
+
+    let answer = json!({"type": "answer", "text": "ready"});
+    assert!(FAKE.is_probe_answer(&Row::new(&answer, &[])));
+    let error = json!({"type": "error", "status": 429, "message": "quota hit"});
+    let refusal = FAKE.classify_refusal(&Row::new(&error, &[])).unwrap();
+    assert_eq!(refusal.class(), RefusalClass::RateLimit);
+    assert_eq!(refusal.status(), Some(429));
 
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap();
@@ -252,7 +261,7 @@ fn fake_fifth_harness_plans_argv_and_refuses_forbidden_flag_before_spawn() {
     let bad_extra = strings(&["--forbidden"]);
     let bad_seat = SeatArgv::parse_for(AdapterKind::Claude, &bad_extra);
     let bad_ctx = launch_ctx(&bin, &bad_seat, workdir, &input);
-    let err = invoke_custom(&FakeHarnessDriver, &bad_ctx, false)
+    let err = run_with(false, |run| FAKE.invoke(&bad_ctx, run))
         .err()
         .expect("--forbidden must refuse before spawning");
     assert!(
@@ -303,7 +312,7 @@ printf '{{"type":"result","prompt_bytes":%s}}\n' "$bytes"
                 secrets: crate::drivers::secret_mask::AttemptSecrets::new(secrets.into()),
                 ..launch_ctx(&bin, &seat, &workdir, &input)
             };
-            invoke_custom(&FakeHarnessDriver, &ctx, false).unwrap()
+            run_with(false, |run| FAKE.invoke(&ctx, run)).unwrap()
         },
     );
     assert_eq!(invocation.exit_code, 0);
@@ -348,7 +357,7 @@ fn fake_fifth_harness_stops_on_probe_answer_and_classifies_refusals() {
     );
     let probe_ctx = launch_ctx(&probe_bin, &seat, workdir, &input);
     let started = Instant::now();
-    let (probe_inv, _) = invoke_custom(&FakeHarnessDriver, &probe_ctx, true).unwrap();
+    let (probe_inv, _) = run_with(true, |run| FAKE.invoke(&probe_ctx, run)).unwrap();
     assert!(
         started.elapsed() < Duration::from_secs(10),
         "probe stop must not wait out the 15s sleeper"
@@ -373,7 +382,7 @@ fn fake_fifth_harness_stops_on_probe_answer_and_classifies_refusals() {
         secrets: crate::drivers::secret_mask::AttemptSecrets::new(secrets.into()),
         ..launch_ctx(&refusal_bin, &seat, workdir, &input)
     };
-    let (refusal_inv, _) = invoke_custom(&FakeHarnessDriver, &refusal_ctx, false).unwrap();
+    let (refusal_inv, _) = run_with(false, |run| FAKE.invoke(&refusal_ctx, run)).unwrap();
     assert_eq!(refusal_inv.exit_code, 1);
     let refusal = refusal_inv
         .refusal

@@ -163,10 +163,11 @@ impl Claude {
     /// fixture's host, which is left holding the brokers it sealed.
     fn provisioned(&mut self, attempt: &str, selection: &mut Selection) {
         let host = Ok(self.fixture.host());
-        let (ids, mut bound) = (["effect", attempt, "work"], Duration::from_secs(60));
-        let timed = (Instant::now(), &mut bound);
+        let ids = Attempt::work(attempt);
+        let mut bound = Duration::from_secs(60);
+        let began = Instant::now();
         let engine = &mut self.fixture.engine;
-        let launched = engine.provision_with(ids, selection, timed, host, &observing);
+        let launched = engine.provision_with(&ids, selection, began, &mut bound, host, &observing);
         assert!(launched.unwrap(), "{attempt} provisions");
     }
 
@@ -721,6 +722,29 @@ fn the_whole_set_is_run_by_the_executable_the_bundle_carries() {
         let served = config.map(|at| spawn.argv[at + 1].clone());
         assert_eq!((spawn.refusal, served), (None, Some(whole)));
     }
+}
+
+#[test]
+fn egress_model_driver_rebuilds_the_same_live_socket_from_its_sealed_reach() {
+    use brokkr_hands::hands::Sealed;
+    let mut seat = single();
+    seat["hands"]["egress"] = json!({"rules":[{"host":"docs.example.org"}]});
+    let mut claude = Claude::of(Fixture::inline(), seat, &[]);
+    let mut spawn = claude.composed("attempt-1");
+    let input = claude.marked(&mut spawn, &[]);
+    assert_eq!(spawn.refusal, None);
+    let sealed = Sealed::read_driver(&input[SEALED_REACH]).unwrap();
+    let socket = sealed.egress().unwrap().socket.path();
+    assert!(socket.exists());
+    assert_eq!(verify_record(&spawn, &input), Ok(()));
+    let served = claude
+        .served(("work", &spawn.argv), input, ("claude", None))
+        .unwrap();
+    assert!(served.join(" ").contains(socket.to_str().unwrap()));
+    drop(spawn);
+    assert!(!socket.exists());
+    let engine = &claude.fixture.engine;
+    brokkr_core::fold::fold(&engine.store.load(&engine.run_id).unwrap()).unwrap();
 }
 
 /// A seat whose outcome holds no brokered capability seals the hands set

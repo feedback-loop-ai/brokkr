@@ -86,12 +86,12 @@ fn a_step_checkpoint_the_lock_outlasts_settles_indeterminate_and_names_and_tells
         )
     );
     assert_eq!(held, types);
-    assert_eq!(engine.stderr.take_contended(), None);
+    assert_eq!(engine.attempt.stderr.take_contended(), None);
 }
 
 fn keep_stderr_for(engine: &mut Engine, attempt: &str) {
-    engine.stderr.active = Some(SAID.into());
-    engine.stderr.keep_contended(Some(attempt.into()));
+    engine.attempt.stderr.active = Some(SAID.into());
+    engine.attempt.stderr.keep_contended(Some(attempt.into()));
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn kept_stderr_names_only_its_own_attempt_and_is_spent_by_the_lawful_end() {
             Some(reason.as_str())
         )
     );
-    assert_eq!(engine.stderr.take_contended(), None);
+    assert_eq!(engine.attempt.stderr.take_contended(), None);
 
     keep_stderr_for(&mut engine, "attempt-0");
     assert!(matches!(
@@ -131,17 +131,17 @@ fn kept_stderr_names_only_its_own_attempt_and_is_spent_by_the_lawful_end() {
             waited_ms: 30_000
         }))
     ));
-    assert_eq!(engine.stderr.take_contended(), None);
+    assert_eq!(engine.attempt.stderr.take_contended(), None);
 
     let held_dir = tempfile::tempdir().unwrap();
     let mut engine = in_flight(held_dir.path());
     keep_stderr_for(&mut engine, "attempt-1");
-    engine.held_outcome = Some(held_success("attempt-1", json!({"result": "complete"})));
+    engine.attempt.held_outcome = Some(held_success("attempt-1", json!({"result": "complete"})));
     assert!(engine
         .lawful_end_under_contention(contended("append"))
         .unwrap()
         .is_none());
-    assert_eq!(engine.stderr.take_contended(), None);
+    assert_eq!(engine.attempt.stderr.take_contended(), None);
 }
 
 #[test]
@@ -160,8 +160,8 @@ fn a_refused_indeterminate_clears_the_restored_stderr() {
         engine.lawful_end_under_contention(contended("append")),
         Err(EngineError::JournalMoved { .. })
     ));
-    assert_eq!(engine.stderr.active, None);
-    assert_eq!(engine.stderr.take_contended(), None);
+    assert_eq!(engine.attempt.stderr.active, None);
+    assert_eq!(engine.attempt.stderr.take_contended(), None);
     let mut told = Vec::new();
     engine.stderr.tell(&mut told);
     assert_eq!(told, b"");

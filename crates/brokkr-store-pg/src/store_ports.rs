@@ -2,47 +2,41 @@
 //! [`PgCoordinationStore`]) and the port-trait delegation macros shared with
 //! [`crate::PgStore`].
 
-use std::collections::BTreeMap;
 use std::num::NonZeroU32;
-use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::EventEnvelope;
-use brokkr_core::page::Kept;
-use brokkr_core::worktree::{TreeKey, TreeState};
-use brokkr_core::Held;
-use brokkr_store::ports::{
-    read_verified_log, ClaimCheck, ClaimLease, ClaimOutcome, ClaimRequest, ClearAppend,
-    CooldownApply, CooldownLockCheck, CoordinationStore, EventLog, Judge, KeptAsk, ListedRun,
-    OffsetDateTime, PendingEvents, PortLockOutcome, PortStoreIdentity, ProjectionStore,
-    RebuildCheck, RunMetadata, RunStarter,
-};
-use brokkr_store::{
-    Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
-    LiftGrant, LiftId, NewEntry, NewLiftGrant, NewTreeRecord, ProbeHold, QueueEntry, QueueRefusal,
-    RoundAppend, Seen, StartRefusal, StoreError, TreeRecord, UnwrittenHold,
-};
+use brokkr_store::ports::{ClaimLease, EventLog, PortStoreIdentity, RunMetadata, RunStarter};
+use brokkr_store::StoreError;
 use serde_json::Value;
 
-use crate::claim::CoordinationClient;
 use crate::config::PgConfig;
 use crate::error::PgError;
-use crate::fence::{OwnedEventLogLink, PgHandleIdentity};
+use crate::fence::PgHandleIdentity;
 use crate::wire::PgClient;
-use crate::{
-    connect_initialized, coordination, event_log, fence, kept_runs, lock_client, locks, projection,
-    schema, worktrees,
-};
+use crate::{connect_initialized, event_log, fence, schema};
 
 macro_rules! impl_pg_event_log {
     ($ty:ty, $field:ident, $id:ident, $colocated:expr) => {
         impl EventLog for $ty {
+            fn subscriber(&self) -> Option<brokkr_store::ports::subscription::Subscribe> {
+                Some(crate::subscription::subscribe(
+                    self.pg_config().clone(),
+                    self.$id.session.clone(),
+                    Arc::clone(&self.$field),
+                ))
+            }
+
             fn store_identity(&self) -> PortStoreIdentity {
                 self.$id.port_store_identity()
             }
 
             fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-                event_log::create_run(&mut lock_client(&self.$field), run_id, manifest)
+                event_log::create_run(
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
+                    run_id,
+                    manifest,
+                )
             }
 
             fn create_run_with_events(
@@ -52,7 +46,7 @@ macro_rules! impl_pg_event_log {
                 envelopes: &[EventEnvelope],
             ) -> Result<(), StoreError> {
                 event_log::create_run_with_events(
-                    &mut lock_client(&self.$field),
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
                     run_id,
                     manifest,
                     envelopes,
@@ -67,7 +61,7 @@ macro_rules! impl_pg_event_log {
                 lease: ClaimLease<'_>,
             ) -> Result<(), StoreError> {
                 event_log::create_run_with_events_fenced(
-                    &mut lock_client(&self.$field),
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
                     run_id,
                     manifest,
                     envelopes,
@@ -83,7 +77,7 @@ macro_rules! impl_pg_event_log {
                 starter: RunStarter<'_>,
             ) -> Result<(), StoreError> {
                 event_log::create_run_from(
-                    &mut lock_client(&self.$field),
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
                     run_id,
                     manifest,
                     envelopes,
@@ -93,7 +87,9 @@ macro_rules! impl_pg_event_log {
             }
 
             fn run_origin_host(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-                event_log::run_origin_host(&mut lock_client(&self.$field), run_id)
+                fence::read_log(&self.$field, &self.$id, |tx| {
+                    event_log::run_origin_host(tx, run_id)
+                })
             }
 
             fn append_envelopes(
@@ -120,11 +116,33 @@ macro_rules! impl_pg_event_log {
                 envelopes: &[EventEnvelope],
             ) -> Result<(), StoreError> {
                 event_log::import_run_stream(
-                    &mut lock_client(&self.$field),
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
                     run_id,
                     manifest,
                     envelopes,
+                    None,
                 )
+            }
+
+            fn adopt_run_stream(
+                &self,
+                run_id: &str,
+                manifest: &brokkr_store::ports::AdoptionManifest,
+                envelopes: &[EventEnvelope],
+                arrival: &brokkr_store::Arrival,
+            ) -> Result<(), StoreError> {
+                brokkr_store::ports::validate_adoption_manifest(run_id, manifest, envelopes)?;
+                event_log::import_run_stream(
+                    &mut *fence::lock_new_run(&self.$field, &self.$id)?,
+                    run_id,
+                    &serde_json::to_value(manifest)?,
+                    envelopes,
+                    Some(arrival),
+                )
+            }
+
+            fn arrival(&self, run_id: &str) -> Result<Option<brokkr_store::Arrival>, StoreError> {
+                fence::read_log(&self.$field, &self.$id, |tx| event_log::arrival(tx, run_id))
             }
 
             fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
@@ -148,11 +166,33 @@ macro_rules! impl_pg_event_log {
             }
 
             fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
-                event_log::run_claim_lease(&mut lock_client(&self.$field), run_id)
+                fence::read_log(&self.$field, &self.$id, |tx| {
+                    event_log::run_claim_lease(tx, run_id)
+                })
+            }
+
+            fn list_active_run_ids(&self) -> Result<Vec<String>, StoreError> {
+                fence::read_log(&self.$field, &self.$id, event_log::list_active_run_ids)
+            }
+
+            fn find_run_by_claim_lease(&self, lease: &str) -> Result<Vec<String>, StoreError> {
+                fence::read_log(&self.$field, &self.$id, |tx| {
+                    event_log::find_run_by_claim_lease(tx, lease)
+                })
+            }
+
+            fn run_ids_after(
+                &self,
+                after: &str,
+                limit: NonZeroU32,
+            ) -> Result<(Vec<String>, u64), StoreError> {
+                fence::read_log(&self.$field, &self.$id, |tx| {
+                    crate::kept_runs::run_ids_after(tx, after, limit.get())
+                })
             }
 
             fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-                event_log::list_run_ids(&mut lock_client(&self.$field))
+                fence::read_log(&self.$field, &self.$id, event_log::list_run_ids)
             }
 
             fn prepare_route_fence(
@@ -164,7 +204,7 @@ macro_rules! impl_pg_event_log {
             }
 
             fn in_shared_fence_tx(&self, run_id: &str) -> bool {
-                fence::in_shared_fence_tx_for_handle(&self.$id, run_id)
+                fence::in_shared_log_transaction(&self.$id, run_id)
             }
 
             fn poison_shared_fence(&self, run_id: &str) {
@@ -195,23 +235,38 @@ macro_rules! impl_pg_projection_store {
             /// by `run_id` byte order across both incremental `apply_envelopes`
             /// and `rebuild_from`.
             fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-                projection::list_runs(&mut lock_client(&self.$field))
+                fence::ProjectionClient::execute(
+                    &self.$field,
+                    &self.$id,
+                    fence::ProjectionOp::Read,
+                    |target| target.with(projection::list_runs),
+                )
             }
 
             fn kept_runs(&self, ask: &KeptAsk) -> Result<Option<Vec<ListedRun>>, StoreError> {
-                kept_runs::listed(&mut lock_client(&self.$field), ask)
+                fence::ProjectionClient::execute(
+                    &self.$field,
+                    &self.$id,
+                    fence::ProjectionOp::Read,
+                    |target| target.with(|db| kept_runs::listed(db, ask)),
+                )
             }
 
             fn keeps_runs(&self) -> bool {
-                true
+                fence::ProjectionClient::for_handle(&self.$field, &self.$id).keeps_runs()
             }
 
             fn keep_run(&self, kept: &Kept) -> Result<(), StoreError> {
-                kept_runs::keep(&mut lock_client(&self.$field), kept)
+                fence::ProjectionClient::execute(
+                    &self.$field,
+                    &self.$id,
+                    fence::ProjectionOp::Keep(&kept.row.run_id),
+                    |target| target.keep(kept),
+                )
             }
 
             fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-                projection::rebuild_from(&mut lock_client(&self.$field), log)
+                self.rebuild_from_checked(log, RebuildCheck::LostRuns(&Default::default()))
             }
 
             fn rebuild_from_checked(
@@ -219,7 +274,12 @@ macro_rules! impl_pg_projection_store {
                 log: &dyn EventLog,
                 check: RebuildCheck<'_>,
             ) -> Result<u64, StoreError> {
-                projection::rebuild_from_checked(&mut lock_client(&self.$field), log, check)
+                fence::ProjectionClient::execute(
+                    &self.$field,
+                    &self.$id,
+                    fence::ProjectionOp::rebuild(log),
+                    |target| projection::rebuild_from_checked(target, &self.$id, log, check),
+                )
             }
         }
     };
@@ -241,6 +301,10 @@ macro_rules! impl_pg_coordination_inherent {
             /// Scan every verified run in `log` and idempotently catch up provider
             /// cooldowns, returning newly inserted row count.
             pub fn sync_cooldowns_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
+                self.$field.check_unfenced()?;
+                if fence::reads_shared_log(log) {
+                    return Err(brokkr_store::TopologyRefusal::NestedRouteFence.into());
+                }
                 let verified = read_verified_log(log)?;
                 coordination::sync_verified_cooldowns(
                     &mut *self.$field.lock()?,
@@ -265,17 +329,17 @@ macro_rules! impl_pg_coordination_inherent {
                 realm: &str,
                 key: &TreeKey,
             ) -> Result<Option<TreeRecord>, StoreError> {
-                worktrees::worktree(&mut *self.$field.lock()?, realm, key)
+                worktrees::worktree(&self.$field, realm, key)
             }
 
             /// Look up one worktree record by exact stored path.
             pub fn worktree_by_path(&self, path: &Path) -> Result<Option<TreeRecord>, StoreError> {
-                worktrees::worktree_by_path(&mut *self.$field.lock()?, path)
+                worktrees::worktree_by_path(&self.$field, path)
             }
 
             /// List all journaled worktree records in creation order.
             pub fn list_worktrees(&self) -> Result<Vec<TreeRecord>, StoreError> {
-                worktrees::list_worktrees(&mut *self.$field.lock()?)
+                worktrees::list_worktrees(&self.$field)
             }
 
             /// Transition the [`TreeState`] of an existing worktree record scoped to `realm`.
@@ -324,12 +388,17 @@ macro_rules! impl_pg_coordination_store {
                 coordination::enqueue(&mut *self.$field.lock()?, entry, now)
             }
 
+            fn list_active_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+                coordination::list_active_queue(&self.$field)
+            }
+
             fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
-                coordination::list_queue(&mut *self.$field.lock()?)
+                coordination::list_queue(&self.$field)
             }
 
             fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
-                coordination::active_cooldowns(&mut *self.$field.lock()?, now)
+                self.$field
+                    .read(None, |tx| coordination::active_cooldowns(tx, now))
             }
 
             fn claim_next(
@@ -367,11 +436,11 @@ macro_rules! impl_pg_coordination_store {
             }
 
             fn dispatch_holder(&self) -> Result<Option<(Generation, u32, String)>, StoreError> {
-                coordination::dispatch_holder(&mut *self.$field.lock()?)
+                self.$field.read(None, coordination::dispatch_holder)
             }
 
             fn queue_entry(&self, id: EntryId) -> Result<QueueEntry, StoreError> {
-                coordination::queue_entry(&mut *self.$field.lock()?, id)
+                coordination::queue_entry(&self.$field, id)
             }
 
             impl_pg_queue_link!(queue_link_port, $field, StandingClaim);
@@ -397,12 +466,9 @@ macro_rules! impl_pg_coordination_store {
                 worker: &str,
                 generation: Generation,
             ) -> Result<bool, StoreError> {
-                coordination::claim_lease_stands(
-                    &mut *self.$field.lock()?,
-                    entry,
-                    worker,
-                    generation,
-                )
+                self.$field.read(None, |tx| {
+                    coordination::claim_lease_stands(tx, entry, worker, generation)
+                })
             }
 
             impl_pg_queue_link!(queue_reconcile_link, $field, Reconcile);
@@ -456,13 +522,20 @@ macro_rules! impl_pg_coordination_store {
                 )
             }
 
+            #[doc(hidden)]
+            fn may_hold_cooldown_append_lock(&self) -> bool {
+                false
+            }
+
             fn cooldown_rounds(
                 &self,
                 run_id: &str,
                 event_seq: u64,
                 site: &str,
             ) -> Result<Vec<Cooldown>, StoreError> {
-                coordination::cooldown_rounds(&mut *self.$field.lock()?, run_id, event_seq, site)
+                self.$field.read(None, |tx| {
+                    coordination::cooldown_rounds(tx, run_id, event_seq, site)
+                })
             }
 
             fn cooldown_held_rounds(
@@ -471,12 +544,9 @@ macro_rules! impl_pg_coordination_store {
                 event_seq: u64,
                 site: &str,
             ) -> Result<BTreeMap<u64, Held>, StoreError> {
-                coordination::cooldown_held_rounds(
-                    &mut *self.$field.lock()?,
-                    run_id,
-                    event_seq,
-                    site,
-                )
+                self.$field.read(None, |tx| {
+                    coordination::cooldown_held_rounds(tx, run_id, event_seq, site)
+                })
             }
 
             fn effect_lifts(
@@ -496,6 +566,7 @@ macro_rules! impl_pg_coordination_store {
                 _row: CooldownRound<'_>,
                 _held: Option<Held>,
             ) -> Result<RoundAppend, StoreError> {
+                self.$field.check_unfenced()?;
                 Ok(RoundAppend::NoTable)
             }
 
@@ -505,6 +576,7 @@ macro_rules! impl_pg_coordination_store {
                 _grant: Option<&LiftGrant>,
                 _now: OffsetDateTime,
             ) -> Result<HeldProbe, StoreError> {
+                self.$field.check_unfenced()?;
                 Err(QueueRefusal::ProbeHoldUnstorable(Box::new(UnwrittenHold {
                     run_id: hold.run_id.to_string(),
                     provider: hold.provider.to_string(),
@@ -519,6 +591,7 @@ macro_rules! impl_pg_coordination_store {
                 _answered: bool,
                 _now: OffsetDateTime,
             ) -> Result<(), StoreError> {
+                self.$field.check_unfenced()?;
                 Ok(())
             }
 
@@ -528,6 +601,7 @@ macro_rules! impl_pg_coordination_store {
                 _settled: &[String],
                 _now: OffsetDateTime,
             ) -> Result<(), StoreError> {
+                self.$field.check_unfenced()?;
                 Ok(())
             }
 
@@ -571,8 +645,24 @@ macro_rules! impl_pg_coordination_store {
                 self.append_clear_fenced(fenced_run, routes, now, pending_events, write_events)
             }
 
-            fn fenced_append_handles_cooldown_lock(&self) -> bool {
-                true
+            fn append_fenced_checked(
+                &self,
+                event_log: &dyn EventLog,
+                clear: (&str, &[(&str, &str)], OffsetDateTime),
+                pending_events: PendingEvents<'_>,
+                _check_lock: CooldownLockCheck<'_>,
+                write_events: ClearAppend<'_>,
+            ) -> Result<EventEnvelope, StoreError> {
+                // The common entry checks both owners before we acquire route
+                // epochs. PostgreSQL uses route locks alone, even for waits.
+                brokkr_store::ports::append_under_fence(
+                    self,
+                    event_log,
+                    clear,
+                    pending_events,
+                    CooldownLockCheck::Available,
+                    write_events,
+                )
             }
 
             fn queue_latch(
@@ -599,14 +689,17 @@ macro_rules! impl_pg_coordination_store {
                 &self,
                 entry: EntryId,
             ) -> Result<Option<Generation>, StoreError> {
-                coordination::queue_entry_claim_generation(&mut *self.$field.lock()?, entry)
+                self.$field.read(None, |tx| {
+                    coordination::queue_entry_claim_generation(tx, entry)
+                })
             }
 
             fn queue_entry_claim_lease(
                 &self,
                 entry: EntryId,
             ) -> Result<Option<(String, Generation)>, StoreError> {
-                coordination::queue_entry_claim_lease(&mut *self.$field.lock()?, entry)
+                self.$field
+                    .read(None, |tx| coordination::queue_entry_claim_lease(tx, entry))
             }
 
             fn queue_adopt_port_pinned(
@@ -646,7 +739,8 @@ macro_rules! impl_pg_coordination_store {
             }
 
             fn queue_entry_spawned(&self, entry: EntryId) -> Result<bool, StoreError> {
-                coordination::queue_entry_spawned(&mut *self.$field.lock()?, entry)
+                self.$field
+                    .read(None, |tx| coordination::queue_entry_spawned(tx, entry))
             }
 
             fn apply_cooldowns_counted(
@@ -668,6 +762,7 @@ macro_rules! impl_pg_coordination_store {
                 load_pending: PendingEvents<'_>,
                 _check_lock: CooldownLockCheck<'_>,
             ) -> Result<u64, StoreError> {
+                self.$field.check_unfenced()?;
                 self.sync_pending_cooldowns_for(runs, load_pending)
             }
 
@@ -676,6 +771,7 @@ macro_rules! impl_pg_coordination_store {
                 _run_id: &str,
                 _through_seq: u64,
             ) -> Result<(), StoreError> {
+                self.$field.check_unfenced()?;
                 Ok(())
             }
 
@@ -688,6 +784,7 @@ macro_rules! impl_pg_coordination_store {
                 _grants: &[NewLiftGrant<'_>],
                 _now: OffsetDateTime,
             ) -> Result<Vec<LiftId>, StoreError> {
+                self.$field.check_unfenced()?;
                 Err(QueueRefusal::LiftUnstorable.into())
             }
 
@@ -696,6 +793,7 @@ macro_rules! impl_pg_coordination_store {
                 _run_id: &str,
                 _command_id: &str,
             ) -> Result<(), StoreError> {
+                self.$field.check_unfenced()?;
                 Err(QueueRefusal::LiftUnstorable.into())
             }
 
@@ -754,70 +852,5 @@ impl PgEventLog {
 impl_pg_event_log!(PgEventLog, client, identity, |this: &PgEventLog| this
     .colocated_coordination);
 
-/// PostgreSQL [`ProjectionStore`] backend over `brokkr_projected_runs` and
-/// `brokkr_projected_events`.
-pub struct PgProjectionStore {
-    client: Arc<Mutex<PgClient>>,
-    identity: Arc<PgHandleIdentity>,
-}
-
-impl PgProjectionStore {
-    /// Connect to PostgreSQL and initialize the projection tables idempotently.
-    pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        let (client, identity) = connect_initialized(config, schema::SchemaKind::Projection)?;
-        Ok(Self {
-            client: Arc::new(client),
-            identity,
-        })
-    }
-
-    pub(crate) fn from_store(
-        client: Arc<Mutex<PgClient>>,
-        identity: Arc<PgHandleIdentity>,
-    ) -> Self {
-        Self { client, identity }
-    }
-}
-
-impl_pg_projection_store!(PgProjectionStore, client, identity);
-
-/// PostgreSQL [`CoordinationStore`] backend over `brokkr_queue_entries`,
-/// `brokkr_queue_waits`, and `brokkr_provider_cooldowns`.
-pub struct PgCoordinationStore {
-    client: CoordinationClient,
-    identity: Arc<PgHandleIdentity>,
-    event_link: Option<OwnedEventLogLink>,
-}
-
-impl PgCoordinationStore {
-    /// Connect to PostgreSQL and initialize the coordination tables idempotently.
-    pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
-        let (client, identity) = connect_initialized(config, schema::SchemaKind::Coordination)?;
-        Ok(Self {
-            client: CoordinationClient::new(Arc::new(client), config.clone(), Default::default()),
-            identity,
-            event_link: None,
-        })
-    }
-}
-
-impl PgCoordinationStore {
-    pub(crate) fn from_store(
-        client: CoordinationClient,
-        identity: Arc<PgHandleIdentity>,
-        event_link: Option<OwnedEventLogLink>,
-    ) -> Self {
-        Self {
-            client,
-            identity,
-            event_link,
-        }
-    }
-
-    fn event_link(&self) -> Option<&OwnedEventLogLink> {
-        self.event_link.as_ref()
-    }
-}
-
-impl_pg_coordination_inherent!(PgCoordinationStore, client);
-impl_pg_coordination_store!(PgCoordinationStore, client, identity);
+mod standalone;
+pub use standalone::{PgCoordinationStore, PgProjectionStore};

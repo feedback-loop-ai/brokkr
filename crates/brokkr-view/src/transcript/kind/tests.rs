@@ -22,6 +22,7 @@ fn every_transcript_kind_round_trips_its_wire_word() {
         CodexThread => "codex-thread",
         DshSession => "dsh-session",
         AgyConversation => "agy-conversation",
+        MuseSession => "muse-session",
         PiSession => "pi-session",
         OpencodeSession => "opencode-session",
         QoderSession => "qoder-session",

@@ -214,15 +214,15 @@ fn write_torn_prefix(dest: &Path, sources: &[&Path]) {
     fs::write(dest, prefix).unwrap();
 }
 
-/// Write >128 KiB of ignored informational NDJSON lines so a shell fake that
-/// prints this file blocks on stdout until the parent driver has drained the
-/// preceding stream rows through `live_checkpoint`.
+/// `cat` can grow the stdout pipe to 1 MiB. Fill it and the driver's
+/// buffered reader with ignored rows so the fake cannot replace auth.json
+/// until the preceding tool rows have passed through `live_checkpoint`.
 fn write_pipe_barrier(path: &Path) {
     let line = format!(
         "{{\"type\":\"agent_start\",\"pad\":\"{}\"}}\n",
         "p".repeat(1024)
     );
-    fs::write(path, line.repeat(140)).unwrap();
+    fs::write(path, line.repeat(1024)).unwrap();
 }
 
 fn stage_mid_turn_half_written_fake(

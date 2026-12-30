@@ -10,6 +10,7 @@ use std::{
 };
 
 use serde_json::value::RawValue;
+use sha2::{Digest, Sha256};
 
 use super::{
     tools::{AdmittedTool, ToolKind, WireForm, FUNCTION_ERROR_OUTCOME, TOOL_ERROR_OUTCOME},
@@ -159,17 +160,65 @@ pub(super) enum Error {
     OfferedTools { observed: String },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct EventsProof {
+    pub(super) bytes_len: usize,
+    pub(super) sha256: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct EventsPrefix<'a> {
+    pub(super) bytes_len: usize,
+    pub(super) sha256: &'a str,
+}
+
+impl EventsPrefix<'_> {
+    // Hash exactly the previously verified bytes. Leave the reader at the
+    // first new event so an old connection cannot satisfy a later turn.
+    fn consume(self, events: &mut BufReader<File>, digest: &mut Sha256) -> io::Result<()> {
+        let len = self.bytes_len as u64;
+        if io::copy(&mut events.take(len), digest)? != len
+            || hex::encode(digest.clone().finalize()) != self.sha256
+        {
+            return Err(io::Error::other("altered pre-turn events"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn verify_offer(self, session_dir: &Path) -> io::Result<()> {
+        let mut events = BufReader::new(canonical_session_file(session_dir, EVENTS_FILE)?);
+        self.consume(&mut events, &mut Sha256::new())?;
+        if !events.fill_buf()?.is_empty() {
+            return Err(io::Error::other("unverified events after the kept turn"));
+        }
+        Ok(())
+    }
+}
+
 pub(super) fn verify_session(
     session_dir: &Path,
     expected_server: &'static str,
     expected_tool: &'static str,
-) -> Result<(), Error> {
+    pre: Option<EventsPrefix<'_>>,
+) -> Result<EventsProof, Error> {
     let mut events =
         BufReader::new(canonical_session_file(session_dir, EVENTS_FILE).map_err(Error::Events)?);
-    check_events(&mut events, expected_server, expected_tool)?;
+    let mut digest = Sha256::new();
+    if let Some(prefix) = pre {
+        prefix
+            .consume(&mut events, &mut digest)
+            .map_err(Error::Events)?;
+    }
+    // An empty tail necessarily lacks both required MCP events, as exercised
+    // by boxed_rejoin_retracts_on_bad_tail_prefix_or_tools.
+    let appended = check_events(&mut events, expected_server, expected_tool, &mut digest)?;
     let mut defs =
         canonical_session_file(session_dir, TOOL_DEFS_FILE).map_err(Error::ToolDefinitions)?;
-    check_tool_definitions(&mut defs)
+    check_tool_definitions(&mut defs)?;
+    Ok(EventsProof {
+        bytes_len: pre.map_or(0, |p| p.bytes_len) + appended,
+        sha256: hex::encode(digest.finalize()),
+    })
 }
 
 pub(super) fn canonical_session_file(session_dir: &Path, name: &str) -> io::Result<File> {
@@ -241,47 +290,74 @@ pub(super) fn check_tool_definitions(reader: &mut dyn Read) -> Result<(), Error>
     Ok(())
 }
 
+struct McpEventState {
+    connected: bool,
+    init_ok: bool,
+}
+
 pub(super) fn check_events(
     events: &mut dyn BufRead,
     expected_server: &'static str,
     expected_tool: &'static str,
-) -> Result<(), Error> {
-    let mut connected = false;
-    let mut init_ok = false;
-    for line in events.lines() {
-        let line = line.map_err(Error::Events)?;
-        let obj = Object::read(&line)
-            .map_err(io::Error::other)
-            .map_err(Error::Events)?;
-        let kind: String = obj
-            .field("type")
-            .map_err(io::Error::other)
-            .map_err(Error::Events)?;
-        match kind.as_str() {
-            "mcp_server_failed" => {
-                let server = obj
-                    .read_opt("server_name")
-                    .unwrap_or_else(|| "unknown".into());
-                return Err(Error::McpServerFailed { server });
-            }
-            "mcp_config_resolved" => check_resolved_servers(&obj, expected_server)?,
-            "mcp_server_connected" => {
-                check_connected_server(&obj, expected_server, expected_tool)?;
-                connected = true;
-            }
-            "mcp_init_completed" => {
-                check_init_completed(&obj, expected_server)?;
-                init_ok = true;
-            }
-            _ => {}
+    digest: &mut Sha256,
+) -> Result<usize, Error> {
+    let mut state = McpEventState {
+        connected: false,
+        init_ok: false,
+    };
+    let mut bytes = 0;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let count = events.read_line(&mut line).map_err(Error::Events)?;
+        if count == 0 {
+            break;
         }
+        bytes += count;
+        digest.update(line.as_bytes());
+        check_event_line(&line, expected_server, expected_tool, &mut state)?;
     }
-    if !connected || !init_ok {
+    if !state.connected || !state.init_ok {
         return Err(Error::McpNotConnected {
             expected: expected_server,
         });
     }
-    Ok(())
+    Ok(bytes)
+}
+
+fn check_event_line(
+    line: &str,
+    expected_server: &'static str,
+    expected_tool: &'static str,
+    state: &mut McpEventState,
+) -> Result<(), Error> {
+    let obj = Object::read(line)
+        .map_err(io::Error::other)
+        .map_err(Error::Events)?;
+    let kind: String = obj
+        .field("type")
+        .map_err(io::Error::other)
+        .map_err(Error::Events)?;
+    match kind.as_str() {
+        "mcp_server_failed" => {
+            let server = obj
+                .read_opt("server_name")
+                .unwrap_or_else(|| "unknown".into());
+            Err(Error::McpServerFailed { server })
+        }
+        "mcp_config_resolved" => check_resolved_servers(&obj, expected_server),
+        "mcp_server_connected" => {
+            check_connected_server(&obj, expected_server, expected_tool)?;
+            state.connected = true;
+            Ok(())
+        }
+        "mcp_init_completed" => {
+            check_init_completed(&obj, expected_server)?;
+            state.init_ok = true;
+            Ok(())
+        }
+        _ => Ok(()),
+    }
 }
 
 fn check_resolved_servers(obj: &Object<'_>, expected_server: &str) -> Result<(), Error> {

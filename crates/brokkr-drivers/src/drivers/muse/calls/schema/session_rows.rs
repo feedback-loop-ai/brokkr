@@ -3,6 +3,29 @@
 
 use super::{Field::*, Member, RowSpec, Shape, Types, ARRAY_OR_OBJECT, OBJECT_OR_STR};
 
+static BUILD_SHORT: Shape = Shape {
+    members: &[
+        ign_req!("semver", Types::STR, "Muse binary semver"),
+        ign_req!("sha", Types::STR, "Muse build commit hash"),
+    ],
+};
+
+pub(super) static SESSION_METADATA: Shape = Shape {
+    members: &[
+        req!("build", Object(&BUILD_SHORT), Types::OBJECT),
+        ign_req!("model_id", Types::STR, "session configured model ID"),
+        ign_req!("provider_id", Types::STR, "session provider ID"),
+        ign_req!("tool_surface_version", Types::STR, "tool schema version"),
+        ign_req!("web_search_mode", Types::STR, "web search mode setting"),
+        ign_req!(
+            "workflow_authoring_profile",
+            Types::STR,
+            "workflow authoring profile"
+        ),
+        ign_req!("workspace_root", Types::STR, "session workspace path"),
+    ],
+};
+
 static AGENT_TREE_INIT: Shape = Shape {
     members: &[
         ign_req!("execution_capacity", Types::INT, "max concurrent agents"),
@@ -181,7 +204,7 @@ static ELIDED_TEXT: Shape = Shape {
 static ELIDED_DIFF: Shape = Shape {
     members: &[
         ign_req!("chars", Types::INT, "elided character count"),
-        req!("diff", StringList, Types::ARRAY),
+        opt!("diff", StringList, Types::ARRAY),
         ign_req!("elided", Types::STR, "elision policy label"),
         ign_req!("sha256", Types::STR, "elided text digest"),
     ],

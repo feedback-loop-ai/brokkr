@@ -22,13 +22,20 @@
 //! or any cooldown commits, so any stale split predecessor's `FOR SHARE` check
 //! refuses once any successor holds the route.
 
+mod client;
+pub(crate) use client::{
+    check_unfenced, lock_new_run, lock_unfenced, probe_client, read_client, read_log,
+    reads_shared_log, set_peer_guard, verify_rebuild, verify_subscriber, FencedRebuild,
+    ProjectionClient, ProjectionOp,
+};
+
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use brokkr_core::envelope::{ChainError, EventEnvelope};
-use brokkr_store::ports::{LockProofLost, PortStoreIdentity};
+use brokkr_store::ports::{validate_projection_apply, LockProofLost, PortStoreIdentity};
 use brokkr_store::{StoreError, TopologyRefusal};
 use serde_json::Value;
 use uuid::Uuid;
@@ -63,10 +70,20 @@ pub(crate) struct PgSessionContext {
     pub(crate) user: String,
 }
 
+impl PgSessionContext {
+    fn same_tables(&self, other: &Self) -> bool {
+        self.database == other.database && self.schema == other.schema
+    }
+}
+
 /// Per-handle identity carrying its owning [`crate::PgStore`] instance id (or
 /// `None` for standalone port handles), its connect-time live-server group
 /// token (shared only when proved live), and its session context.
+#[derive(Clone)]
 pub(crate) struct PgHandleIdentity {
+    // All ports of one dedicated advisory lock share its proof. The base
+    // store has no such proof, even when it reaches the same database.
+    lock_session_id: Option<Uuid>,
     pub(crate) store_id: Option<Uuid>,
     pub(crate) live_group: u64,
     pub(crate) session: PgSessionContext,
@@ -76,6 +93,7 @@ impl PgHandleIdentity {
     pub(crate) fn standalone(session: PgSessionContext) -> Arc<Self> {
         let live_group = NEXT_LIVE_GROUP.fetch_add(1, Ordering::Relaxed);
         Arc::new(Self {
+            lock_session_id: None,
             store_id: None,
             live_group,
             session,
@@ -93,13 +111,25 @@ impl PgHandleIdentity {
         session: PgSessionContext,
     ) -> Arc<Self> {
         Arc::new(Self {
+            lock_session_id: None,
             store_id: Some(store_id),
             live_group,
             session,
         })
     }
 
-    pub(crate) fn is_shared_with(&self, other: &Self) -> bool {
+    pub(crate) fn for_lock_session(&self) -> Arc<Self> {
+        Arc::new(Self {
+            lock_session_id: Some(Uuid::new_v4()),
+            ..self.clone()
+        })
+    }
+
+    pub(crate) fn is_shared_tx_with(&self, other: &Self) -> bool {
+        self.is_same_database_as(other) && self.lock_session_id == other.lock_session_id
+    }
+
+    pub(crate) fn is_same_database_as(&self, other: &Self) -> bool {
         self.store_id.is_some()
             && self.store_id == other.store_id
             && self.live_group == other.live_group
@@ -210,32 +240,14 @@ pub(crate) fn prove_same_live_server_with_nonce(
     client_b: &mut PgClient,
     nonce: i64,
 ) -> Result<bool, PgError> {
-    let key = nonce.to_string();
-    let param = [Some(key.as_str())];
-    if !query_bool(client_a, TRY_ADVISORY_LOCK_SQL, &param)? {
-        return Ok(false);
-    }
-    let b_acquired = query_bool(client_b, TRY_ADVISORY_LOCK_SQL, &param);
-    let unlock_a = query_bool(client_a, ADVISORY_UNLOCK_SQL, &param);
-    let b_acquired = b_acquired?;
-    unlock_a?;
-    if b_acquired {
-        query_bool(client_b, ADVISORY_UNLOCK_SQL, &param)?;
-        return Ok(false);
-    }
-    let confirmed = query_bool(client_b, TRY_ADVISORY_LOCK_SQL, &param)?;
-    if confirmed {
-        query_bool(client_b, ADVISORY_UNLOCK_SQL, &param)?;
-    }
-    Ok(confirmed)
+    client::cross_check(client_a, nonce, |key| client::probe_nonce(client_b, key))
 }
 
-fn verify_existing_event_log_binding(
+fn existing_binding_token(
     row: &PgRow,
-    event_log: &mut PgClient,
     event_session: &PgSessionContext,
     same_server_flag: i64,
-) -> Result<(), PgError> {
+) -> Result<String, PgError> {
     let bound_token = row.get_str(0)?;
     let bound_db = row.get_str(1)?;
     let bound_schema = row.get_str(2)?;
@@ -246,7 +258,11 @@ fn verify_existing_event_log_binding(
     {
         return Err(TopologyRefusal::EventLogMismatch.into());
     }
-    let present = event_log.query(SELECT_EVENT_LOG_BINDING_SQL, &[Some(bound_token)])?;
+    Ok(bound_token.to_owned())
+}
+
+fn require_binding_token(event_log: &mut PgClient, token: &str) -> Result<(), PgError> {
+    let present = event_log.query(SELECT_EVENT_LOG_BINDING_SQL, &[Some(token)])?;
     if present.rows.is_empty() {
         return Err(TopologyRefusal::EventLogMismatch.into());
     }
@@ -265,17 +281,14 @@ pub(crate) fn bind_or_verify_event_log(
     let lock_key = COORD_BINDING_LOCK_KEY.to_string();
     let same_server_flag = i64::from(same_live_server);
     let same_server_str = same_server_flag.to_string();
-    coordination.in_transaction(
+    let binding = coordination.in_transaction(
         |tx| {
             tx.query(ACQUIRE_BINDING_LOCK_SQL, &[Some(lock_key.as_str())])?;
             let existing = tx.query(SELECT_COORD_BINDING_SQL, &[])?;
             if let Some(row) = existing.rows.first() {
-                return verify_existing_event_log_binding(
-                    row,
-                    event_log,
-                    event_session,
-                    same_server_flag,
-                );
+                let token = existing_binding_token(row, event_session, same_server_flag)?;
+                require_binding_token(event_log, &token)?;
+                return Ok(token);
             }
             let token = Uuid::new_v4().to_string();
             event_log.query(INSERT_EVENT_LOG_BINDING_SQL, &[Some(token.as_str())])?;
@@ -288,10 +301,12 @@ pub(crate) fn bind_or_verify_event_log(
                     Some(same_server_str.as_str()),
                 ],
             )?;
-            Ok(())
+            Ok(token)
         },
         |err| err,
-    )
+    )?;
+    event_log.event_binding = Some(binding);
+    Ok(())
 }
 
 /// Projection apply deferred until the shared event transaction commits, so a
@@ -303,18 +318,191 @@ pub(crate) struct DeferredProjection {
     pub(crate) envelopes: Vec<EventEnvelope>,
 }
 
+/// A callback can return any envelope. Only successful log writes establish
+/// the tip we can report if a projection or coordination commit fails.
+pub(crate) struct DeferredBatch {
+    pub(crate) tip: Option<(u64, String)>,
+    pub(crate) projections: Vec<DeferredProjection>,
+}
+
+enum FenceLog {
+    Shared {
+        tip: Option<(u64, String)>,
+        projections: Vec<DeferredProjection>,
+    },
+    Split {
+        committed: Option<Box<EventEnvelope>>,
+        projection_failed: bool,
+        pending_keep: bool,
+    },
+}
+
+impl FenceLog {
+    fn record_append(&mut self, tip: &EventEnvelope) {
+        match self {
+            Self::Shared { tip: head, .. } => *head = Some((tip.seq, tip.event_hash.clone())),
+            Self::Split {
+                committed,
+                pending_keep,
+                ..
+            } => {
+                *committed = Some(Box::new(tip.clone()));
+                *pending_keep = true;
+            }
+        }
+    }
+}
+
+#[derive(PartialEq, Eq)]
+enum ProjectionTables {
+    Separate,
+    Colocated,
+    Locked,
+    Rebuilding,
+}
+
+enum ProjectionUpdate<'a> {
+    Failed,
+    Applied(&'a [EventEnvelope]),
+    Rebuilt,
+}
+
 struct ActiveFenceTx {
     run_id: String,
     store_id: Uuid,
     routes: BTreeSet<(String, String)>,
     clear_at: i64,
     coord_identity: Arc<PgHandleIdentity>,
+    // Compared only while the guard holds this mutex. Dedicated lock
+    // sessions share the store identity, but each has its own client.
+    client_ptr: *const Mutex<PgClient>,
     tx: PgClient,
     poisoned: bool,
+    epochs_locked: bool,
+    projections: ProjectionTables,
     expected_epochs: BTreeMap<String, ExpectedRouteEpoch>,
-    shared_event_written: bool,
-    split_event_committed: bool,
-    deferred_projections: Vec<DeferredProjection>,
+    log: FenceLog,
+}
+
+impl ActiveFenceTx {
+    /// Only a verified projection through the durable split tip repairs a
+    /// previous failure. Rebuilds check the full snapshot before writing.
+    fn record_projection(&mut self, run_id: &str, update: ProjectionUpdate<'_>) {
+        let FenceLog::Split {
+            committed,
+            projection_failed,
+            pending_keep,
+        } = &mut self.log
+        else {
+            self.poisoned |= matches!(update, ProjectionUpdate::Failed);
+            return;
+        };
+        let Some(tip) = committed.as_ref().filter(|tip| tip.run_id == run_id) else {
+            return;
+        };
+        match update {
+            ProjectionUpdate::Failed => *projection_failed = true,
+            ProjectionUpdate::Applied(events) => {
+                if events.iter().any(|e| e.event_hash == tip.event_hash) {
+                    *projection_failed = false;
+                }
+            }
+            ProjectionUpdate::Rebuilt => {
+                *projection_failed = false;
+                *pending_keep = false;
+            }
+        }
+    }
+
+    fn holds(&self, client: &Mutex<PgClient>) -> bool {
+        std::ptr::eq(client, self.client_ptr)
+    }
+
+    // A poisoned or dead fence cannot prove a different lock namespace.
+    // Refuse the potential self-wait without passing its errors to the waiter.
+    fn check_wait(&mut self, tx: &mut PgClient) -> Result<(), StoreError> {
+        if self.poisoned {
+            return Err(TopologyRefusal::NestedRouteFence.into());
+        }
+        client::check_lock_namespace(tx, &mut self.tx)
+    }
+
+    fn check_table_wait(&mut self, tx: &mut PgClient) -> Result<(), StoreError> {
+        let session = read_session_context(tx).map_err(PgError::into_store_error)?;
+        let owner = &self.coord_identity.session;
+        if session.same_tables(owner) {
+            self.check_wait(tx)?;
+        }
+        Ok(())
+    }
+
+    fn check_projection_wait(&mut self, tx: &mut PgClient) -> Result<(), StoreError> {
+        if matches!(
+            self.projections,
+            ProjectionTables::Locked | ProjectionTables::Rebuilding
+        ) {
+            self.check_table_wait(tx)?;
+        }
+        Ok(())
+    }
+
+    fn check_writer(&mut self, identity: &PgHandleIdentity) -> Result<(), StoreError> {
+        if identity.store_id != Some(self.store_id)
+            || (identity.is_same_database_as(&self.coord_identity)
+                && identity.lock_session_id != self.coord_identity.lock_session_id)
+        {
+            self.poisoned = true;
+            return Err(TopologyRefusal::MixedStoreHandles.into());
+        }
+        if self.projections == ProjectionTables::Rebuilding {
+            return Err(TopologyRefusal::NestedRouteFence.into());
+        }
+        Ok(())
+    }
+
+    // Refuse a foreign append before it commits independently of a
+    // projection that would roll back here. Other lock sessions retain
+    // their own clients and lock proofs. A split log has no session port.
+    fn would_split_projection(&self, log: &PgHandleIdentity) -> bool {
+        self.projections != ProjectionTables::Separate
+            && log.store_id == Some(self.store_id)
+            && (log.is_shared_tx_with(&self.coord_identity)
+                || matches!(self.log, FenceLog::Split { .. }))
+    }
+
+    fn for_call<'a>(
+        active: Option<&'a mut Self>,
+        client: &Mutex<PgClient>,
+        run_id: &str,
+        identity: &PgHandleIdentity,
+        op: FenceOp<'_>,
+    ) -> Result<Option<&'a mut Self>, StoreError> {
+        let Some(fence) = active else {
+            return Ok(None);
+        };
+        if let FenceOp::Append(batch) = op {
+            if run_id == fence.run_id {
+                fence.check_writer(identity)?;
+            } else if let Some(event) = batch.iter().find(|e| e.run_id == fence.run_id) {
+                // Refuse a mixed session even when the batch is mislabeled.
+                fence.check_writer(identity)?;
+                if matches!(fence.log, FenceLog::Shared { .. }) {
+                    fence.poisoned = true;
+                    return Err(ChainError::ForeignRun { seq: event.seq }.into());
+                }
+            }
+        }
+        // Rebuilds read every run. Only writes need run-specific authority.
+        if run_id == fence.run_id || matches!(op, FenceOp::Read) {
+            return Ok(Some(fence));
+        }
+        // An unrelated write needs its own session and its own lock checks.
+        if fence.holds(client) {
+            fence.poisoned |= matches!(fence.log, FenceLog::Shared { .. });
+            return Err(TopologyRefusal::MixedStoreHandles.into());
+        }
+        Ok(None)
+    }
 }
 
 thread_local! {
@@ -326,6 +514,44 @@ pub(crate) fn has_active_fence_on_thread() -> bool {
     ACTIVE_FENCE_TX.with(|slot| slot.borrow().is_some())
 }
 
+/// Route advisory locks span stores, roles and schemas. Probe the actual
+/// connections for the same PostgreSQL lock namespace, independently of
+/// whether the handles are allowed to share a transaction.
+pub(crate) fn check_route_wait(tx: &mut PgClient, key: i64) -> Result<(), StoreError> {
+    ACTIVE_FENCE_TX.with(|slot| {
+        let mut active = slot.borrow_mut();
+        let Some(fence) = active.as_mut() else {
+            return Ok(());
+        };
+        if fence
+            .routes
+            .iter()
+            .any(|(p, r)| crate::locks::route_key(p, r) == key)
+        {
+            fence.check_wait(tx)?;
+        }
+        Ok(())
+    })
+}
+
+/// A standalone or split writer can reach the same epoch table without
+/// acquiring the coordination advisory lock. Check before its first upsert.
+pub(crate) fn check_epoch_wait(
+    tx: &mut PgClient,
+    mut subjects: impl Iterator<Item = impl AsRef<str>>,
+) -> Result<(), StoreError> {
+    ACTIVE_FENCE_TX.with(|slot| {
+        if let Some(fence) = slot.borrow_mut().as_mut() {
+            if fence.epochs_locked
+                && subjects.any(|s| fence.expected_epochs.contains_key(s.as_ref()))
+            {
+                fence.check_table_wait(tx)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 pub(crate) struct ActiveFenceTxGuard<'a> {
     slot: &'a mut PgClient,
 }
@@ -334,9 +560,9 @@ impl<'a> ActiveFenceTxGuard<'a> {
     pub(crate) fn enter(
         run_id: &str,
         store_id: Uuid,
-        routes: &BTreeSet<(&str, &str)>,
-        clear_at: i64,
-        coord_identity: Arc<PgHandleIdentity>,
+        (routes, clear_at): (&BTreeSet<(&str, &str)>, i64),
+        colocated: crate::claim::ColocatedPorts,
+        (coord_identity, client_ptr): (Arc<PgHandleIdentity>, *const Mutex<PgClient>),
         expected_epochs: BTreeMap<String, ExpectedRouteEpoch>,
         slot: &'a mut PgClient,
     ) -> Self {
@@ -354,12 +580,28 @@ impl<'a> ActiveFenceTxGuard<'a> {
                 routes: owned_routes,
                 clear_at,
                 coord_identity,
+                client_ptr,
                 tx,
                 poisoned: false,
+                epochs_locked: false,
+                projections: if colocated.projections {
+                    ProjectionTables::Colocated
+                } else {
+                    ProjectionTables::Separate
+                },
                 expected_epochs,
-                shared_event_written: false,
-                split_event_committed: false,
-                deferred_projections: Vec::new(),
+                log: if colocated.event_log {
+                    FenceLog::Shared {
+                        tip: None,
+                        projections: Vec::new(),
+                    }
+                } else {
+                    FenceLog::Split {
+                        committed: None,
+                        projection_failed: false,
+                        pending_keep: false,
+                    }
+                },
             });
         });
         Self { slot }
@@ -372,29 +614,42 @@ impl<'a> ActiveFenceTxGuard<'a> {
     pub(crate) fn finish_outcome(
         self,
         outcome: Result<EventEnvelope, StoreError>,
-        deferred_out: &mut Vec<DeferredProjection>,
-        split_committed_out: &mut Option<EventEnvelope>,
+        deferred_out: &mut Option<DeferredBatch>,
+        split_committed_out: &mut Option<Box<EventEnvelope>>,
     ) -> Result<EventEnvelope, StoreError> {
-        let (poisoned, split_only) = ACTIVE_FENCE_TX.with(|active| {
+        let abort = ACTIVE_FENCE_TX.with(|active| {
             let mut guard = active.borrow_mut();
             let fence = guard.as_mut().expect("active fence present on finish");
-            let poisoned = fence.poisoned;
-            let split_only = fence.split_event_committed && !fence.shared_event_written;
-            if outcome.is_ok() && !poisoned {
-                *deferred_out = std::mem::take(&mut fence.deferred_projections);
+            match &mut fence.log {
+                FenceLog::Shared { tip, projections } => {
+                    // A projection may catch up an earlier commit even when
+                    // this callback appended nothing.
+                    if !projections.is_empty() {
+                        *deferred_out = Some(DeferredBatch {
+                            tip: tip.take(),
+                            projections: std::mem::take(projections),
+                        });
+                    }
+                    fence.poisoned
+                }
+                FenceLog::Split {
+                    committed,
+                    projection_failed,
+                    ..
+                } => {
+                    // The event is already durable even if the callback itself
+                    // failed or the coordination transaction must roll back.
+                    *split_committed_out = committed.take();
+                    fence.poisoned || *projection_failed
+                }
             }
-            (poisoned, split_only)
         });
         drop(self);
-        if outcome.is_ok() && poisoned {
+        let envelope = outcome?;
+        if abort {
             return Err(PgError::TransactionAborted.into_store_error());
         }
-        if let Ok(ref env) = outcome {
-            if split_only {
-                *split_committed_out = Some(env.clone());
-            }
-        }
-        outcome
+        Ok(envelope)
     }
 }
 
@@ -411,17 +666,15 @@ impl Drop for ActiveFenceTxGuard<'_> {
 
 fn run_in_shared_tx<T>(
     fence: &mut ActiveFenceTx,
-    poison: PoisonPolicy,
+    op: FenceOp<'_>,
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     if fence.poisoned {
         return Err(PgError::TransactionAborted.into_store_error());
     }
     let res = f(&mut fence.tx);
-    match &res {
-        Ok(_) if matches!(poison, PoisonPolicy::OnAnyErr) => fence.shared_event_written = true,
-        Err(err) if poison.should_poison(err) => fence.poisoned = true,
-        _ => {}
+    if res.is_err() && matches!(op, FenceOp::Append(_)) {
+        fence.poisoned = true;
     }
     res
 }
@@ -438,10 +691,7 @@ pub(crate) fn prepare_route_fence_for_handle(
         let Some(fence) = guard.as_mut().filter(|f| f.run_id == run_id) else {
             return Ok(());
         };
-        if identity.store_id != Some(fence.store_id) {
-            fence.poisoned = true;
-            return Err(TopologyRefusal::MixedStoreHandles.into());
-        }
+        fence.check_writer(identity)?;
         if fence.poisoned {
             return Err(PgError::TransactionAborted.into_store_error());
         }
@@ -449,14 +699,14 @@ pub(crate) fn prepare_route_fence_for_handle(
     })
 }
 
-/// Whether `identity` is currently executing appends for `run_id` inside an
-/// uncommitted shared fencing transaction on this thread.
-pub(crate) fn in_shared_fence_tx_for_handle(identity: &PgHandleIdentity, run_id: &str) -> bool {
+/// Whether this handle shares the provisional event log for this run.
+/// A split log has already committed its own writes.
+pub(crate) fn in_shared_log_transaction(identity: &PgHandleIdentity, run_id: &str) -> bool {
     ACTIVE_FENCE_TX.with(|active| {
         active.borrow().as_ref().is_some_and(|fence| {
-            fence.run_id == run_id
-                && !fence.split_event_committed
-                && identity.is_shared_with(&fence.coord_identity)
+            run_id == fence.run_id
+                && matches!(fence.log, FenceLog::Shared { .. })
+                && identity.is_shared_tx_with(&fence.coord_identity)
         })
     })
 }
@@ -466,7 +716,7 @@ pub(crate) fn in_shared_fence_tx_for_handle(identity: &PgHandleIdentity, run_id:
 pub(crate) fn poison_shared_fence_for_handle(identity: &PgHandleIdentity, run_id: &str) {
     ACTIVE_FENCE_TX.with(|active| {
         if let Some(fence) = active.borrow_mut().as_mut() {
-            if fence.run_id == run_id && identity.is_shared_with(&fence.coord_identity) {
+            if fence.run_id == run_id && identity.is_shared_tx_with(&fence.coord_identity) {
                 fence.poisoned = true;
             }
         }
@@ -476,8 +726,8 @@ pub(crate) fn poison_shared_fence_for_handle(identity: &PgHandleIdentity, run_id
 /// Advance the active fence's expected route epochs after the fence's own wait
 /// append bumped them, so a subsequent append in the same callback accepts the
 /// fence's own bump rather than mistaking it for peer proof loss.
-pub(crate) fn advance_active_expected_epochs(
-    run_id: &str,
+pub(crate) fn record_fenced_append(
+    envelopes: &[EventEnvelope],
     bumped: &BTreeMap<String, FenceEpochState>,
 ) {
     ACTIVE_FENCE_TX.with(|active| {
@@ -485,7 +735,9 @@ pub(crate) fn advance_active_expected_epochs(
         let fence = guard
             .as_mut()
             .expect("active fence present after fenced append");
-        debug_assert_eq!(fence.run_id, run_id);
+        if let Some(tip) = envelopes.last().filter(|e| e.run_id == fence.run_id) {
+            fence.log.record_append(tip);
+        }
         for (subject, state) in bumped {
             fence
                 .expected_epochs
@@ -496,44 +748,18 @@ pub(crate) fn advance_active_expected_epochs(
     });
 }
 
-/// Record that a split-topology event append durably committed for `run_id`
-/// during the active fence.
-pub(crate) fn mark_split_event_committed(run_id: &str) {
-    ACTIVE_FENCE_TX.with(|active| {
-        if let Some(fence) = active.borrow_mut().as_mut() {
-            if fence.run_id == run_id {
-                fence.split_event_committed = true;
-            }
-        }
-    });
-}
-
 #[derive(Clone, Copy)]
-pub(crate) enum PoisonPolicy {
-    Never,
-    OnAnyErr,
-    OnProjectionWriteErr,
-}
-
-impl PoisonPolicy {
-    fn should_poison(&self, err: &StoreError) -> bool {
-        match self {
-            Self::Never => false,
-            Self::OnAnyErr => true,
-            // Only intermediate SeqGap catchup is exempt while retrying;
-            // DivergentEventLog and every other error poison immediately.
-            Self::OnProjectionWriteErr => {
-                !matches!(err, StoreError::Chain(ChainError::SeqGap { .. }))
-            }
-        }
-    }
+pub(crate) enum FenceOp<'a> {
+    Read,
+    Append(&'a [EventEnvelope]),
 }
 
 pub(crate) struct FenceCall<'a> {
+    pub(crate) client: &'a Mutex<PgClient>,
     pub(crate) identity: &'a PgHandleIdentity,
     pub(crate) run_id: &'a str,
     pub(crate) routes: &'a BTreeSet<(&'a str, &'a str)>,
-    pub(crate) poison: PoisonPolicy,
+    pub(crate) op: FenceOp<'a>,
 }
 
 pub(crate) struct SplitFenceCheck {
@@ -562,23 +788,39 @@ pub(crate) fn try_with_active_tx<T>(
     call: &FenceCall<'_>,
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> FenceDispatch<T> {
-    let is_write = matches!(call.poison, PoisonPolicy::OnAnyErr);
+    let is_write = matches!(call.op, FenceOp::Append(_));
+    if is_write {
+        if let Err(err) = client::check_rebuild_append(call.client, call.identity) {
+            return FenceDispatch::Handled(Err(err));
+        }
+    } else if client::rebuilding(call.client) {
+        return FenceDispatch::Handled(read_client(call.client, None, f));
+    }
     ACTIVE_FENCE_TX.with(|active| {
         let mut guard = active.borrow_mut();
-        let Some(fence) = guard.as_mut().filter(|f| f.run_id == call.run_id) else {
-            return FenceDispatch::NoFence;
-        };
-        if call.identity.store_id != Some(fence.store_id) {
-            if !is_write {
+        let fence = match ActiveFenceTx::for_call(
+            guard.as_mut(),
+            call.client,
+            call.run_id,
+            call.identity,
+            call.op,
+        ) {
+            Ok(Some(fence)) => fence,
+            Ok(None) => {
+                if guard
+                    .as_ref()
+                    .is_some_and(|f| f.would_split_projection(call.identity))
+                {
+                    return FenceDispatch::Handled(Err(TopologyRefusal::MixedStoreHandles.into()));
+                }
                 return FenceDispatch::NoFence;
             }
-            fence.poisoned = true;
-            return FenceDispatch::Handled(Err(TopologyRefusal::MixedStoreHandles.into()));
-        }
+            Err(err) => return FenceDispatch::Handled(Err(err)),
+        };
         if is_write && !routes_covered(fence, call.routes) {
             return FenceDispatch::Handled(Err(LockProofLost.into()));
         }
-        if !call.identity.is_shared_with(&fence.coord_identity) {
+        if !call.identity.is_shared_tx_with(&fence.coord_identity) {
             if !is_write {
                 return FenceDispatch::NoFence;
             }
@@ -593,55 +835,97 @@ pub(crate) fn try_with_active_tx<T>(
             return FenceDispatch::Split(SplitFenceCheck { expected_epochs });
         }
         if is_write {
+            fence.epochs_locked = true;
             let expected = fence.expected_epochs.clone();
             let clear_at = fence.clear_at;
             let run_id = fence.run_id.clone();
-            return FenceDispatch::Handled(run_in_shared_tx(fence, call.poison, |tx| {
+            return FenceDispatch::Handled(run_in_shared_tx(fence, call.op, |tx| {
                 require_shared_fence_epochs_clear_tx(tx, &run_id, clear_at, &expected)?;
                 f(tx)
             }));
         }
-        FenceDispatch::Handled(run_in_shared_tx(fence, call.poison, f))
+        FenceDispatch::Handled(run_in_shared_tx(fence, call.op, f))
     })
 }
 
-/// Dispatch a projection apply against an active fence for `run_id`:
-/// - Returns `Ok(false)` when no shared uncommitted event is in-flight so the
-///   caller applies directly on `client` (normal or split-committed path).
-/// - Refuses projections belonging to another store with
-///   [`TopologyRefusal::MixedStoreHandles`], poisoning the shared fence.
-/// - Runs inside the shared fencing transaction when proven shared.
-/// - Defers until after `COMMIT` when an uncommitted shared event exists on the
-///   same store but the projection handle is on another schema, role, or server.
-pub(crate) fn try_projection_with_active_tx(
+fn apply_direct(
+    client: &Mutex<PgClient>,
+    active: Option<&mut ActiveFenceTx>,
+    write: impl FnOnce(&mut PgClient) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    crate::lock_client(client).in_transaction(
+        |tx| {
+            if let Some(fence) = active {
+                fence.check_projection_wait(tx)?;
+            }
+            write(tx)
+        },
+        PgError::into_store_error,
+    )
+}
+
+/// Validation and the database write share one failure policy. Even before
+/// the first append a shared fence must abort on a caught projection error.
+/// A split writer may repair the projection through the durable tip.
+pub(crate) fn apply_fenced_projection(
     client: &Arc<Mutex<PgClient>>,
     identity: &PgHandleIdentity,
     run_id: &str,
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
-    f: impl FnOnce(&mut PgClient) -> Result<(), StoreError>,
-) -> Result<bool, StoreError> {
+    apply: impl FnOnce(&mut PgClient) -> Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    let target = ProjectionClient::for_handle(client, identity);
+    target.check_write(identity)?;
     ACTIVE_FENCE_TX.with(|active| {
         let mut guard = active.borrow_mut();
-        let Some(fence) = guard.as_mut().filter(|f| f.run_id == run_id) else {
-            return Ok(false);
+        let validate = || validate_projection_apply(run_id, manifest, envelopes);
+        let for_run = ActiveFenceTx::for_call(
+            guard.as_mut(),
+            client,
+            run_id,
+            identity,
+            FenceOp::Append(envelopes),
+        )?
+        .is_some();
+        if !for_run && matches!(target, ProjectionClient::Direct(_)) {
+            validate()?;
+            return apply_direct(client, guard.as_mut(), apply);
+        }
+        let fence = guard
+            .as_mut()
+            .expect("active run or projection transaction");
+        if fence.poisoned {
+            return Err(PgError::TransactionAborted.into_store_error());
+        }
+        let result = validate().and_then(|()| {
+            // The projection can share the locked coordination session
+            // independently of where the event log commits.
+            if matches!(target, ProjectionClient::Fenced) {
+                if !for_run {
+                    return Err(TopologyRefusal::MixedStoreHandles.into());
+                }
+                fence.projections = ProjectionTables::Locked;
+                return apply(&mut fence.tx);
+            }
+            match &mut fence.log {
+                FenceLog::Split { .. } => apply_direct(client, Some(fence), apply),
+                FenceLog::Shared { projections, .. } => {
+                    projections.push(DeferredProjection {
+                        client: Arc::clone(client),
+                        run_id: run_id.to_string(),
+                        manifest: manifest.cloned(),
+                        envelopes: envelopes.to_vec(),
+                    });
+                    Ok(())
+                }
+            }
+        });
+        let update = match result {
+            Ok(()) => ProjectionUpdate::Applied(envelopes),
+            Err(_) => ProjectionUpdate::Failed,
         };
-        if identity.store_id != Some(fence.store_id) {
-            fence.poisoned = true;
-            return Err(TopologyRefusal::MixedStoreHandles.into());
-        }
-        if !fence.shared_event_written {
-            return Ok(false);
-        }
-        if !identity.is_shared_with(&fence.coord_identity) {
-            fence.deferred_projections.push(DeferredProjection {
-                client: Arc::clone(client),
-                run_id: run_id.to_string(),
-                manifest: manifest.cloned(),
-                envelopes: envelopes.to_vec(),
-            });
-            return Ok(true);
-        }
-        run_in_shared_tx(fence, PoisonPolicy::OnProjectionWriteErr, f).map(|()| true)
+        fence.record_projection(run_id, update);
+        result
     })
 }

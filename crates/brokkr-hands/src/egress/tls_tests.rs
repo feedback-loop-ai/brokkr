@@ -127,6 +127,34 @@ impl MockTlsUpstream {
     }
 }
 
+/// Exercise workspace startup with only the DNS route and trust root
+/// replaced. The verifier reads the request inside the TLS connection.
+#[cfg(target_os = "linux")]
+pub(crate) fn workspace_tls(
+    policy: &EgressPolicy,
+    reach: &crate::hands_data::Sealed,
+) -> (
+    EgressProxy,
+    crate::hands_data::Sealed,
+    impl FnOnce() -> String,
+) {
+    let upstream = MockTlsUpstream::start(
+        API_CERT_DER,
+        API_KEY_DER,
+        b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\n\r\ntls-ok",
+    );
+    let connector = UpstreamConnector::TestTls {
+        routes: routes_to("api.example.test", 443, upstream.addr),
+        tls_config: test_tls_client_config(&[TEST_CA_CERT_DER]),
+    };
+    let (proxy, sealed) = EgressProxy::start_workspace_with(policy, reach, connector).unwrap();
+    (proxy, sealed, move || {
+        let (sni, mut received) = upstream.join();
+        assert_eq!(sni, [Some("api.example.test".to_owned())]);
+        received.pop().unwrap()
+    })
+}
+
 fn api_tls_proxy_with_credential(
     policy: EgressPolicy,
     addr: SocketAddr,
@@ -134,7 +162,7 @@ fn api_tls_proxy_with_credential(
 ) -> EgressProxy {
     EgressProxy::start_for_test_tls(
         policy,
-        vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+        vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
         ProxyListen::Loopback,
         ProxyConfig::default(),
         routes_to("api.example.test", 443, addr),
@@ -160,7 +188,7 @@ fn tls_upstream_authenticates_sni_and_injects_credential_inside_tls_tunnel() {
                 "credential": {
                     "header_name": "Authorization",
                     "scheme": "Bearer",
-                    "secret_name": "OPENAI_API_KEY"
+                    "secret_name": "UPSTREAM_API_KEY"
                 }
             }]
         }"#,
@@ -170,7 +198,7 @@ fn tls_upstream_authenticates_sni_and_injects_credential_inside_tls_tunnel() {
     let proxy_addr = loopback_addr(&proxy);
     let placeholder = proxy
         .seat_config()
-        .placeholder_for("OPENAI_API_KEY")
+        .placeholder_for("UPSTREAM_API_KEY")
         .unwrap()
         .to_string();
 
@@ -230,7 +258,7 @@ fn tls_upstream_refuses_untrusted_cert_and_wrong_sni_before_writing_credential()
                     "credential": {
                         "header_name": "Authorization",
                         "scheme": "Bearer",
-                        "secret_name": "OPENAI_API_KEY"
+                        "secret_name": "UPSTREAM_API_KEY"
                     }
                 }]
             }"#,
@@ -240,7 +268,7 @@ fn tls_upstream_refuses_untrusted_cert_and_wrong_sni_before_writing_credential()
         let proxy_addr = loopback_addr(&proxy);
         let placeholder = proxy
             .seat_config()
-            .placeholder_for("OPENAI_API_KEY")
+            .placeholder_for("UPSTREAM_API_KEY")
             .unwrap()
             .to_string();
 
@@ -287,7 +315,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
                 "credential": {
                     "header_name": "Authorization",
                     "scheme": "Bearer",
-                    "secret_name": "OPENAI_API_KEY"
+                    "secret_name": "UPSTREAM_API_KEY"
                 }
             }]
         }"#,
@@ -295,7 +323,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
     .unwrap();
     let proxy = EgressProxy::start(
         policy,
-        vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+        vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
         ProxyListen::Loopback,
         ProxyConfig::default(),
     )
@@ -303,7 +331,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
     let proxy_addr = loopback_addr(&proxy);
     let placeholder = proxy
         .seat_config()
-        .placeholder_for("OPENAI_API_KEY")
+        .placeholder_for("UPSTREAM_API_KEY")
         .unwrap()
         .to_string();
     let req =
@@ -328,7 +356,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
                 "ports": [80],
                 "credential": {
                     "header_name": "X-Api-Key",
-                    "secret_name": "OPENAI_API_KEY"
+                    "secret_name": "UPSTREAM_API_KEY"
                 }
             }]
         }"#,
@@ -337,7 +365,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
     let routes = routes_to("api.example.test", 80, upstream.addr);
     let proxy2 = EgressProxy::start_with_connector(
         policy2,
-        vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+        vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
         ProxyListen::Loopback,
         ProxyConfig::default(),
         UpstreamConnector::TestPlain {
@@ -349,7 +377,7 @@ fn cleartext_credential_injection_is_refused_before_dialing_upstream() {
     let proxy2_addr = loopback_addr(&proxy2);
     let tok2 = proxy2
         .seat_config()
-        .placeholder_for("OPENAI_API_KEY")
+        .placeholder_for("UPSTREAM_API_KEY")
         .unwrap()
         .to_string();
     let resp2 = send_tcp(
@@ -444,7 +472,7 @@ fn connection_header_smuggling_tokens_refused_before_dialing_upstream() {
                     "ports": [80],
                     "credential": {
                         "header_name": "X-Api-Key",
-                        "secret_name": "OPENAI_API_KEY",
+                        "secret_name": "UPSTREAM_API_KEY",
                         "placeholder_token": "tok-custom-0001"
                     }
                 }
@@ -456,7 +484,7 @@ fn connection_header_smuggling_tokens_refused_before_dialing_upstream() {
 
     let proxy = EgressProxy::start_for_test(
         policy,
-        vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+        vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
         ProxyListen::Loopback,
         ProxyConfig::default(),
         routes,
@@ -517,7 +545,7 @@ fn connection_header_smuggling_tokens_refused_before_dialing_upstream() {
 
 #[test]
 fn explicit_placeholder_overlapping_bound_secret_refused_at_startup_and_debug_redacts() {
-    let secrets = vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())];
+    let secrets = vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())];
 
     // Exact match, placeholder containing secret, and placeholder as substring of secret.
     for bad_placeholder in [
@@ -526,12 +554,12 @@ fn explicit_placeholder_overlapping_bound_secret_refused_at_startup_and_debug_re
         "super-secret-value".to_string(),
     ] {
         let policy = EgressPolicy::parse_json(&format!(
-            r#"{{"rules":[{{"host":"api.example.test","credential":{{"header_name":"Authorization","scheme":"Bearer","secret_name":"OPENAI_API_KEY","placeholder_token":"{bad_placeholder}"}}}}]}}"#
+            r#"{{"rules":[{{"host":"api.example.test","credential":{{"header_name":"Authorization","scheme":"Bearer","secret_name":"UPSTREAM_API_KEY","placeholder_token":"{bad_placeholder}"}}}}]}}"#
         ))
         .unwrap();
         let err = EgressProxy::start(
             policy,
-            vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+            vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
             ProxyListen::Loopback,
             ProxyConfig::default(),
         )
@@ -539,7 +567,7 @@ fn explicit_placeholder_overlapping_bound_secret_refused_at_startup_and_debug_re
         assert!(
             matches!(
                 &err,
-                EgressProxyError::UnsafePlaceholder { secret_name } if secret_name == "OPENAI_API_KEY"
+                EgressProxyError::UnsafePlaceholder { secret_name } if secret_name == "UPSTREAM_API_KEY"
             ),
             "expected UnsafePlaceholder for {bad_placeholder:?}, got {err:?}"
         );
@@ -553,7 +581,7 @@ fn explicit_placeholder_overlapping_bound_secret_refused_at_startup_and_debug_re
 
     // `SeatEgressConfig`'s Debug impl redacts placeholder tokens and env values.
     let ok_policy = EgressPolicy::parse_json(
-        r#"{"rules":[{"host":"api.example.test","credential":{"header_name":"Authorization","scheme":"Bearer","secret_name":"OPENAI_API_KEY","placeholder_token":"tok-redacted-987654"}}]}"#,
+        r#"{"rules":[{"host":"api.example.test","credential":{"header_name":"Authorization","scheme":"Bearer","secret_name":"UPSTREAM_API_KEY","placeholder_token":"tok-redacted-987654"}}]}"#,
     )
     .unwrap();
     let proxy = EgressProxy::start(
@@ -566,7 +594,7 @@ fn explicit_placeholder_overlapping_bound_secret_refused_at_startup_and_debug_re
     let seat = proxy.seat_config();
     let debug = format!("{seat:?}");
     assert!(debug.contains("SeatEgressConfig"), "{debug}");
-    assert!(debug.contains("OPENAI_API_KEY"), "{debug}");
+    assert!(debug.contains("UPSTREAM_API_KEY"), "{debug}");
     assert!(debug.contains("HTTP_PROXY"), "{debug}");
     assert!(
         !debug.contains("tok-redacted-987654"),
@@ -1158,6 +1186,7 @@ fn client_write_disconnect_preserves_upstream_status_across_head_and_body_paths(
         &mut expired_client,
         HttpMethod::Get,
         &ProxyConfig::default(),
+        &[],
     ) else {
         panic!("client disconnect after upstream responded must preserve upstream status");
     };
@@ -1206,6 +1235,7 @@ fn client_write_disconnect_preserves_upstream_status_across_head_and_body_paths(
             &mut short_client,
             HttpMethod::Get,
             &ProxyConfig::default(),
+            &[],
         )
         .unwrap_or_else(|_| panic!("{label}: client write failure must preserve upstream status"));
         assert_eq!(status, 201, "{label}");
@@ -1249,6 +1279,7 @@ fn eof_response_upstream_timeout_fails_after_egress() {
         &mut ok_client,
         HttpMethod::Get,
         &ProxyConfig::default(),
+        &[],
     ) else {
         panic!("upstream read timeout during EOF body must fail with RelayError");
     };

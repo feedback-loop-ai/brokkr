@@ -458,8 +458,9 @@ fn the_bridge_refuses_lift_and_keeps_retry_on_a_waiting_run_refused() {
 #[test]
 fn a_member_retry_on_a_waiting_run_refuses_and_journals_nothing() {
     let until = "2026-11-01T01:00:00Z";
-    let (_dir, mut store, run_id) =
+    let (_dir, store, run_id) =
         open_waiting_run(json!([wait_json(Some("a"), "claude", "first", until, 1)]));
+    let mut store = crate::engine::EngineStore::sqlite(store);
     let before = store.load(&run_id).unwrap().len();
     let outcome = Engine::read_member_retry(&mut store, &run_id).unwrap();
     assert!(matches!(
@@ -854,8 +855,9 @@ fn a_scoped_lift_admits_only_its_own_wait_and_round_and_its_rounds_need_their_wa
         }),
         accepted_at: OffsetDateTime::UNIX_EPOCH,
     };
+    let ports = super::CooldownPorts::new(journal.coordination());
     let admitted = |waiting_seq, rounds| {
-        round_admitted_for_lift(&journal, "run", waiting_seq, "s", rounds, &lift).unwrap()
+        round_admitted_for_lift(&ports, "run", waiting_seq, "s", rounds, &lift).unwrap()
     };
     assert!(admitted(7, 2));
     assert!(!admitted(8, 2));
@@ -925,4 +927,78 @@ fn a_port_lift_sync_once_the_wait_has_ended_handles_no_earlier_lift() {
         .coordination()
         .is_lift_handled(&run_id, "lift-1")
         .unwrap());
+}
+
+#[derive(Default)]
+struct LiftsOnly {
+    writes: std::cell::RefCell<Vec<String>>,
+}
+
+impl super::ProviderLifts for LiftsOnly {
+    fn effect_lifts(&self, _: &str, _: &str) -> Result<super::EffectLifts, super::StoreError> {
+        unreachable!()
+    }
+
+    fn lift_high_water(&self) -> Result<Option<i64>, super::StoreError> {
+        unreachable!()
+    }
+
+    fn is_lift_handled(&self, _: &str, _: &str) -> Result<bool, super::StoreError> {
+        unreachable!()
+    }
+
+    fn mark_lift_handled(&self, run: &str, command: &str) -> Result<(), super::StoreError> {
+        assert_eq!((run, command), ("run", "covered"));
+        self.writes.borrow_mut().push(command.into());
+        Ok(())
+    }
+
+    fn grant_lifts(
+        &self,
+        grants: &[super::NewLiftGrant<'_>],
+        now: OffsetDateTime,
+    ) -> Result<Vec<brokkr_store::LiftId>, super::StoreError> {
+        assert_eq!(now, OffsetDateTime::UNIX_EPOCH);
+        let [grant] = grants else {
+            panic!("expected one grant")
+        };
+        assert_eq!(
+            (grant.run_id, grant.command_id, grant.site),
+            ("run", "new", "a")
+        );
+        assert_eq!(
+            (grant.operator, grant.reason, grant.rounds),
+            ("alice", "raised", 2)
+        );
+        self.writes.borrow_mut().push(grant.command_id.into());
+        Ok(vec![brokkr_store::LiftId(1)])
+    }
+}
+
+#[test]
+fn lifts_only_writer_grants_new_sites_and_marks_covered_commands() {
+    let lifts = LiftsOnly::default();
+    let write = |command: &str, grants: &[super::OwnedGrant]| {
+        super::persist_grants(
+            &lifts,
+            "run",
+            command,
+            "alice",
+            "raised",
+            grants,
+            OffsetDateTime::UNIX_EPOCH,
+        )
+    };
+    let grant = super::OwnedGrant {
+        effect_id: "fx".into(),
+        site: "a".into(),
+        rounds: 2,
+        probe: "probe".into(),
+        provider: "openai".into(),
+        route: "responses".into(),
+        until_at: OffsetDateTime::UNIX_EPOCH,
+    };
+    write("new", &[grant]).unwrap();
+    write("covered", &[]).unwrap();
+    assert_eq!(*lifts.writes.borrow(), ["new", "covered"]);
 }

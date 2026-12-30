@@ -383,7 +383,7 @@ fn with_no_active_stderr_a_malformed_reason_is_left_as_it_was() {
 #[test]
 fn append_refuses_a_reason_that_is_not_text_and_journals_nothing() {
     let (_dir, mut driven) = engine(single_body(failing()));
-    driven.stderr.active = Some(SAID.into());
+    driven.attempt.stderr.active = Some(SAID.into());
     let held = driven.store.load(&driven.run_id).unwrap().len();
     let payload = json!({"effect_id": "effect", "attempt_id": "attempt", "error": 7});
     let refused = driven.append(EventType::EffectFailed, payload, Some("attempt".into()));

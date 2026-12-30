@@ -24,6 +24,7 @@ pub enum Kind {
     OpencodeSession,
     QoderSession,
     GrokSession,
+    MuseSession,
     VibeSession,
     None,
 }
@@ -39,6 +40,7 @@ impl Kind {
             Kind::OpencodeSession => brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND,
             Kind::QoderSession => brokkr_core::seat::QODER_TRANSCRIPT_KIND,
             Kind::GrokSession => brokkr_core::seat::GROK_TRANSCRIPT_KIND,
+            Kind::MuseSession => brokkr_core::seat::MUSE_TRANSCRIPT_KIND,
             Kind::VibeSession => brokkr_core::seat::VIBE_TRANSCRIPT_KIND,
             Kind::None => "none",
         }

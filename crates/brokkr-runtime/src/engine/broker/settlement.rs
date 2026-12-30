@@ -242,7 +242,7 @@ impl Engine {
         attempt: &str,
         ran: Result<(), EngineError>,
     ) -> Result<(), EngineError> {
-        let held = self.held.take();
+        let held = self.attempt.held.take();
         // A checkpoint error can interrupt an unreserved panel before its
         // reports reach private-store promotion. Without a lease, that error
         // leaves child cleanup unproven.
@@ -266,7 +266,7 @@ impl Engine {
     /// returned to its caller, so a probe that answered still answers and
     /// one that ended without an answer still parks.
     pub(in crate::engine) fn settle_probe<T>(&mut self, ran: T) -> Result<T, EngineError> {
-        let held = self.held.take();
+        let held = self.attempt.held.take();
         let unproven = held.as_ref().is_some_and(|h| h.unproven);
         self.settle_leftover_private_git(unproven, None);
         let Some(held) = held else {

@@ -163,20 +163,6 @@ type Append = fn(
     Option<String>,
 ) -> Result<Chain, StoreError>;
 
-/// An attempt's terminal event that a peer's lock kept out of the journal
-/// through all [`SETTLING_PATIENCES`]. The engine carries it to its lawful
-/// end, whose window is spent on this real outcome rather than on an
-/// indeterminate naming the lock.
-pub(super) struct HeldOutcome {
-    pub(super) event_type: EventType,
-    pub(super) payload: Value,
-    pub(super) attempt_id: Option<String>,
-    pub(super) stderr: Option<String>,
-    /// Site labels that ran past acceptance in a composite attempt (sequence
-    /// steps or panel members); empty for single-driver seats.
-    pub(super) executed_sites: Vec<String>,
-}
-
 /// Why a site's checkpoints stop being journaled: the seat-record fence
 /// refused one (decision 0034, ruling 6), or the engine refused the call
 /// one observed (CC1). Either fails the attempt in its own words.
@@ -680,55 +666,3 @@ pub(super) fn carry_settled(
 
 #[cfg(test)]
 mod tests;
-
-/// Classification of how a contended drive turn should settle an in-flight
-/// attempt or park the run (`#288`, decision 0135).
-pub(super) enum ContentionStep {
-    LandHeld {
-        held: HeldOutcome,
-        effect_id: String,
-        attempt_id: String,
-        seat: String,
-    },
-    SettleIndeterminate {
-        attempt_id: String,
-        payload: Value,
-    },
-    ReadyToPark,
-    Unparkable,
-}
-
-impl ContentionStep {
-    /// Decide the recovery step for a contended drive turn given the latest
-    /// folded `state`, any `held` terminal outcome, and the formatted `reason`.
-    pub(super) fn decide(
-        state: &brokkr_core::fold::RunState,
-        held: Option<HeldOutcome>,
-        reason: &str,
-    ) -> Self {
-        match &state.run {
-            brokkr_core::fold::Run::Running(brokkr_core::fold::Cursor::EffectInFlight {
-                effect_id,
-                attempt_id,
-                seat,
-                ..
-            }) => match held.filter(|h| h.attempt_id.as_ref() == Some(attempt_id)) {
-                Some(held) => Self::LandHeld {
-                    held,
-                    effect_id: effect_id.clone(),
-                    attempt_id: attempt_id.clone(),
-                    seat: seat.clone(),
-                },
-                None => Self::SettleIndeterminate {
-                    attempt_id: attempt_id.clone(),
-                    payload: super::payloads::effect_indeterminate(effect_id, attempt_id, reason),
-                },
-            },
-            brokkr_core::fold::Run::Running(
-                brokkr_core::fold::Cursor::Park { .. }
-                | brokkr_core::fold::Cursor::ExecuteEffect { .. },
-            ) => Self::ReadyToPark,
-            _ => Self::Unparkable,
-        }
-    }
-}

@@ -17,8 +17,8 @@ use super::{
     RunStarter,
 };
 use crate::{
-    Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation, HeldProbe,
-    LiftGrant, LiftId, NewEntry, NewLiftGrant, ProbeHold, QueueEntry, RoundAppend, Seen,
+    Arrival, Attribution, Cooldown, CooldownRound, Disposal, EffectLifts, EntryId, Generation,
+    HeldProbe, LiftGrant, LiftId, NewEntry, NewLiftGrant, ProbeHold, QueueEntry, RoundAppend, Seen,
     StartRefusal, StoreError,
 };
 
@@ -32,6 +32,10 @@ fn deref_port<T: ?Sized>(inner: &T) -> &T {
 macro_rules! forward_event_log {
     ($($wrapper:tt)+) => {
         impl<T: EventLog + ?Sized> EventLog for $($wrapper)+ {
+            fn subscriber(&self) -> Option<super::subscription::Subscribe> {
+                (**self).subscriber()
+            }
+
             fn store_identity(&self) -> PortStoreIdentity {
                 (**self).store_identity()
             }
@@ -95,6 +99,20 @@ macro_rules! forward_event_log {
                 (**self).import_run_stream(run_id, manifest, envelopes)
             }
 
+            fn adopt_run_stream(
+                &self,
+                run_id: &str,
+                manifest: &super::AdoptionManifest,
+                envelopes: &[EventEnvelope],
+                arrival: &Arrival,
+            ) -> Result<(), StoreError> {
+                (**self).adopt_run_stream(run_id, manifest, envelopes, arrival)
+            }
+
+            fn arrival(&self, run_id: &str) -> Result<Option<Arrival>, StoreError> {
+                (**self).arrival(run_id)
+            }
+
             fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
                 (**self).head(run_id)
             }
@@ -125,6 +143,22 @@ macro_rules! forward_event_log {
 
             fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
                 (**self).run_claim_lease(run_id)
+            }
+
+            fn list_active_run_ids(&self) -> Result<Vec<String>, StoreError> {
+                (**self).list_active_run_ids()
+            }
+
+            fn find_run_by_claim_lease(&self, lease: &str) -> Result<Vec<String>, StoreError> {
+                (**self).find_run_by_claim_lease(lease)
+            }
+
+            fn run_ids_after(
+                &self,
+                after: &str,
+                limit: NonZeroU32,
+            ) -> Result<(Vec<String>, u64), StoreError> {
+                (**self).run_ids_after(after, limit)
             }
 
             fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
@@ -210,6 +244,10 @@ macro_rules! forward_coordination_store {
 
             fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
                 (**self).enqueue(entry, now)
+            }
+
+            fn list_active_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+                (**self).list_active_queue()
             }
 
             fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
@@ -427,8 +465,15 @@ macro_rules! forward_coordination_store {
                 )
             }
 
-            fn fenced_append_handles_cooldown_lock(&self) -> bool {
-                (**self).fenced_append_handles_cooldown_lock()
+            fn append_fenced_checked(
+                &self,
+                log: &dyn EventLog,
+                clear: (&str, &[(&str, &str)], OffsetDateTime),
+                load_pending: PendingEvents<'_>,
+                check_lock: CooldownLockCheck<'_>,
+                append: ClearAppend<'_>,
+            ) -> Result<EventEnvelope, StoreError> {
+                (**self).append_fenced_checked(log, clear, load_pending, check_lock, append)
             }
 
             fn queue_latch(
@@ -544,6 +589,11 @@ macro_rules! forward_coordination_store {
                 writer_id: &str,
             ) -> Result<(), StoreError> {
                 (**self).clear_cooldown_pending_writer(run_id, writer_id)
+            }
+
+            #[doc(hidden)]
+            fn may_hold_cooldown_append_lock(&self) -> bool {
+                (**self).may_hold_cooldown_append_lock()
             }
 
             fn lock_cooldown_append(&self) -> Result<Option<super::PortLock>, StoreError> {

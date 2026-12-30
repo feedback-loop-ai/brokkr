@@ -9,7 +9,6 @@ use super::tests::{
 use super::*;
 use brokkr_core::fold::{Cursor, ParkReason, Run, RunState, Status};
 use brokkr_view::{Quarantine, ResidualFinding};
-use ratatui::backend::TestBackend;
 use serde_json::{json, Value};
 
 /// Two days before the fixture clock: a run the fleet folds away.
@@ -547,7 +546,7 @@ fn the_focused_fleet_pane_wears_the_bold_border() {
 #[test]
 fn the_shell_tells_the_keys_how_wide_its_frame_was() {
     let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut terminal = Terminal::new(TestBackend::new(DASHBOARD_FROM, 30)).unwrap();
+    let mut terminal = test_terminal(DASHBOARD_FROM, 30);
     // The fleet opens on its first row (#503); one `Down` is the second.
     script(&[Key::Down, Key::Tab, Key::Quit]);
     let mut source = |_: Ask| Ok(Some(fleet_to_act_on()));
@@ -563,7 +562,7 @@ fn the_shell_tells_the_keys_how_wide_its_frame_was() {
 #[test]
 fn the_first_wide_frame_and_its_footer_agree_on_the_detail_pane() {
     let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut terminal = Terminal::new(TestBackend::new(DASHBOARD_FROM, 30)).unwrap();
+    let mut terminal = test_terminal(DASHBOARD_FROM, 30);
     script(&[]);
     let mut source = |_: Ask| Ok(Some(fleet_to_act_on()));
     let mut tui = Tui::new(None);
@@ -669,7 +668,7 @@ fn the_fleet_reads_its_selection_from_the_top_after_a_run() {
 /// pressed, and the state it leaves.
 pub(super) fn opened_on(views: fn() -> Views, width: u16, height: u16) -> (Tui, String) {
     let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut terminal = test_terminal(width, height);
     script(&[]);
     let mut tui = Tui::new(None);
     let mut source = |_: Ask| Ok(Some(views()));

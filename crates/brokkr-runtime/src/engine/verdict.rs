@@ -59,6 +59,7 @@ impl Engine {
     fn covered_of(&self, effect_id: &str, covering: Covering) -> Option<Value> {
         let head = self.observed_head_of(effect_id)?;
         let dirty = self
+            .attempt
             .active_gate_read
             .as_ref()
             .map_or(DIRTY_UNTIL_THE_TREE_CHECK, |active| active.worktree_dirty);
@@ -88,7 +89,7 @@ impl Engine {
         let checked = match step {
             true => self
                 .observed_head_of(effect_id)
-                .filter(|_| self.spans.protected),
+                .filter(|_| self.attempt.spans.protected),
             false => self.checked_head_of(effect_id),
         };
         if let Some(head) = checked {
@@ -104,7 +105,7 @@ impl Engine {
     /// checkpoint journals the head its span accepted.
     pub(super) fn stamp_step_covered(&self, effect_id: &str, mut result: Value) -> Value {
         if let Some(result) = result.as_object_mut() {
-            result.extend(self.stamps(effect_id, self.covering, true));
+            result.extend(self.stamps(effect_id, self.attempt.covering, true));
         }
         result
     }
@@ -120,10 +121,10 @@ impl Engine {
             event_type,
             EventType::EffectSucceeded | EventType::EffectFailed | EventType::EffectIndeterminate
         );
-        let covering = terminal.then(|| self.covering.take()).flatten();
+        let covering = terminal.then(|| self.attempt.covering.take()).flatten();
         if event_type != EventType::EffectSucceeded {
             if terminal {
-                self.active_gate_read = None;
+                self.attempt.active_gate_read = None;
             }
             return payload;
         }
@@ -133,7 +134,7 @@ impl Engine {
         brokkr_core::findings::stamp_authored(&mut payload);
         let effect_id = payload.get("effect_id").and_then(Value::as_str);
         let stamps = effect_id.map(|effect_id| self.stamps(effect_id, covering, false));
-        let active = self.active_gate_read.take();
+        let active = self.attempt.active_gate_read.take();
         let result = payload.get_mut("result").and_then(Value::as_object_mut);
         if let (Some(stamps), Some(result)) = (stamps, result) {
             result.extend(stamps);

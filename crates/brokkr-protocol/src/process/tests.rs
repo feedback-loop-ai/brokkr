@@ -120,6 +120,29 @@ fn capabilities() -> String {
 }
 
 #[test]
+fn vibe_refuses_an_input_that_cannot_bind_a_stage_before_start() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = format!("read -r line; echo '{}'; read -r line", capabilities());
+    std::fs::write(dir.path().join("driver"), script).unwrap();
+    let argv = ["sh", "driver", "vibe"].map(str::to_owned);
+    let driver = spawned(&argv, dir.path(), Some(Duration::from_secs(5)));
+    let report = driver.run_attempt(
+        "test",
+        "effect",
+        "attempt",
+        "seat",
+        serde_json::Value::Null,
+        |_| {},
+    );
+    assert_eq!(
+        report.outcome,
+        crate::AttemptOutcome::Failed {
+            error: "could not prepare Vibe launch directory: invalid input parameter".into(),
+        }
+    );
+}
+
+#[test]
 fn spawn_refuses_empty_and_missing_commands() {
     assert!(matches!(
         DriverProcess::spawn(&[], std::path::Path::new("."), None, &SpawnEnv::Inherit),

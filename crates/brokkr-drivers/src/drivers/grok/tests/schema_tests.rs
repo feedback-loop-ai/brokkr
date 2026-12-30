@@ -404,6 +404,22 @@ const EXCLUDED_RECORDINGS: &[(&str, &str)] = &[
         "level 3 kill-semantics probe, not a boxed seat turn",
     ),
     (
+        "l3-rejoin-cold",
+        "kept -s lab probe with positional prompt, -p and --no-plan",
+    ),
+    (
+        "l3-rejoin-warm",
+        "kept -r lab probe with positional prompt, -p and --no-plan",
+    ),
+    (
+        "l3-rejoin-native-denied",
+        "resumed native refusal probe with -p and --no-plan",
+    ),
+    (
+        "l3-rejoin-bad-mcp",
+        "resumed broken-server probe with -p and --no-plan",
+    ),
+    (
         "l3-killed-pid",
         "level 3 kill-semantics probe, not a boxed seat turn",
     ),

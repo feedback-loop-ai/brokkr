@@ -43,7 +43,7 @@ fn unknown_pi_session_is_retracted_and_no_longer_offered() {
             driver: AdapterKind::Pi,
             kind: PI_TRANSCRIPT_KIND,
             id: "00000000-0000-4000-8000-000000000000",
-            version: "1.9.0",
+            version: "1.10.0",
             pin: ["--model", "deepseek/deepseek-flash", "--thinking", "off"],
             binary_override: "BROKKR_PI_BIN",
             diagnostic: "pi did not find the offered session",
@@ -63,7 +63,7 @@ fn unknown_opencode_session_declines_and_the_cold_root_replaces_it() {
             driver: AdapterKind::Opencode,
             kind: OPENCODE_TRANSCRIPT_KIND,
             id: "ses_missing",
-            version: "2.5.1",
+            version: "2.6.4",
             pin: ["-m", "deepseek/deepseek-flash", "--variant", "low"],
             binary_override: "BROKKR_OPENCODE_BIN",
             diagnostic: "opencode export does not contain the recorded pre-turn history",
@@ -83,7 +83,7 @@ fn post_turn_opencode_history_decline_retracts_root_so_next_offer_is_cold() {
             driver: AdapterKind::Opencode,
             kind: OPENCODE_TRANSCRIPT_KIND,
             id: "ses_missing",
-            version: "2.5.1",
+            version: "2.6.4",
             pin: ["-m", "deepseek/deepseek-flash", "--variant", "low"],
             binary_override: "BROKKR_OPENCODE_BIN",
             diagnostic: "opencode export does not contain the recorded pre-turn history",
@@ -110,7 +110,8 @@ impl Harness {
             let mut identity = json!({
                 "id": self.id, "version": 3, "timestamp": "2026-01-01T00:00:00Z", "cwd": work,
             });
-            fs::write(home.join(".brokkr-identity"), format!("{identity}\n")).unwrap();
+            let marker = json!({"header": identity, "boxed": false});
+            fs::write(home.join(".brokkr-identity"), format!("{marker}\n")).unwrap();
             identity["type"] = json!("session");
             fs::write(home.join(&locator), format!("{identity}\n")).unwrap();
         } else {
@@ -149,7 +150,9 @@ impl Harness {
         } else {
             empty
         };
-        fs::write(home.join("sessions.db"), initial_db.to_string()).unwrap();
+        let database = home.join("sessions.db");
+        fs::write(&database, initial_db.to_string()).unwrap();
+        fs::set_permissions(database, fs::Permissions::from_mode(0o600)).unwrap();
     }
 
     fn unknown_binary(&self, work: &Path) -> std::path::PathBuf {
@@ -173,7 +176,7 @@ impl Harness {
                     r#"#!/bin/sh
 set -eu
 case "$1" in
---version) printf 'opencode v2.5.1\n' ;;
+--version) printf 'opencode v2.6.4\n' ;;
 session) cat "$OPENCODE_DB" ;;
 run)
 {run_body}

@@ -4,14 +4,15 @@
 //! Every operation here is strictly read-only: no files, directories,
 //! `-wal`/`-shm` sidecars, or PostgreSQL DDL/write statements are ever issued.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::Result;
+use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::ending::closing;
-use brokkr_core::fold::{fold, RunState};
+use brokkr_core::fold::fold;
 use brokkr_core::EventEnvelope;
 use brokkr_store::ports::{
     normalize_storage_path, reject_symlink_path, CoordinationStore, EventLog, FsEventLog, KeptAsk,
@@ -22,8 +23,7 @@ use brokkr_store::StoreError;
 use brokkr_store_http::{Endpoint, HttpStore};
 use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use brokkr_view::{
-    Cooling, Cursor, Paged, Quarantine, Refusal, RunEntry, RunRow, RunView, RunsView, WaitFact,
-    Waits,
+    summary_row, Cooling, Cursor, Paged, Quarantine, Refusal, RunEntry, RunRow, RunsView, WaitFact,
 };
 use thiserror::Error;
 
@@ -31,7 +31,6 @@ use super::{connect_pg, http, pg_label, FsStorePaths, StoreTarget};
 use crate::exit::Exit;
 use crate::fleet::{cooling_rows, Filter, PAGE_ROWS};
 use crate::render::{self, Style};
-use crate::selector::{self, RunRef};
 
 /// Non-SQLite backend target routed through decoupled storage ports.
 pub(crate) enum PortTarget<'a> {
@@ -59,18 +58,22 @@ pub(crate) fn maybe_runs_port(
     (store, db, secrets_file): (Option<&str>, Option<std::path::PathBuf>, Option<&Path>),
     ask: PortRunsAsk<'_>,
 ) -> Result<Result<ExitCode, Option<std::path::PathBuf>>> {
-    let target =
-        StoreTarget::explicit_from_env(store, db.as_deref(), realms.is_some()).transpose()?;
-    let port = match &target {
-        Some(StoreTarget::Sqlite(path)) => return Ok(Err(Some(path.clone()))),
-        Some(StoreTarget::Fs(dir)) => PortTarget::Fs(dir),
-        Some(StoreTarget::Postgres(cfg)) => PortTarget::Postgres(cfg),
-        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace, secrets_file),
-        None => return Ok(Err(db)),
-    };
-    crate::validate_realms(workspace, realms)?;
-    runs(port, ask, &Style::detect(), &mut std::io::stdout().lock()).map(Ok)
+    match selection::source(workspace, realms, store, db, secrets_file)? {
+        Source::Sqlite(journal) => Ok(Err(journal.db)),
+        Source::Port(backend) => runs_on(
+            &backend.0,
+            ask,
+            &Style::detect(),
+            &mut std::io::stdout().lock(),
+        )
+        .map(Ok),
+    }
 }
+
+mod selection;
+#[cfg(test)]
+pub(crate) use selection::inspect_load;
+pub(crate) use selection::{refused, PortReader, PortWindow, Source};
 
 /// Typed refusal returned by the port backend adapters (`fs:<dir>` and
 /// `postgres://`), preserving underlying [`PgError`] and [`StoreError`] sources
@@ -106,16 +109,12 @@ pub(crate) enum PortReadError {
         #[source]
         source: StoreError,
     },
+    #[error("runs list: the journal changed during all {PAGE_ATTEMPTS} attempts to read a page")]
+    PageChanged,
     #[error(transparent)]
     Http(#[from] http::ClientError),
-    #[error(transparent)]
+    #[error("{0}")]
     Store(#[from] StoreError),
-}
-
-#[derive(Clone, Copy)]
-enum OrderPolicy {
-    PreserveSplitOrder,
-    RunIdTieBreak,
 }
 
 struct ListedPortRun {
@@ -153,7 +152,7 @@ impl FsReadBackend {
         Ok(Self { paths, log })
     }
 
-    fn list_runs(&self) -> Result<Vec<ListedPortRun>, PortReadError> {
+    fn headers(&self) -> Result<BTreeMap<String, StoredProjectionRun>, PortReadError> {
         let projected = if reject_symlink_path(&self.paths.index)?.is_some() {
             match SqliteProjectionStore::list_run_headers_read_only(&self.paths.index) {
                 Ok(headers) => headers,
@@ -163,14 +162,7 @@ impl FsReadBackend {
         } else {
             Vec::new()
         };
-        let run_ids = self.log.list_run_dirs()?;
-        reconcile_runs(
-            &self.log,
-            run_ids,
-            projected,
-            OrderPolicy::PreserveSplitOrder,
-        )
-        .map_err(PortReadError::Store)
+        Ok(projected.into_iter().collect())
     }
 
     fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
@@ -178,6 +170,51 @@ impl FsReadBackend {
             .paths
             .read_queue(|queue| SqliteCoordinationStore::active_cooldowns_read_only(queue, now))?;
         Ok(cooling_rows(rows))
+    }
+}
+
+const PAGE_ATTEMPTS: usize = 3;
+
+/// A head comes from the fold or the actual stream, never the displayed
+/// sequence (which may be absent on a quarantined run).
+#[derive(PartialEq, Eq)]
+enum Head {
+    Folded((u64, String)),
+    Unreadable,
+}
+
+struct VersionedRow {
+    row: RunRow,
+    head: Head,
+}
+
+impl VersionedRow {
+    fn from_log(run: &ListedPortRun, cooling: &[Cooling]) -> Self {
+        let head = match (&run.load_error, run.events.last()) {
+            (Some(_), _) => Head::Unreadable,
+            (None, None) => Head::Folded((0, ZERO_HASH.to_owned())),
+            (None, Some(event)) => Head::Folded((event.seq, event.event_hash.clone())),
+        };
+        Self {
+            row: build_run_row(run, cooling),
+            head,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Candidates {
+    rows: Vec<RunRow>,
+    heads: BTreeMap<String, Head>,
+    running: Vec<String>,
+    brief: BTreeSet<String>,
+    read_separately: bool,
+}
+
+impl Candidates {
+    fn push(&mut self, read: VersionedRow) {
+        self.heads.insert(read.row.run_id.clone(), read.head);
+        self.rows.push(read.row);
     }
 }
 
@@ -261,13 +298,29 @@ impl PortBackend {
         }
     }
 
-    fn list_runs(&self) -> Result<Vec<ListedPortRun>, PortReadError> {
-        match self {
-            Self::Fs(fs) => fs.list_runs(),
-            Self::Postgres { .. } | Self::Http { .. } => {
-                pg_list_runs(self.event_log()).map_err(|err| self.wrap_store_err(err))
-            }
+    /// Reconcile unindexed runs one at a time. Neither the fleet nor
+    /// latest retains every run's stream while reading the next.
+    fn visit_runs(
+        &self,
+        mut visit: impl FnMut(ListedPortRun) -> Result<(), PortReadError>,
+    ) -> Result<(), PortReadError> {
+        let headers = match self {
+            Self::Fs(fs) => fs.headers()?,
+            Self::Postgres { .. } | Self::Http { .. } => BTreeMap::new(),
+        };
+        for id in self.list_run_ids()? {
+            let header = headers.get(&id);
+            visit(self.listed(id, header)?)?;
         }
+        Ok(())
+    }
+
+    fn listed(
+        &self,
+        id: String,
+        header: Option<&StoredProjectionRun>,
+    ) -> Result<ListedPortRun, PortReadError> {
+        listed_from_log(self.event_log(), id, header).map_err(|err| self.wrap_store_err(err))
     }
 
     fn projections(&self) -> Option<&dyn ProjectionStore> {
@@ -288,43 +341,46 @@ impl PortBackend {
         listed.map_err(|err| self.wrap_store_err(err))
     }
 
-    /// Every run's row: each whole where `whole`, else in brief but for the
-    /// running ones, whose standing waits on what only the whole carries.
-    fn kept_rows(
-        &self,
-        whole: bool,
-        cooling: &[Cooling],
-    ) -> Result<Option<Vec<RunRow>>, PortReadError> {
-        let ask = match whole {
-            true => KeptAsk::Whole,
-            false => KeptAsk::Rows,
-        };
+    /// One kept-row query selects the heads, including those of running
+    /// runs whose standing needs their whole values before filtering.
+    fn candidates(&self, every: bool, cooling: &[Cooling]) -> Result<Candidates, PortReadError> {
+        let mut found = Candidates::default();
+        let ask = if every { KeptAsk::Whole } else { KeptAsk::Rows };
         let Some(listed) = self.kept(&ask)? else {
-            return Ok(None);
+            self.visit_runs(|run| {
+                found.push(VersionedRow::from_log(&run, cooling));
+                Ok(())
+            })?;
+            found.read_separately = self.projections().is_some();
+            return Ok(found);
         };
-        let mut rows = Vec::with_capacity(listed.len());
-        let mut running = Vec::new();
         for run in listed {
             match run.kept {
-                Some(KeptRow::Row(row)) if row.lane_running => running.push(run.run_id),
-                Some(KeptRow::Row(row)) => rows.push(brokkr_view::summary_row(
-                    &row,
-                    None,
-                    &WaitFact::NoWait,
-                    cooling,
-                )),
-                kept => rows.push(self.whole_row(&run.run_id, kept, cooling)?),
+                Some(KeptRow::Row(row)) => {
+                    if row.lane_running {
+                        found.running.push(run.run_id.clone());
+                    } else {
+                        let brief = summary_row(&row, None, &WaitFact::NoWait, cooling);
+                        found.brief.insert(brief.run_id.clone());
+                        found.rows.push(brief);
+                    }
+                    found.heads.insert(run.run_id, Head::Folded(row.folded));
+                }
+                kept => {
+                    found.read_separately |= kept.is_none();
+                    found.push(self.whole_row(&run.run_id, kept, cooling)?);
+                }
             }
         }
-        rows.extend(self.whole_rows(running, cooling)?);
-        Ok(Some(rows))
+        Ok(found)
     }
 
-    /// The row of each of `run_ids`, in their order, with its whole values. A
-    /// run nothing is kept of any more is read as any other behind its head.
+    /// Both running-row expansion and final hydration must read exactly
+    /// the selected heads. A missing run differs from a missing projection.
     fn whole_rows(
         &self,
         run_ids: Vec<String>,
+        heads: &BTreeMap<String, Head>,
         cooling: &[Cooling],
     ) -> Result<Vec<RunRow>, PortReadError> {
         if run_ids.is_empty() {
@@ -333,11 +389,16 @@ impl PortBackend {
         let listed = self.kept(&KeptAsk::WholeOf(run_ids.clone()))?;
         let listed = listed.unwrap_or_default().into_iter();
         let mut kept: BTreeMap<_, _> = listed.map(|run| (run.run_id, run.kept)).collect();
-        let whole = |run_id: &String| {
-            let kept = kept.remove(run_id).flatten();
-            self.whole_row(run_id, kept, cooling)
+        let whole = |run_id: String| {
+            let kept = kept.remove(&run_id).ok_or(PortReadError::PageChanged)?;
+            let read = self.whole_row(&run_id, kept, cooling)?;
+            let selected = (&run_id, heads.get(&run_id));
+            if selected != (&read.row.run_id, Some(&read.head)) {
+                return Err(PortReadError::PageChanged);
+            }
+            Ok(read.row)
         };
-        run_ids.iter().map(whole).collect()
+        run_ids.into_iter().map(whole).collect()
     }
 
     /// `run_id`'s row with its whole values: from what is `kept` of it, from
@@ -348,11 +409,11 @@ impl PortBackend {
         run_id: &str,
         kept: Option<KeptRow>,
         cooling: &[Cooling],
-    ) -> Result<RunRow, PortReadError> {
+    ) -> Result<VersionedRow, PortReadError> {
         let wrap = |err| self.wrap_store_err(err);
         let kept = match kept {
             Some(KeptRow::Whole(kept)) => Some(*kept),
-            Some(KeptRow::Row(_)) | None => {
+            Some(KeptRow::Row(_) | KeptRow::Fleet(..) | KeptRow::Head(..)) | None => {
                 let folded = self.projections().map(|store| store.catch_up_run(run_id));
                 let folded = split_quarantinable(folded.transpose()).map_err(wrap)?;
                 folded.ok().flatten().flatten()
@@ -361,10 +422,13 @@ impl PortBackend {
         if let Some(kept) = kept {
             let waits = WaitFact::of(kept.head.as_ref());
             let whole = Some(&kept.whole);
-            return Ok(brokkr_view::summary_row(&kept.row, whole, &waits, cooling));
+            return Ok(VersionedRow {
+                row: summary_row(&kept.row, whole, &waits, cooling),
+                head: Head::Folded(kept.row.folded),
+            });
         }
-        let read = listed_from_log(self.event_log(), run_id.to_string(), None).map_err(wrap)?;
-        Ok(build_run_row(&read, cooling))
+        let read = self.listed(run_id.to_string(), None)?;
+        Ok(VersionedRow::from_log(&read, cooling))
     }
 
     fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
@@ -380,15 +444,10 @@ impl PortBackend {
     }
 }
 
-fn pg_list_runs(store: &dyn EventLog) -> Result<Vec<ListedPortRun>, StoreError> {
-    let run_ids = store.list_run_ids()?;
-    reconcile_runs(store, run_ids, Vec::new(), OrderPolicy::RunIdTieBreak)
-}
-
 /// Distinguish per-run stored-data/corruption errors (surfaced as quarantine
 /// rows in `runs`) from backend/transport/security/contention failures (which
 /// must abort the command).
-pub(super) fn is_quarantinable_run_error(err: &StoreError) -> bool {
+pub(crate) fn is_quarantinable_run_error(err: &StoreError) -> bool {
     match err {
         StoreError::Damaged { .. }
         | StoreError::Unparsed { .. }
@@ -445,40 +504,6 @@ fn split_quarantinable<T>(res: Result<T, StoreError>) -> Result<Result<T, StoreE
         Err(err) if is_quarantinable_run_error(&err) => Ok(Err(err)),
         Err(err) => Err(err),
     }
-}
-
-/// Reconcile authoritative event-log runs against optional projection headers,
-/// always validating manifests, metadata, and streams against [`EventLog`] so
-/// stale projected headers or corrupt files are never silently trusted, while
-/// tie-breaking deterministically by `(list_order, run_id)` on `fs:<dir>`
-/// (invariant across live projection and `reindex`, decision 0128 R4) and by
-/// `run_id` on `postgres://` (R5).
-fn reconcile_runs(
-    log: &dyn EventLog,
-    run_ids: Vec<String>,
-    projected: Vec<(String, StoredProjectionRun)>,
-    order_policy: OrderPolicy,
-) -> Result<Vec<ListedPortRun>, StoreError> {
-    let projected_by_id: BTreeMap<String, StoredProjectionRun> = projected.into_iter().collect();
-    let mut rows = Vec::with_capacity(run_ids.len());
-    for run_id in run_ids {
-        let proj = projected_by_id.get(&run_id);
-        rows.push(listed_from_log(log, run_id, proj)?);
-    }
-    rows.sort_by(|a, b| match order_policy {
-        OrderPolicy::PreserveSplitOrder => a
-            .created_at
-            .cmp(&b.created_at)
-            .then_with(|| {
-                (a.list_order.is_none(), a.list_order).cmp(&(b.list_order.is_none(), b.list_order))
-            })
-            .then_with(|| a.run_id.cmp(&b.run_id)),
-        OrderPolicy::RunIdTieBreak => a
-            .created_at
-            .cmp(&b.created_at)
-            .then_with(|| a.run_id.cmp(&b.run_id)),
-    });
-    Ok(rows)
 }
 
 fn listed_from_log(
@@ -571,6 +596,7 @@ fn build_run_row(listed: &ListedPortRun, cooling: &[Cooling]) -> RunRow {
 }
 
 /// `brokkr runs` over an `fs:<dir>` or `postgres://` backend.
+#[cfg(test)]
 pub(crate) fn runs(
     target: PortTarget<'_>,
     ask: PortRunsAsk<'_>,
@@ -616,7 +642,14 @@ fn runs_on(
     }
     let cooling = backend.cooling(ask.now)?;
     let every = ask.limit.is_none() && ask.after.is_none();
-    let (page, limit) = listed_page(backend, &ask, every, &cooling)?;
+    let limit = ask.limit.map_or(PAGE_ROWS, |n| n as usize);
+    let request = PageAsk {
+        after: ask.after,
+        now: ask.now,
+        limit,
+        keep: &|row| ask.filter.keeps(row),
+    };
+    let (page, _) = listed_page(backend, &request, every, &cooling)?;
     if every {
         let view = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
         write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
@@ -626,38 +659,80 @@ fn runs_on(
     Ok(Exit::Completed.into())
 }
 
-/// The rows `ask` lists, in the page's order, and the page's limit. A listing
-/// of `every` run reads each whole; a page is ordered and filtered by the
-/// rows, and only the runs it lists are read whole.
+struct PageAsk<'a> {
+    after: Option<&'a Cursor>,
+    now: &'a str,
+    limit: usize,
+    keep: &'a dyn Fn(&RunRow) -> bool,
+}
+
+/// Discard the entire attempt on movement, including the filter, order,
+/// lookahead and cursor. A run can also disappear during an event read.
 fn listed_page(
     backend: &PortBackend,
-    ask: &PortRunsAsk<'_>,
+    ask: &PageAsk<'_>,
     every: bool,
     cooling: &[Cooling],
-) -> Result<(brokkr_view::Page, usize), PortReadError> {
-    let (mut all_rows, brief) = match backend.kept_rows(every, cooling)? {
-        Some(rows) => (rows, !every),
-        None => {
-            let listed = backend.list_runs()?;
-            let row = |run| build_run_row(run, cooling);
-            (listed.iter().map(row).collect(), false)
+) -> Result<(brokkr_view::Page, Option<Cursor>), PortReadError> {
+    if backend.projections().is_none() {
+        return read_page(backend, ask, every, cooling);
+    }
+    for _ in 0..PAGE_ATTEMPTS {
+        match read_page(backend, ask, every, cooling) {
+            Err(
+                PortReadError::PageChanged
+                | PortReadError::Store(StoreError::RunNotFound(_))
+                | PortReadError::PostgresStore {
+                    source: StoreError::RunNotFound(_),
+                    ..
+                },
+            ) => {}
+            result => return result,
         }
+    }
+    Err(PortReadError::PageChanged)
+}
+
+fn read_page(
+    backend: &PortBackend,
+    ask: &PageAsk<'_>,
+    every: bool,
+    cooling: &[Cooling],
+) -> Result<(brokkr_view::Page, Option<Cursor>), PortReadError> {
+    let found = backend.candidates(every, cooling)?;
+    // A single stream supplies one whole row. Bracket that read with
+    // matching ID lists so an append need not stop for us to list it.
+    // Across multiple streams, matching append-only heads also establish
+    // a common instant between passes, including runs outside the page.
+    let changed = match (found.read_separately, found.heads.len()) {
+        (false, _) => false,
+        (true, 1) => backend.list_run_ids()?.iter().ne(found.heads.keys()),
+        (true, _) => found.heads != backend.candidates(every, cooling)?.heads,
     };
-    all_rows.retain(|row| ask.filter.keeps(row));
+    if changed {
+        return Err(PortReadError::PageChanged);
+    }
+    let mut all_rows = found.rows;
+    all_rows.extend(backend.whole_rows(found.running, &found.heads, cooling)?);
+    all_rows.retain(ask.keep);
     all_rows.sort_by(|a, b| b.place().cmp(&a.place()));
     let limit = match every {
         true => all_rows.len(),
-        false => ask.limit.map_or(PAGE_ROWS, |n| n as usize),
+        false => ask.limit,
     };
-    let mut page = page_rows(&all_rows, ask.after, limit, ask.now);
-    if brief {
-        let run_ids = page.rows.iter().map(|(_, row)| row.run_id.clone());
-        let whole = backend.whole_rows(run_ids.collect(), cooling)?;
-        for ((_, row), read) in page.rows.iter_mut().zip(whole) {
-            *row = read;
-        }
+    let (mut page, ahead) = page_rows(&all_rows, ask.after, limit, ask.now);
+    // Running rows and stream reads already supplied their whole values.
+    let (ids, slots): (Vec<_>, Vec<_>) = page
+        .rows
+        .iter_mut()
+        .filter(|(_, row)| found.brief.contains(&row.run_id))
+        .map(|(_, row)| (row.run_id.clone(), row))
+        .unzip();
+    let whole = backend.whole_rows(ids, &found.heads, cooling)?;
+    for (row, read) in slots.into_iter().zip(whole) {
+        *row = read;
     }
-    Ok((page, limit))
+    Ok((page, ahead))
 }
 
 fn write_paged_runs(
@@ -710,8 +785,8 @@ fn page_rows(
     after: Option<&Cursor>,
     limit: usize,
     now: &str,
-) -> brokkr_view::Page {
-    let Ok((page, _)) = brokkr_view::window(after, (limit, now), 0, |section, place, wanted| {
+) -> (brokkr_view::Page, Option<Cursor>) {
+    let Ok(page) = brokkr_view::window(after, (limit, now), PAGE_ROWS, |section, place, wanted| {
         Ok::<_, std::convert::Infallible>(brokkr_view::section_of_rows(
             rows,
             section,
@@ -721,89 +796,6 @@ fn page_rows(
         ))
     });
     page
-}
-
-fn resolve_latest_run(backend: &PortBackend) -> Result<ListedPortRun> {
-    let mut listed = backend.list_runs()?;
-    if let Some(pos) = listed
-        .iter()
-        .position(|item| item.load_error.is_some() && item.created_at.is_empty())
-    {
-        let unknown = listed.swap_remove(pos);
-        let source = unknown.load_error.expect("matched item carries load_error");
-        return Err(PortReadError::UnreadableLatestCandidate {
-            run_id: unknown.run_id,
-            source,
-        }
-        .into());
-    }
-    let refs: Vec<RunRef<'_>> = listed
-        .iter()
-        .map(|item| RunRef {
-            run_id: &item.run_id,
-            created_at: &item.created_at,
-        })
-        .collect();
-    let run_id = selector::resolve(&refs, selector::LATEST)?;
-    // `selector::resolve` always returns an ID present in `refs` (verified by
-    // `store_target::read_tests::fs_read_surfaces_with_index_queue_paging_and_inspect`).
-    Ok(listed
-        .into_iter()
-        .find(|item| item.run_id == run_id)
-        .expect("resolved run_id exists in listed runs"))
-}
-
-fn resolve_for_inspect(backend: &PortBackend, requested_run: &str) -> Result<ListedPortRun> {
-    if requested_run.is_empty() {
-        return Err(selector::resolve(&[], requested_run)
-            .expect_err("empty selector always refuses as Blank"));
-    }
-    if requested_run == selector::LATEST {
-        return resolve_latest_run(backend);
-    }
-    if let Some(exact) = backend.load_exact_run(requested_run)? {
-        return Ok(exact);
-    }
-    let ids = backend.list_run_ids()?;
-    let refs: Vec<RunRef<'_>> = ids
-        .iter()
-        .map(|run_id| RunRef {
-            run_id,
-            created_at: "",
-        })
-        .collect();
-    let run_id = selector::resolve(&refs, requested_run)?;
-    // A listed directory the store refuses to name (`UnsafeRunId`), or one
-    // that vanished since the listing (`RunNotFound`), is refused as that
-    // typed error, never a panic
-    // (`read_tests::inspect_by_prefix_refuses_an_unsafe_listed_run_dir`).
-    Ok(listed_from_log(backend.event_log(), run_id, None)
-        .map_err(|err| backend.wrap_store_err(err))?)
-}
-
-/// Load and fold a single run from an `fs:<dir>` or `postgres://` backend
-/// for `brokkr runs inspect`.
-pub(crate) fn inspect_load(
-    target: PortTarget<'_>,
-    requested_run: &str,
-    now: &str,
-) -> Result<(RunView, String, RunState, Vec<EventEnvelope>)> {
-    let backend = PortBackend::open_read_only(target)?;
-    let matched = resolve_for_inspect(&backend, requested_run)?;
-    if let Some(err) = matched.load_error {
-        return Err(backend.wrap_store_err(err).into());
-    }
-    let run_id = matched.run_id;
-    let events = matched.events;
-    let state = fold(&events)?;
-    let cooling = backend.cooling(now)?;
-    let waits = Waits::of(&WaitFact::applied(&events, Some(&state)), &cooling);
-    let view = RunView::from_events(&events, Some(&state), waits).with_approvals_at(
-        &events,
-        Some(&state),
-        now,
-    );
-    Ok((view, run_id, state, events))
 }
 
 pub(crate) use super::doctor::{report_doctor, DoctorTarget};

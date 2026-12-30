@@ -173,6 +173,30 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: “Background shells and the 10-minute background wait of a headless run.” The resumed turn makes no process reach claim."
         }
+      },
+      {
+        "invocation": {
+          "resume": "print-work-site-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "grok",
+          "binary": "grok",
+          "version": "1.0.106",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (l3-rejoin-cold and l3-rejoin-warm). Only grok-engine started from the per-turn --agent file in the kept HOME despite hostile project MCP files."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (session-store-l3-rejoin/tool_definitions.json and l3-rejoin-native-denied). Only search_tool and use_tool were offered and use_tool could not invoke run_terminal_command."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Not measured: store reach through the production box and /etc/grok/managed_config.toml remain unmeasured."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/grok-build-1-0.md, Level 3: tool shells run in their own session (setsid) and survive a process-group SIGKILL (l3-killed-kill9-pgrp); the production box or cgroup holds kill and process reach remains unmeasured."
+        }
       }
     ]
   },
@@ -186,7 +210,8 @@
     "transcript": "grok-session",
     "root_session": "grok-session",
     "resume_shape": [
-      "print-work-site"
+      "print-work-site",
+      "print-work-site-boxed"
     ]
   },
   "resume": {
@@ -210,7 +235,30 @@
         "accounting": "docs/evidence/adapters/grok-build-1-0.md, Level 2: l2-resume-colour.ndjson and session-store-l2-colour/usage.json: the resumed stream-json result row reports only the resumed turn's token usage"
       },
       "limitations": [
-        "Measured on Linux with grok 1.0.106 in unboxed headless stream-json mode; boxed rejoin, macOS and session writeback to code.grok.com (features.writeback) remain unmeasured"
+        "Measured on Linux with grok 1.0.106 in unboxed headless stream-json mode; macOS and session writeback to code.grok.com (features.writeback) remain unmeasured"
+      ]
+    },
+    "print-work-site-boxed": {
+      "status": "supported",
+      "identity": {
+        "version": "1.0.106",
+        "applies_to": "1.0.106"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (Linux, grok 1.0.106). l3-rejoin-cold.cmd uses -s and l3-rejoin-warm.cmd uses -r with the same UUID and fresh agent file.",
+        "restrictions": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (l3-rejoin-requests.summary.json and l3-rejoin-native-denied). Only the two gateway tools are exposed. A failed MCP startup is visible in l3-rejoin-bad-mcp.events-tail.jsonl despite exit 0.",
+        "root": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (l3-rejoin-warm.ndjson and session-store-l3-rejoin/events.jsonl). The session_id persists and the second turn appends its own MCP connection and initialization.",
+        "accounting": "docs/evidence/adapters/grok-build-1-0.md, Level 2+3 boxed rejoin (l3-rejoin-warm.ndjson and session-store-l3-rejoin/usage.json). The result reports the second turn alone, 1800 input and 45 output tokens."
+      },
+      "limitations": [
+        "Measured on Linux with grok 1.0.106. macOS, production box store and process reach, and session writeback to code.grok.com remain unmeasured."
       ]
     }
   }

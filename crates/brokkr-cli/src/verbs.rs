@@ -33,6 +33,7 @@ pub(super) mod probe;
 pub(super) mod queue;
 pub(super) mod readouts;
 pub(super) mod reap_sessions;
+pub(super) mod receipt;
 pub(super) mod serve;
 pub(super) mod setup;
 pub(super) mod split;

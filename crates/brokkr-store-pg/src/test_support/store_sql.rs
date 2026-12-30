@@ -9,6 +9,23 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
         db.run_next_order = next;
         return Ok((vec![vec![Some(next.to_string())]], "SELECT 1".into()));
     }
+    if norm == "LISTEN brokkr_journal" {
+        return Ok((vec![], "LISTEN".into()));
+    }
+    if norm.starts_with("INSERT INTO brokkr_arrivals") {
+        db.arrivals
+            .insert(pstr(params, 0).into(), pstr(params, 1).into());
+        return Ok((vec![], "INSERT 0 1".into()));
+    }
+    if norm.starts_with("SELECT a.receipt FROM brokkr_runs") {
+        let id = pstr(params, 0);
+        let rows = db
+            .runs
+            .get(id)
+            .map(|_| vec![vec![db.arrivals.get(id).cloned()]])
+            .unwrap_or_default();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm.starts_with("INSERT INTO brokkr_runs") {
         return exec_insert_run(db, params);
     }
@@ -50,6 +67,12 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
     if norm.starts_with("INSERT INTO brokkr_events") {
         return exec_insert_event(db, norm, params);
     }
+    exec_run_origin(db, norm, params)
+}
+
+/// `brokkr_runs` metadata updates, listings, claim-lease lookups, and
+/// `origin_host` reads/writes.
+fn exec_run_origin(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
     if norm.starts_with("UPDATE brokkr_runs SET created_at") {
         let entry = db.runs.get_mut(pstr(params, 0)).expect("existing run");
         entry.2 = pstr(params, 1).into();
@@ -58,16 +81,31 @@ pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<Strin
         }
         return Ok((vec![], "UPDATE 1".into()));
     }
-    if norm == "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC" {
-        let rows = db.runs.keys().map(|k| vec![Some(k.clone())]).collect();
+    if norm.starts_with("SELECT run_id, (SELECT count(*) FROM brokkr_runs") {
+        let ids = db.runs.keys().filter(|id| id.as_str() > pstr(params, 0));
+        let count = ids.clone().count().to_string();
+        let rows = ids
+            .take(pi64(params, 1) as usize)
+            .map(|id| vec![Some(id.clone()), Some(count.clone())])
+            .collect();
         return Ok((rows, "SELECT".into()));
     }
-    exec_run_origin(db, norm, params)
-}
-
-/// `brokkr_runs.origin_host`: written beside a run its creator placed, and
-/// read back as one nullable column, no row for no run.
-fn exec_run_origin(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
+    if norm == "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC" {
+        let mut rows: Vec<_> = db.runs.keys().map(|k| vec![Some(k.clone())]).collect();
+        if matches!(db.run_collation, super::RunCollation::ReverseByteOrder) {
+            rows.reverse();
+        }
+        return Ok((rows, "SELECT".into()));
+    }
+    if norm == "SELECT run_id FROM brokkr_runs WHERE md5(claim_lease) = md5($1) AND claim_lease = $1 ORDER BY run_id ASC" {
+        let rows = db
+            .run_claim_leases
+            .iter()
+            .filter(|(_, lease)| lease.as_str() == pstr(params, 0))
+            .map(|(run, _)| vec![Some(run.clone())])
+            .collect();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm == "UPDATE brokkr_runs SET origin_host = $2 WHERE run_id = $1" {
         db.run_origin_hosts
             .insert(pstr(params, 0).into(), pstr(params, 1).into());
@@ -102,6 +140,36 @@ fn jsonb_event_type(db: &MockDb, run_id: &str, seq: i64) -> Option<Option<String
 }
 
 fn exec_event_selects(db: &MockDb, norm: &str, params: &[Option<String>]) -> Option<SqlRes> {
+    if norm.starts_with("SELECT run_id, seq, event_hash, envelope_json, (SELECT p.event_hash FROM brokkr_events p WHERE p.run_id = e.run_id AND p.seq = e.seq - 1) FROM brokkr_events e ") {
+        let active = norm.ends_with("ORDER BY run_id, seq");
+        let minimum = norm.contains("SELECT DISTINCT ON (run_id) run_id, seq FROM brokkr_events ORDER BY run_id, seq ASC");
+        let mut previous_run = None;
+        let mut rows: Vec<_> = db.events.iter()
+            .filter(|((run, seq), (kind, ..))| {
+                let first = minimum && previous_run != Some(run);
+                previous_run = Some(run);
+                if active && (*seq == 1 || first) {
+                    return true;
+                }
+                (active || run == pstr(params, 0))
+                    && matches_candidate_type(db, norm, run, *seq, kind)
+            })
+            .map(|((run, seq), (_, hash, _, _, raw))| {
+                let previous = db.events.get(&(run.clone(), seq - 1)).map(|row| row.1.clone());
+                vec![
+                    Some(run.clone()),
+                    Some(seq.to_string()),
+                    Some(hash.clone()),
+                    Some(raw.clone()),
+                    previous,
+                ]
+            })
+            .collect();
+        if matches!(db.run_collation, super::RunCollation::ReverseByteOrder) {
+            rows.sort_by(|a, b| b[0].cmp(&a[0]));
+        }
+        return Some(Ok((rows, "SELECT".into())));
+    }
     if norm.starts_with(
         "SELECT stats.cnt, stats.min_seq, t.seq, t.event_hash, t.envelope_json FROM brokkr_runs r CROSS JOIN ( SELECT COUNT(*) AS cnt, MIN(seq) AS min_seq FROM brokkr_events WHERE run_id = $1 ) stats LEFT JOIN",
     ) {
@@ -141,10 +209,10 @@ fn exec_event_selects(db: &MockDb, norm: &str, params: &[Option<String>]) -> Opt
         let rows = db
             .events
             .iter()
-            .filter(|((r, seq), (etype, _, _, _, _))| {
+            .filter(|((r, seq), _)| {
                 r == run_id
-                    && (!norm.contains("event_type IN (")
-                        || matches_candidate_type(db, norm, run_id, *seq, etype))
+                    && (!norm.contains("seq BETWEEN")
+                        || (pi64(params, 1)..=pi64(params, 2)).contains(seq))
             })
             .map(|((_, seq), (_, hash, _, _, env))| {
                 vec![Some(seq.to_string()), Some(hash.clone()), Some(env.clone())]
@@ -499,28 +567,10 @@ fn exec_coord(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes 
     if let Some(res) = exec_queue_snapshot(db, norm, params) {
         return res;
     }
-    if norm == "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC" {
-        let id = pi64(params, 0);
-        let rows = db
-            .queue_waits
-            .iter()
-            .filter(|((entry_id, _), _)| *entry_id == id)
-            .map(|((_, awaits), cond)| vec![Some(awaits.to_string()), Some(cond.clone())])
-            .collect();
-        return Ok((rows, "SELECT".into()));
-    }
     exec_coord_claims(db, norm, params)
 }
 
 fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
-    if norm.starts_with("SELECT entry_id, awaits, condition FROM brokkr_queue_waits") {
-        let rows = db
-            .queue_waits
-            .iter()
-            .map(|((e, a), c)| vec![Some(e.to_string()), Some(a.to_string()), Some(c.clone())])
-            .collect();
-        return Ok((rows, "SELECT".into()));
-    }
     if let Some(res) = exec_awaited_waits(db, norm, params) {
         return res;
     }

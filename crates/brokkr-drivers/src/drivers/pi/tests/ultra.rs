@@ -193,6 +193,43 @@ const QUOTA_PREFIX: &str = "quota_exhausted: pi's Google AI Ultra plan allowance
 const PROVIDER_PREFIX: &str = "api_error: pi refused the turn: ";
 
 #[test]
+fn boxed_rejoin_preserves_the_first_ultra_error_or_abort() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let (fake, _) = boxed_rejoin::offered();
+    let ctx = fake.context(&fx.seat, Some(boxed_rejoin::ID));
+    let file = fs::read_to_string(fake.dir.path().join("kept.jsonl")).unwrap();
+    let header = file.lines().next().unwrap();
+    for (reason, message, class, status, prefix) in [
+        (
+            "error",
+            "429 Per-minute request limit reached.",
+            RefusalClass::RateLimit,
+            Some(429),
+            "rate_limit: ",
+        ),
+        (
+            "aborted",
+            "request aborted",
+            RefusalClass::Other,
+            None,
+            PROVIDER_PREFIX,
+        ),
+    ] {
+        let mut row = assistant_error_row(PI_ULTRA_ROUTE, "gemini-4-neon", message);
+        row["message"]["stopReason"] = json!(reason);
+        fake.set_turn(synthetic(&format!("{header}\n{row}\n")));
+        let (result, rows) = fake.drive(&ctx, "");
+        let Err(DriverError::PiTurn(refusal)) = result else {
+            panic!("expected a refused pi rejoin");
+        };
+        assert_eq!((refusal.class(), refusal.status()), (class, status));
+        assert_eq!(refusal.words(), format!("{prefix}{message}"));
+        assert_retracted_id(&rows, boxed_rejoin::ID);
+    }
+}
+
+#[test]
 fn ultra_429_classification_uses_pi_appended_hints() {
     let plans = "gemini-4-neon is not available on the Google AI Ultra plan. Choose another model.";
     let learn_more = "Learn more: https://ai.dev/connect";
@@ -1891,6 +1928,37 @@ printf '%s\\n' '{token}' >&2
     }
 
     assert_seat_refuses_without_token(&mut env, &fx, &bin, token);
+}
+
+#[test]
+fn ultra_replaced_auth_refuses_before_the_version_probe() {
+    let mut env = EnvGuard::lock();
+    let fx = UltraFixture::open(&mut env, ULTRA_ENTRY);
+    let marker = fx.dir.path().join("probe-started");
+    let bin = executable(
+        fx.dir.path(),
+        "fake-pi",
+        &format!(
+            "#!/bin/sh\nif [ \"$1\" = --version ]; then touch '{}'; fi\n",
+            marker.display()
+        ),
+    );
+    let start = ultra_seat_start(fx.dir.path(), &fx.workdir, None, None, &[VERSION], false);
+    let ctx = launch_ctx(&bin, &fx.seat, fx.workdir_str(), &start["input"]);
+    let plan = PiDriver.plan_launch(&ctx, false).unwrap();
+    let auth = Path::new(&plan.agent_dir).join("auth.json");
+    fs::remove_file(&auth).unwrap();
+    std::os::unix::fs::symlink(fx.op_agent.join("auth.json"), &auth).unwrap();
+
+    let result = crate::drivers::tests::helpers::run_with(false, |run| {
+        crate::drivers::invoke_planned(&PiDriver, plan, &ctx, run)
+    });
+    assert!(matches!(
+        result,
+        Err(DriverError::PiLaunch(LaunchError::StagedRefresh(StagedRefreshError::Symlink { path })))
+            if path == auth
+    ));
+    assert!(!marker.exists(), "pi probed with a replaced credential");
 }
 
 #[test]

@@ -18,7 +18,7 @@ use crate::{PgError, PgStore};
 const TS: &str = "2026-12-26T10:00:00Z";
 const ADD_ORIGIN_COLUMN: &str = "ALTER TABLE brokkr_runs ADD COLUMN IF NOT EXISTS origin_host TEXT";
 
-fn run_started(feature: &str) -> NewEvent<'static> {
+pub(super) fn run_started(feature: &str) -> NewEvent<'static> {
     NewEvent {
         event_type: EventType::RunStarted,
         payload: json!({"feature": feature, "manifest": sample_manifest(feature)}),
@@ -174,8 +174,11 @@ fn a_fenced_postgres_start_records_the_lease_and_the_origin() {
     };
     let id = store.enqueue(&entry, TS).unwrap();
     let generation = store.dispatch_hold(42).unwrap();
+    let worker = (0..128)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect::<String>();
     let ask = ClaimRequest {
-        worker: "w-1",
+        worker: &worker,
         generation,
         now: TS,
     };
@@ -187,7 +190,7 @@ fn a_fenced_postgres_start_records_the_lease_and_the_origin() {
     let journal = store.into_dyn_journal();
     let lease = ClaimLease {
         entry: id,
-        worker: "w-1",
+        worker: &worker,
         generation,
     };
 
@@ -196,12 +199,28 @@ fn a_fenced_postgres_start_records_the_lease_and_the_origin() {
         .start_run_fenced("pg-fenced", &manifest, run_started("pg-fenced"), lease)
         .unwrap();
 
+    let token = brokkr_store::ports::lease_text(&worker, generation);
     assert_eq!(
         journal.event_log().run_claim_lease("pg-fenced").unwrap(),
-        Some(brokkr_store::ports::lease_text("w-1", generation))
+        Some(token.clone())
+    );
+    assert_eq!(
+        journal.event_log().find_run_by_claim_lease(&token).unwrap(),
+        ["pg-fenced"]
     );
     assert!(stored_origin(&srv, "pg-fenced").is_some());
     assert!(journal.started_here("pg-fenced").unwrap());
+    drop(journal);
+    let index = ("public".into(), "brokkr_runs_claim_lease_idx".into());
+    srv.db.lock().unwrap().index_defs.insert(index.clone(),
+        "CREATE INDEX brokkr_runs_claim_lease_idx ON public.brokkr_runs (claim_lease) WHERE claim_lease IS NOT NULL".into());
+    let reopened = PgStore::connect(&srv.config()).unwrap();
+    assert_eq!(
+        reopened.find_run_by_claim_lease(&token).unwrap(),
+        ["pg-fenced"]
+    );
+    let db = srv.db.lock().unwrap();
+    assert!(db.index_defs[&index].contains("md5(claim_lease)"));
 }
 
 #[test]

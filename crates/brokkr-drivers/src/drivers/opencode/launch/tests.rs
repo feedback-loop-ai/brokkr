@@ -29,6 +29,7 @@ pub(crate) fn plan_in(
     let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
     Plan::build(
         &LaunchContext {
+            services: crate::DriverServices::default(),
             bin: "opencode",
             seat: &seat,
             prompt: "Reply READY",
@@ -51,6 +52,7 @@ fn build_plan(
 ) -> Result<Plan, LaunchError> {
     Plan::build(
         &LaunchContext {
+            services: crate::drivers::opencode::auth::tests::services(),
             bin: "opencode",
             seat,
             prompt: "Reply READY",
@@ -199,6 +201,7 @@ fn assert_environment(launch: &Plan) {
     for switch in [
         "OPENCODE_DISABLE_AUTOUPDATE",
         "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS",
         "OPENCODE_DISABLE_FREE_MODELS",
         "OPENCODE_DISABLE_MODELS_FETCH",
         "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -211,6 +214,7 @@ fn assert_environment(launch: &Plan) {
         "OPENCODE_DB",
         "OPENCODE_DISABLE_AUTOUPDATE",
         "OPENCODE_DISABLE_CLAUDE_CODE",
+        "OPENCODE_DISABLE_DEFAULT_PLUGINS",
         "OPENCODE_DISABLE_FREE_MODELS",
         "OPENCODE_DISABLE_MODELS_FETCH",
         "OPENCODE_DISABLE_PROJECT_CONFIG",
@@ -586,7 +590,7 @@ fn opencode_boxed_launch_refuses_to_fall_back_to_native_tools() {
 }
 
 #[test]
-fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
+fn boxed_opencode_validates_the_kept_home_on_both_launches() {
     let dir = tempfile::tempdir().unwrap();
     let mut input = boxed_input(dir.path());
     input[SERVING_INPUTS]["isolation"]["replacement"] = json!("measured");
@@ -605,13 +609,9 @@ fn boxed_opencode_refuses_rejoin_before_opening_a_kept_store() {
             offer,
         )
     };
-    assert!(matches!(
-        launch(Some("ses_kept")),
-        Err(LaunchError::BoxedResume)
-    ));
-    let cold = launch(None).unwrap();
-    assert_eq!(cold.store.home, cold.engine.path().join("store"));
-    assert_eq!((cold.qualify, cold.transcript), (false, false));
+    for offer in [None, Some("ses_kept")] {
+        assert!(matches!(launch(offer), Err(LaunchError::Target)));
+    }
 }
 
 pub(crate) fn durable_attempt(root: &Path) -> PathBuf {
@@ -748,15 +748,16 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
     };
     let root = dir.path().canonicalize().unwrap();
     let home = DurableHome::open(&durable_attempt(&root)).unwrap();
-    let store = Store::cold(Some(&home), &root).unwrap();
+    let store = Store::cold(Some(&home), &root, store::Kind::Native).unwrap();
     let path = store.home.clone();
-    fs::write(store.database(), "").unwrap();
+    fs::write(store.database(), "data").unwrap();
     drop(store);
     let id = "ses_d9fec988dffegkFyftU7NRmQvj";
     let args = ["-m", MODEL, "--variant", EFFORT].map(str::to_owned);
     let seat = SeatArgv::parse_for(AdapterKind::Opencode, &args);
     let rejoin = |id, input: &Value| {
         let ctx = LaunchContext {
+            services: crate::DriverServices::default(),
             bin: "opencode",
             seat: &seat,
             prompt: "",
@@ -766,7 +767,7 @@ fn opencode_rejoin_requires_a_well_formed_owned_target_inside_the_keyed_tree() {
             secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
             idempotency_key: None,
         };
-        Store::rejoin(&ctx, id, &home)
+        Store::rejoin(&ctx, id, &home, store::Kind::Native)
     };
     let input = |target: Value| json!({"resume_context": {"owned_target": target}});
     let owned = json!({"provider_id": id, "persistence_locator": id, "persistence_home": path});
@@ -996,10 +997,7 @@ fn ultra_setup(guard: &mut crate::env_guard::EnvGuard) -> UltraSetup {
     let dir = tempfile::tempdir().unwrap();
     let xdg_data = dir.path().join("operator-xdg-data");
     let op_db = xdg_data.join("opencode/opencode.db");
-    crate::drivers::opencode::auth::tests::create_operator_db(
-        &op_db,
-        &crate::drivers::opencode::auth::tests::sample_credential_json(),
-    );
+    crate::drivers::opencode::auth::tests::create_operator_db(&op_db);
     guard.set("XDG_DATA_HOME", xdg_data.to_str().unwrap());
     let workdir = dir.path().join("work");
     fs::create_dir(&workdir).unwrap();

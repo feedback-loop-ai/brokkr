@@ -4,6 +4,7 @@ Status: accepted — operator ruled on #1093, 2026-11-23, accepting it on the co
 Date: 2026-11-18
 
 Built: unbuilt (#1093)
+Amended by: 0118
 
 ## Context
 

@@ -6,7 +6,7 @@
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{acceptance_refusal, OperatorCommand, RunState};
 use brokkr_core::{EventEnvelope, ProviderWait};
-use brokkr_store::ports::DynJournal;
+use brokkr_store::ports::{CooldownPorts, CooldownStore, DynJournal, ProviderLifts};
 use brokkr_store::{
     CooldownAggregate, CooldownAppend, EffectLifts, NewLiftGrant, Store, StoreError,
 };
@@ -43,7 +43,7 @@ pub(super) struct OwnedGrant {
 }
 
 impl OwnedGrant {
-    pub(super) fn as_new_for<'a>(
+    fn as_new_for<'a>(
         &'a self,
         run_id: &'a str,
         command_id: &'a str,
@@ -292,7 +292,7 @@ struct AcceptedLift {
 /// Plan lift grants and their exact wait/round scope for a port-backed
 /// [`DynJournal`] run (decision 0106 ruling 3; decision 0148).
 pub(super) fn plan_grants_in_journal(
-    journal: &DynJournal,
+    ports: &CooldownPorts<'_>,
     run_id: &str,
     events: &[EventEnvelope],
     state: &RunState,
@@ -301,7 +301,7 @@ pub(super) fn plan_grants_in_journal(
     let (effect_id, waits) = read_waits(events, waiting_seq).map_err(lift_invariant)?;
     let mut rounds_by_site = BTreeMap::new();
     for wait in &waits {
-        let source = CooldownSource::Ports(journal);
+        let source = CooldownSource::Ports(ports);
         let rounds =
             current_round(source, run_id, events, &effect_id, wait).map_err(lift_invariant)?;
         rounds_by_site.insert(site_key(wait).to_string(), rounds);
@@ -310,7 +310,7 @@ pub(super) fn plan_grants_in_journal(
     // the exact-coverage gate reads a multi-line call's `?` edge as its
     // own region.
     let planned = plan_port_grants_for(
-        journal,
+        ports,
         run_id,
         events,
         waiting_seq,
@@ -331,7 +331,7 @@ pub(super) fn plan_grants_in_journal(
 }
 
 fn round_admitted_for_lift(
-    journal: &DynJournal,
+    ports: &dyn CooldownStore,
     run_id: &str,
     waiting_seq: u64,
     site: &str,
@@ -355,9 +355,7 @@ fn round_admitted_for_lift(
     if rounds <= 1 {
         return Ok(true);
     }
-    let stored = journal
-        .coordination()
-        .cooldown_rounds(run_id, waiting_seq, site)?;
+    let stored = ports.cooldown_rounds(run_id, waiting_seq, site)?;
     let Some(row) = stored.iter().find(|r| r.rounds == rounds) else {
         return Ok(false);
     };
@@ -365,7 +363,7 @@ fn round_admitted_for_lift(
 }
 
 fn plan_port_grants_for(
-    journal: &DynJournal,
+    ports: &CooldownPorts<'_>,
     run_id: &str,
     events: &[EventEnvelope],
     waiting_seq: u64,
@@ -373,30 +371,26 @@ fn plan_port_grants_for(
     waits: &[ProviderWait],
     basis: PortGrantBasis<'_>,
 ) -> Result<Vec<OwnedGrant>, EngineError> {
-    let existing = journal.coordination().effect_lifts(run_id, effect_id)?;
+    let existing = ports.effect_lifts(run_id, effect_id)?;
     collect_uncovered_grants(effect_id, waits, |site, wait| {
         let rounds = match basis {
             PortGrantBasis::Captured(pinned) => *pinned
                 .get(site)
                 .expect("every wait site has a captured round"),
             PortGrantBasis::Accepted(lift) => {
-                let source = CooldownSource::Ports(journal);
+                let source = CooldownSource::Ports(ports);
                 let current = current_round(source, run_id, events, effect_id, wait)
                     .map_err(lift_invariant)?;
-                if !round_admitted_for_lift(journal, run_id, waiting_seq, site, current, lift)? {
+                if !round_admitted_for_lift(ports, run_id, waiting_seq, site, current, lift)? {
                     return Ok(None);
                 }
                 current
             }
         };
-        if port_already_covered(journal, &existing, rounds, wait)? {
+        if port_already_covered(ports, &existing, rounds, wait)? {
             return Ok(None);
         }
-        let load = || {
-            journal
-                .coordination()
-                .cooldown_rounds(run_id, waiting_seq, site)
-        };
+        let load = || ports.cooldown_rounds(run_id, waiting_seq, site);
         let until_at = round_until_with(wait, rounds, load)?;
         Ok(Some((rounds, until_at)))
     })
@@ -556,15 +550,13 @@ pub(in crate::engine) fn sync_port_lifts(
     if accepted.is_empty() {
         return Ok(());
     }
+    let ports = CooldownPorts::new(journal.coordination());
     for lift in accepted {
-        if journal
-            .coordination()
-            .is_lift_handled(run_id, &lift.command_id)?
-        {
+        if ports.is_lift_handled(run_id, &lift.command_id)? {
             continue;
         }
         let planned = plan_port_grants_for(
-            journal,
+            &ports,
             run_id,
             live_events,
             waiting_seq,
@@ -573,23 +565,41 @@ pub(in crate::engine) fn sync_port_lifts(
             PortGrantBasis::Accepted(&lift),
         );
         let planned = planned?;
-        if planned.is_empty() {
-            journal
-                .coordination()
-                .mark_lift_handled(run_id, &lift.command_id)?;
-            continue;
-        }
-        let grants: Vec<_> = planned
-            .iter()
-            .map(|g| g.as_new_for(run_id, &lift.command_id, &lift.operator, &lift.reason))
-            .collect();
-        journal.coordination().grant_lifts(&grants, now)?;
+        persist_grants(
+            &ports,
+            run_id,
+            &lift.command_id,
+            &lift.operator,
+            &lift.reason,
+            &planned,
+            now,
+        )?;
     }
     Ok(())
 }
 
+/// Acceptance and crash recovery both record a receipt for a covered command.
+pub(super) fn persist_grants(
+    lifts: &dyn ProviderLifts,
+    run_id: &str,
+    command_id: &str,
+    operator: &str,
+    reason: &str,
+    planned: &[OwnedGrant],
+    now: OffsetDateTime,
+) -> Result<(), StoreError> {
+    if planned.is_empty() {
+        return lifts.mark_lift_handled(run_id, command_id);
+    }
+    let grants: Vec<_> = planned
+        .iter()
+        .map(|grant| grant.as_new_for(run_id, command_id, operator, reason))
+        .collect();
+    lifts.grant_lifts(&grants, now).map(drop)
+}
+
 fn port_already_covered(
-    journal: &DynJournal,
+    cooldowns: &dyn CooldownStore,
     existing: &EffectLifts,
     rounds: u64,
     wait: &ProviderWait,
@@ -611,7 +621,7 @@ fn port_already_covered(
         None => Ok(false),
         Some(answered_at) => {
             let aggregate = crate::engine::journal::port_cooldown_aggregate(
-                journal,
+                cooldowns,
                 &wait.provider,
                 &wait.route,
                 OffsetDateTime::now_utc(),

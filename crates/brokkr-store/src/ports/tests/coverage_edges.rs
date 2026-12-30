@@ -1329,3 +1329,191 @@ fn projection_rebuild_reports_a_missing_projection_table() {
         "expected the missing projection table to surface as Sqlite naming it, got {err:?}"
     );
 }
+
+#[test]
+fn scan_active_queue_includes_unspawned_claimed_and_skips_spawned() {
+    use crate::ports::{
+        scan_active_queue, ClaimCandidate, ClaimOutcome, ClaimRequest, Judgement, SqlitePorts,
+    };
+    use crate::{NewEntry, Store};
+
+    let dir = tempdir().unwrap();
+    let store = Store::open(&dir.path().join("scan.db")).unwrap();
+    let ports = SqlitePorts::new(&store);
+    let g = ports.dispatch_hold(4444).unwrap();
+    let add = |priority| NewEntry {
+        payload: "work",
+        priority,
+        waits: &[],
+    };
+    let unspawned = ports.enqueue(&add(3), "2026-12-06T00:00:01Z").unwrap();
+    let spawned = ports.enqueue(&add(2), "2026-12-06T00:00:02Z").unwrap();
+    let queued = ports.enqueue(&add(1), "2026-12-06T00:00:03Z").unwrap();
+    let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    let ask = ClaimRequest {
+        worker: "w-scan",
+        generation: g,
+        now: "2026-12-06T00:00:04Z",
+    };
+
+    ports
+        .create_run("r-unspawned", &sample_manifest("u"))
+        .unwrap();
+    assert!(matches!(
+        ports.claim_next(&ask, &mut admit).unwrap(),
+        ClaimOutcome::Claimed(c) if c.id == unspawned
+    ));
+    ports
+        .queue_link_port(unspawned, "w-scan", g, "r-unspawned", "link")
+        .unwrap();
+
+    ports
+        .create_run("r-spawned", &sample_manifest("s"))
+        .unwrap();
+    assert!(matches!(
+        ports.claim_next(&ask, &mut admit).unwrap(),
+        ClaimOutcome::Claimed(c) if c.id == spawned
+    ));
+    ports
+        .queue_link_port(spawned, "w-scan", g, "r-spawned", "link")
+        .unwrap();
+    ports
+        .queue_spawn_port(spawned, "w-scan", g, "spawn")
+        .unwrap();
+
+    let active: Vec<EntryId> = scan_active_queue(&ports)
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(active.len(), 2);
+    assert!(active.contains(&queued));
+    assert!(active.contains(&unspawned));
+    assert!(!active.contains(&spawned));
+}
+
+#[test]
+fn start_run_fenced_propagates_coordination_claim_lease_error() {
+    use crate::ports::{ClaimLease, Journal};
+    use brokkr_core::envelope::EventType;
+    use serde_json::json;
+
+    let dir = tempdir().unwrap();
+    let q_path = dir.path().join("queue.db");
+    let log = FsEventLog::open(dir.path().join("runs")).unwrap();
+    let proj = SqliteProjectionStore::open(dir.path().join("index.db")).unwrap();
+    let coord = SqliteCoordinationStore::open(&q_path).unwrap();
+    let g = coord.dispatch_hold(5555).unwrap();
+    let journal = Journal::new(log, proj, coord).unwrap();
+
+    Connection::open(&q_path)
+        .unwrap()
+        .execute_batch("DROP TABLE queue_claims;")
+        .unwrap();
+
+    let manifest = sample_manifest("fenced-err");
+    let err = journal
+        .start_run_fenced(
+            "r-fenced-err",
+            &manifest,
+            NewEvent {
+                event_type: EventType::RunStarted,
+                payload: json!({"feature": "fenced-err", "manifest": manifest}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-06T00:00:05Z",
+            },
+            ClaimLease {
+                entry: EntryId(1),
+                worker: "w-err",
+                generation: g,
+            },
+        )
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Sqlite(_)) && err.to_string().contains("queue_claims"),
+        "expected claim_lease_stands error to propagate, got {err:?}"
+    );
+}
+
+#[test]
+fn subscription_cursor_edges_and_reader_catch_up_error() {
+    use crate::ports::subscription::Cursor;
+    use crate::ports::SqlitePorts;
+    use crate::Store;
+    use brokkr_core::envelope::{ChainError, EventType};
+    use serde_json::json;
+
+    let manifest = sample_manifest("sub-err");
+    let e1 = NewEvent {
+        event_type: EventType::RunStarted,
+        payload: json!({"feature": "sub-err", "manifest": manifest}),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-12-06T00:00:01Z",
+    }
+    .seal("r-sub", 1, "e1".into(), ZERO_HASH);
+    let e2 = effect_started_after(&e1, "r-sub", "e2".into());
+    let e3 = NewEvent {
+        event_type: EventType::PhaseEntered,
+        payload: json!({"phase": "build"}),
+        causation_id: Some(&e2.event_id),
+        attempt_id: None,
+        ts: "2026-12-06T00:00:03Z",
+    }
+    .seal("r-sub", 3, "e3".into(), &e2.event_hash);
+
+    let c1 = Cursor {
+        run_id: "r-sub".into(),
+        after: 1,
+        event_type: None,
+    };
+    assert!(matches!(
+        c1.delivery(vec![e2]),
+        Err(StoreError::UnknownHead { seq: 1 })
+    ));
+
+    let c2 = Cursor {
+        run_id: "r-sub".into(),
+        after: 2,
+        event_type: None,
+    };
+    assert!(matches!(
+        c2.delivery(vec![e3]),
+        Err(StoreError::UnknownHead { seq: 2 })
+    ));
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("sub-corrupt.db");
+    let mut store = Store::open(&db).unwrap();
+    store
+        .create_run("r-sub", "sub-err", "fast", &manifest)
+        .unwrap();
+    store
+        .append_next(
+            "r-sub",
+            EventType::RunStarted,
+            json!({"feature": "sub-err", "manifest": manifest}),
+            None,
+            None,
+        )
+        .unwrap();
+    let ports = SqlitePorts::new(&store);
+    let mut reader = ports.subscriber().unwrap()().unwrap();
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "DROP TRIGGER IF EXISTS events_append_only_update;
+             UPDATE events SET event_hash = 'tampered' WHERE run_id = 'r-sub' AND seq = 1;",
+        )
+        .unwrap();
+    let c0 = Cursor {
+        run_id: "r-sub".into(),
+        after: 0,
+        event_type: None,
+    };
+    assert!(matches!(
+        reader.catch_up(&c0),
+        Err(StoreError::Chain(ChainError::BadHash { seq: 1 }))
+    ));
+}

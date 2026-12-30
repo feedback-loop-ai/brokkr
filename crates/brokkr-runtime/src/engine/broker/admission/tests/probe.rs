@@ -196,7 +196,7 @@ pub(super) fn crashed_probe(host: &Host) -> (tempfile::TempDir, Engine, PathBuf)
     let (dir, mut engine) = engine(single_body(vec!["unused".into()]));
     let work = worktree(&engine);
     let [_, _] = lease(host, &mut engine, "a1", Protects::Nothing);
-    drop(engine.held.take());
+    drop(engine.attempt.held.take());
     (dir, engine, work)
 }
 

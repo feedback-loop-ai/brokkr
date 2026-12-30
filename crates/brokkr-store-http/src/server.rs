@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{
-    check_port_topology, CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore,
+    CoordinationStore, EventLog, PortLock, PortLockOutcome, PortStoreIdentity, ProjectionStore,
 };
 use brokkr_store::StoreError;
 use serde::Serialize;
@@ -37,6 +37,7 @@ pub(crate) mod lock;
 mod request;
 mod session;
 pub(crate) mod shipped;
+mod stream;
 mod transport;
 
 #[cfg(test)]
@@ -72,7 +73,11 @@ pub(crate) enum Reply {
     /// A whole JSON answer.
     Whole(Status, Vec<u8>),
     /// A lock, held until the client closes the connection or the backend lock is lost.
-    Held(HeldLock),
+    Held(Arc<AtomicBool>),
+    Stream(
+        brokkr_store::ports::subscription::Cursor,
+        brokkr_store::ports::subscription::Subscribe,
+    ),
 }
 
 impl Reply {
@@ -108,6 +113,7 @@ pub struct Server<B> {
     log_id: Uuid,
     open: AtomicUsize,
     requesting: AtomicUsize,
+    streaming: AtomicUsize,
     #[cfg(test)]
     requests: Arc<AtomicUsize>,
 }
@@ -129,15 +135,17 @@ struct Backend<B> {
 }
 
 impl<B> Backend<B> {
-    fn insert_lock(&mut self, proof: Uuid, held: HeldLock, closed: Arc<AtomicBool>) {
+    fn insert_lock(&mut self, proof: Uuid, held: HeldLock) -> Arc<AtomicBool> {
+        let closed = Arc::new(AtomicBool::new(false));
         self.locks.insert(
             proof,
             ActiveLock {
                 subject: held.subject,
                 hold: held.hold,
-                closed,
+                closed: Arc::clone(&closed),
             },
         );
+        closed
     }
 
     fn invalidate_proof(&mut self, proof: Uuid) {
@@ -401,11 +409,13 @@ impl<B: Send> Server<B> {
         dispatch_guard: DispatchGuard,
     ) -> Result<Self, HttpStoreError> {
         let borrowed = ports(&backend);
-        if let Err(brokkr_store::StoreError::UnsupportedTopology(refusal)) = check_port_topology(
-            borrowed.event_log.store_identity(),
-            borrowed.projections.store_identity(),
-            borrowed.coordination.store_identity(),
-        ) {
+        if let Err(brokkr_store::StoreError::UnsupportedTopology(refusal)) =
+            PortStoreIdentity::check_composition(
+                borrowed.event_log.store_identity(),
+                borrowed.projections.store_identity(),
+                borrowed.coordination.store_identity(),
+            )
+        {
             return Err(HttpStoreError::UnsupportedTopology(refusal));
         }
         Ok(Server {
@@ -422,6 +432,7 @@ impl<B: Send> Server<B> {
             log_id: Uuid::new_v4(),
             open: AtomicUsize::new(0),
             requesting: AtomicUsize::new(0),
+            streaming: AtomicUsize::new(0),
             #[cfg(test)]
             requests: Arc::new(AtomicUsize::new(0)),
         })
@@ -561,13 +572,12 @@ impl<B: Send> Server<B> {
         held: PortLock,
     ) -> (crate::body::LockProof, Arc<AtomicBool>) {
         let proof = Uuid::new_v4();
-        let closed = Arc::new(AtomicBool::new(false));
         let held = HeldLock {
             subject,
             hold: Hold::Backend { held },
         };
         let subject = held.subject.clone();
-        self.backend().insert_lock(proof, held, Arc::clone(&closed));
+        let closed = self.backend().insert_lock(proof, held);
         (
             crate::body::LockProof {
                 subject,
@@ -684,11 +694,11 @@ fn send<B: Send>(
             let advertised = (status != Status::Unauthorized).then_some(server.config.body_max());
             http::write_answer(stream, status, &body, advertised)?;
         }
-        Reply::Held(held) => {
-            let closed = Arc::new(AtomicBool::new(false));
-            server
-                .backend()
-                .insert_lock(proof, held, Arc::clone(&closed));
+        Reply::Stream(cursor, open) => {
+            drop(active);
+            server.stream_events(stream, cursor, open, stop)?;
+        }
+        Reply::Held(closed) => {
             let result = hold_connection(stream, proof, stop, &closed, active);
             server.backend().invalidate_proof(proof);
             result?;

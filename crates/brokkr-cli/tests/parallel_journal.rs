@@ -363,3 +363,64 @@ fn parallel_brokkr_runs_stress_integrity() {
         );
     }
 }
+
+#[test]
+fn watch_subscription_wakes_across_processes_before_the_fallback() {
+    use brokkr_core::EventType;
+    use std::io::{BufRead, BufReader};
+    use std::time::Duration;
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("live.db");
+    let mut store = brokkr_store::Store::open(&db).unwrap();
+    store
+        .create_run("live", "wake", "test", &json!({}))
+        .unwrap();
+    store
+        .append_next(
+            "live",
+            EventType::RunStarted,
+            json!({"feature":"wake","manifest":{}}),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut child = crate::built::brokkr([
+        "watch",
+        "--run",
+        "live",
+        "--db",
+        db.to_str().unwrap(),
+        "--interval",
+        "60000",
+    ])
+    .current_dir(dir.path())
+    .stdout(Stdio::piped())
+    .spawn()
+    .unwrap();
+    let output = child.stdout.take().unwrap();
+    let (frame, frames) = std::sync::mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            if line.unwrap().starts_with("── ") {
+                frame.send(()).unwrap();
+            }
+        }
+    });
+    // The first frame proves the subscription was armed. Never use a
+    // startup sleep to guess when the child is ready.
+    let wait = || frames.recv_timeout(Duration::from_secs(5));
+    let first = wait();
+    store
+        .append_next("live", EventType::RunCompleted, json!({}), None, None)
+        .unwrap();
+    let second = wait();
+    if second.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(frames.try_iter().count(), 0);
+}

@@ -902,11 +902,13 @@ fn a_launch_swapped_during_its_survey_refuses_the_extension_after_it() {
             }
             observing(bootstrap, request, deadline)
         };
-        let (ids, mut bound) = (["effect", "attempt-1", "work"], Duration::from_secs(60));
+        let ids = Attempt::work("attempt-1");
+        let mut bound = Duration::from_secs(60);
         let (mut selection, host) = (selected(), Ok(claude.fixture.host()));
         let engine = &mut claude.fixture.engine;
-        let timed = (Instant::now(), &mut bound);
-        let launched = engine.provision_with(ids, &mut selection, timed, host, &survey);
+        let began = Instant::now();
+        let launched =
+            engine.provision_with(&ids, &mut selection, began, &mut bound, host, &survey);
         assert_eq!(launched.unwrap(), !swapped, "swapped: {swapped}");
         if swapped {
             let (_, payload) = last(engine);
@@ -965,11 +967,12 @@ fn a_seal_committed_unsynced_is_kept_whatever_provisioning_refuses_after_it() {
             std::fs::create_dir(&made).unwrap();
         }
         unsynced_next();
-        let (ids, mut bound) = (["effect", "attempt-1", "work"], Duration::from_secs(60));
+        let ids = Attempt::work("attempt-1");
+        let mut bound = Duration::from_secs(60);
         let (mut selection, host) = (selected(), Ok(claude.fixture.host()));
-        let timed = (Instant::now(), &mut bound);
+        let began = Instant::now();
         let engine = &mut claude.fixture.engine;
-        let launched = engine.provision_with(ids, &mut selection, timed, host, survey);
+        let launched = engine.provision_with(&ids, &mut selection, began, &mut bound, host, survey);
         assert!(!launched.unwrap(), "{refused}");
         let (_, payload) = last(engine);
         assert_eq!(payload["error"], refused.to_string());

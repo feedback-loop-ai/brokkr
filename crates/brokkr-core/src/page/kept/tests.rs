@@ -58,3 +58,75 @@ fn a_parked_run_keeps_no_head_and_its_json_reads_back() {
     assert_eq!(serde_json::to_string(&read).unwrap(), text);
     assert_eq!(standing(&read), standing(&parked));
 }
+
+#[test]
+fn compact_drops_whole_values_and_bounds_citations() {
+    use crate::ending::{Citation, Closing, Ended, Ending};
+    use crate::summary::{Bounded, Hired, Refused, Ruled, CITATION_BYTES};
+
+    let bounded = || Bounded {
+        cut: "short".to_string(),
+        whole: Some("full-unbounded-value".to_string()),
+    };
+    let long = "x".repeat(CITATION_BYTES + 24);
+    let mut row = kept_after(&[]).row;
+    row.created_at = bounded();
+    row.last_recorded_at = Some(bounded());
+    row.phase = Some(bounded());
+    row.park_reason = Some(bounded());
+    row.hired = Some(Hired {
+        seat: bounded(),
+        failed_attempts: 1,
+    });
+    row.refused = Some(Refused {
+        seq: 2,
+        words: bounded(),
+    });
+    row.ruled = Some(Ruled {
+        rule_id: Some(bounded()),
+        from: bounded(),
+        routes: true,
+    });
+    row.closing = Some(Closing {
+        ended: Ended {
+            ending: Ending::DeliveredElsewhere,
+            cited: Some(Citation::Ref(long.clone())),
+        },
+        stood_over: false,
+    });
+    row.compact();
+    assert_eq!(row.created_at.whole, None);
+    assert_eq!(row.last_recorded_at.as_ref().unwrap().whole, None);
+    assert_eq!(row.phase.as_ref().unwrap().whole, None);
+    assert_eq!(row.park_reason.as_ref().unwrap().whole, None);
+    assert_eq!(row.hired.as_ref().unwrap().seat.whole, None);
+    assert_eq!(row.refused.as_ref().unwrap().words.whole, None);
+    assert_eq!(row.ruled.as_ref().unwrap().from.whole, None);
+    assert_eq!(
+        row.ruled.as_ref().unwrap().rule_id.as_ref().unwrap().whole,
+        None
+    );
+    assert_eq!(
+        row.closing.as_ref().unwrap().ended.cited,
+        Some(Citation::Ref("x".repeat(CITATION_BYTES)))
+    );
+
+    row.closing = Some(Closing {
+        ended: Ended {
+            ending: Ending::Superseded,
+            cited: Some(Citation::Run {
+                realm: Some(long.clone()),
+                run_id: long,
+            }),
+        },
+        stood_over: true,
+    });
+    row.compact();
+    assert_eq!(
+        row.closing.as_ref().unwrap().ended.cited,
+        Some(Citation::Run {
+            realm: Some("x".repeat(CITATION_BYTES)),
+            run_id: "x".repeat(CITATION_BYTES),
+        })
+    );
+}

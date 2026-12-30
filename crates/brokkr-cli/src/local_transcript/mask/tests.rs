@@ -744,6 +744,37 @@ fn qoder_local_transcript_masks_staged_auth_tokens_and_fails_closed() {
 }
 
 #[test]
+fn qoder_locators_at_80_and_81_chars_resolve_the_same_session() {
+    let slug = "w".repeat(28);
+    let (_dir, _root, home, transcript, _body, mut subject) =
+        qoder_fixture_with("qoder-locator", &slug, "same session", "{}", false);
+    assert_eq!(subject.reference.as_ref().unwrap().locator.len(), 80);
+    let direct = crate::local_transcript::read_local(&subject, None);
+    assert_eq!(direct.unavailable, None);
+    assert_eq!(direct.path.as_deref(), transcript.to_str());
+    assert_eq!(direct.turns[0].blocks[0].text, "same session");
+
+    // Grow the slug by one character while retaining the same session file.
+    let longer = home.join("projects").join(format!("{slug}w"));
+    std::fs::rename(transcript.parent().unwrap(), &longer).unwrap();
+    let filename = transcript.file_name().unwrap().to_str().unwrap();
+    let moved = longer.join(filename);
+    assert_eq!(
+        moved.strip_prefix(&home).unwrap().to_str().unwrap().len(),
+        81
+    );
+    subject.reference.as_mut().unwrap().locator = filename.into();
+    let by_name = crate::local_transcript::read_local(&subject, None);
+    assert_eq!(by_name.unavailable, None);
+    assert_eq!(by_name.path.as_deref(), moved.to_str());
+    assert_eq!(
+        by_name.source_identity,
+        Some(direct.source_identity.unwrap())
+    );
+    assert_eq!(by_name.turns, direct.turns);
+}
+
+#[test]
 fn qoder_short_basename_locator_resolves_long_slug_and_validates_v9() {
     let slug = format!("-{}", "a".repeat(101));
     let (_dir, root, home, _transcript, _body, subject) = qoder_fixture_with(

@@ -339,6 +339,7 @@ quality/mutants/README.md       doc
 quality/ceilings.json           rule
 quality/lib.sh                  rule
 quality/measure.sh              rule
+quality/quarantine.json         rule
 quality/ratchet.sh              rule
 quality/rs-lines.py             rule
 quality/crap-baseline.json      listing crap-entries   never

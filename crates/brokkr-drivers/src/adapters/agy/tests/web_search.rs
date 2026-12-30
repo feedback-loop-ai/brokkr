@@ -562,11 +562,7 @@ fn turn_prompt(
 ) -> (Result<Invocation, Ended>, Vec<Value>) {
     world.set(bin);
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
-    let pinned = crate::adapters::Pinned {
-        binary: &binary,
-        extra: &extra,
-        idempotency_key: None,
-    };
+    let pinned = crate::adapters::Pinned::of(&binary, &extra);
     let mut emitted = Vec::new();
     let outcome = turn(
         pinned,

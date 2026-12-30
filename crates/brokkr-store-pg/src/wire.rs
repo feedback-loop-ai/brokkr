@@ -83,6 +83,12 @@ pub struct QueryResult {
 
 type RawQuery = (QueryResult, Option<String>);
 
+enum Notifications {
+    Off,
+    Armed,
+    Pending,
+}
+
 enum AuthState {
     Initial,
     CleartextSent,
@@ -108,6 +114,11 @@ impl Drop for TxPoisonGuard<'_> {
 /// Synchronous PostgreSQL v3 connection over `std::net::TcpStream`.
 pub struct PgClient {
     stream: Option<TcpStream>,
+    notifications: Notifications,
+    buffered: crate::subscription::NotificationBuffer,
+    pub(crate) event_binding: Option<String>,
+    journal: Option<Box<crate::subscription::Publisher>>,
+    notify_on_commit: bool,
     tx_status: u8,
     backend_pid: Option<i32>,
     in_tx: bool,
@@ -140,7 +151,15 @@ impl PgClient {
         stream.set_write_timeout(Some(config.io_timeout))?;
         stream.set_nodelay(true)?;
         let mut client = Self {
+            journal: Some(Box::new(crate::subscription::Publisher::new(
+                config,
+                stream.peer_addr()?,
+            ))),
             stream: Some(stream),
+            notifications: Notifications::Off,
+            buffered: Default::default(),
+            event_binding: None,
+            notify_on_commit: false,
             tx_status: b'I',
             backend_pid: None,
             in_tx: false,
@@ -155,9 +174,18 @@ impl PgClient {
         Ok(client)
     }
 
+    pub(crate) fn transaction_live(&self) -> bool {
+        self.in_tx && self.tx_status == b'T' && !self.tx_compromised
+    }
+
     pub(crate) fn closed_placeholder() -> Self {
         Self {
+            journal: None,
             stream: None,
+            notifications: Notifications::Off,
+            buffered: Default::default(),
+            event_binding: None,
+            notify_on_commit: false,
             backend_pid: None,
             advisory_lock_guard: None,
             peer_advisory_guard: None,
@@ -190,21 +218,26 @@ impl PgClient {
             return Ok(());
         };
         let held = match peer.postgres_advisory_lock() {
-            Some((pid, key, epoch)) => {
-                let key = key.to_string();
-                let pid = pid.to_string();
-                let fence = self.query(crate::locks::CHECK_PEER_FENCE_SQL, &[Some(&key)])?;
-                let current_epoch = fence.rows.first().and_then(|row| row.get_i64(0).ok());
-                if current_epoch != Some(epoch) {
-                    return Err(PgError::LockLost);
-                }
-                let result =
-                    self.query(crate::locks::CHECK_PEER_LOCK_SQL, &[Some(&key), Some(&pid)])?;
-                crate::locks::pg_bool(&result)
-            }
+            Some(proof) => self.peer_lock_held(proof)?,
             None => peer.is_held(),
         };
         held.then_some(()).ok_or(PgError::LockLost)
+    }
+
+    /// Verify both the lock tenure and its backend inside the caller's transaction.
+    pub(crate) fn peer_lock_held(
+        &mut self,
+        (pid, key, epoch): (i32, i64, i64),
+    ) -> Result<bool, PgError> {
+        let key = key.to_string();
+        let pid = pid.to_string();
+        let fence = self.query(crate::locks::CHECK_PEER_FENCE_SQL, &[Some(&key)])?;
+        let current_epoch = fence.rows.first().and_then(|row| row.get_i64(0).ok());
+        if current_epoch != Some(epoch) {
+            return Ok(false);
+        }
+        let result = self.query(crate::locks::CHECK_PEER_LOCK_SQL, &[Some(&key), Some(&pid)])?;
+        Ok(crate::locks::pg_bool(&result))
     }
 
     /// Run a single-statement write inside a guarded transaction when this
@@ -302,6 +335,12 @@ impl PgClient {
         match outcome {
             Ok(val) => {
                 self.commit_transaction(compromised).map_err(&map_pg)?;
+                if self.notify_on_commit {
+                    self.journal
+                        .as_mut()
+                        .expect("committed on a live session")
+                        .wake();
+                }
                 Ok(val)
             }
             Err(err) => {
@@ -321,6 +360,7 @@ impl PgClient {
         let (_, tag) = self.query_raw(begin_sql, &[])?;
         if tag.as_deref() == Some("BEGIN") && self.tx_status == b'T' {
             self.in_tx = true;
+            self.notify_on_commit = false;
             if let Some(key) = self.advisory_lock_guard.clone() {
                 let res =
                     self.query(crate::locks::CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])?;
@@ -412,7 +452,7 @@ impl PgClient {
 
     fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), PgError> {
         let stream = self.stream.as_mut().ok_or(PgError::ConnectionClosed)?;
-        stream.read_exact(buf)?;
+        (&mut self.buffered.bytes).chain(stream).read_exact(buf)?;
         Ok(())
     }
 
@@ -559,8 +599,44 @@ impl PgClient {
                 self.tx_status = status;
                 return Ok(outcome);
             }
-            state.apply_frame(tag, &body)?;
+            let fresh = self.buffered.consume_frame(body.len() + 5);
+            if tag == b'A' && !matches!(self.notifications, Notifications::Off) {
+                // Only a new notification can postdate this SELECT's snapshot.
+                if fresh {
+                    self.notifications = Notifications::Pending;
+                }
+            } else {
+                state.apply_frame(tag, &body)?;
+            }
         }
+    }
+
+    pub(crate) fn notify_after_commit(&mut self) {
+        self.notify_on_commit = true;
+    }
+
+    pub(crate) fn listen(&mut self) -> Result<(), PgError> {
+        self.notifications = Notifications::Armed;
+        self.query(crate::subscription::LISTEN, &[])?;
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn queued_bytes(&self) -> usize {
+        brokkr_store::ports::subscription::queued_notification_bytes(self.stream.as_ref().unwrap())
+            .unwrap()
+    }
+
+    /// Bound a burst independently of the connection's ordinary query
+    /// timeout. A fragment belongs to the next wait or query on this wire.
+    pub(crate) fn wait_notification(&mut self, timeout: Duration) -> Result<bool, PgError> {
+        let socket = self.stream.as_ref().ok_or(PgError::ConnectionClosed)?;
+        let prior = socket.read_timeout()?;
+        let pending = matches!(self.notifications, Notifications::Pending);
+        self.notifications = Notifications::Armed;
+        let result = self.buffered.read_notifications(socket, pending, timeout);
+        socket.set_read_timeout(prior)?;
+        result.inspect_err(|_| self.close())
     }
 
     fn send_frame(&mut self, tag: u8, payload: &[u8]) -> Result<(), PgError> {
@@ -572,14 +648,18 @@ impl PgClient {
     fn read_frame(&mut self) -> Result<(u8, Vec<u8>), PgError> {
         let mut hdr = [0u8; 5];
         self.read_exact(&mut hdr)?;
-        let raw_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
-        if !(4..=MAX_FRAME_LEN).contains(&raw_len) {
-            return Err(PgError::Protocol(format!("invalid frame length {raw_len}")));
-        }
-        let mut body = vec![0u8; (raw_len - 4) as usize];
+        let mut body = vec![0u8; frame_body_len(&hdr)?];
         self.read_exact(&mut body)?;
         Ok((hdr[0], body))
     }
+}
+
+pub(crate) fn frame_body_len(hdr: &[u8]) -> Result<usize, PgError> {
+    let raw_len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]);
+    if !(4..=MAX_FRAME_LEN).contains(&raw_len) {
+        return Err(PgError::Protocol(format!("invalid frame length {raw_len}")));
+    }
+    Ok((raw_len - 4) as usize)
 }
 
 impl Drop for PgClient {

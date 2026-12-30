@@ -13,7 +13,7 @@ use crate::drivers::opencode::OpencodeDriver;
 use crate::drivers::{DriverError, DriverRun, HarnessDriver, SeatArgv};
 use crate::hands::SERVER_NAME;
 
-fn with_context<T>(
+pub(super) fn with_context<T>(
     root: &Path,
     bin: &Path,
     prompt: &str,
@@ -23,6 +23,7 @@ fn with_context<T>(
     let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
     let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
     run(LaunchContext {
+        services: crate::DriverServices::default(),
         bin: bin.to_str().unwrap(),
         seat: &seat,
         prompt,
@@ -591,6 +592,7 @@ fn opencode_refuses_preexisting_result_files_before_spawning() {
     let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
     let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: bin.to_str().unwrap(),
         seat: &seat,
         workdir: root.to_str().unwrap(),
@@ -781,7 +783,7 @@ case "$1" in
         exec sleep 6
     fi
     if [ -f "$ROOT/version-over-cap" ]; then
-        while true; do printf 'opencode v2.5.1-padding-padding-padding-padding\n'; done
+        while true; do printf 'opencode v2.6.4-padding-padding-padding-padding\n'; done
     fi
     if [ -f "$ROOT/version-sigterm-held-stdout" ]; then
         sleep 30 </dev/null 2>/dev/null &
@@ -793,7 +795,7 @@ case "$1" in
     if [ -f "$ROOT/version-slow-stderr" ]; then
         (sleep 0.25; cat "$ROOT/config-warn.stderr" >&2) </dev/null >/dev/null &
     fi
-    printf 'opencode v2.5.1\n'
+    printf 'opencode v2.6.4\n'
     ;;
 session)
     if [ -f "$ROOT/pre-export-warn" ] && [ ! -f "$ROOT/run-calls" ]; then
@@ -875,6 +877,7 @@ esac
     fn context<'a>(&'a self, bindings: &[(&str, &str)]) -> LaunchContext<'a> {
         let bound = bindings.iter().map(|&(k, v)| binding(k, v)).collect();
         LaunchContext {
+            services: crate::DriverServices::default(),
             bin: self.bin.to_str().unwrap(),
             seat: &self.seat,
             prompt: "Reply PELICAN",
@@ -910,7 +913,7 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
     let mut plan = fixture.stage_warm(&[]);
     let mut rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             rows.push((row.step, row.row.clone()));
         }),
         Err(TurnError::ExportHistory)
@@ -930,7 +933,7 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
         "root_session": {
             "id": RESUME_ID,
             "kind": "opencode-session",
-            "harness_version": "2.5.1",
+            "harness_version": "2.6.4",
             "persistent": false,
         },
     });
@@ -942,7 +945,7 @@ fn opencode_post_turn_history_decline_journals_immediately_and_never_reruns() {
     let plan = fixture.stage_warm(&[]);
     let mut invoked_rows = Vec::new();
     assert!(matches!(
-        invoke(plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        invoke(plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             invoked_rows.push(row.step);
         }),
         Err(TurnError::ExportHistory)
@@ -977,7 +980,7 @@ fn opencode_post_turn_decline_refuses_masked_retraction_or_decline_token() {
         let invocation = invoke_turn(
             &mut plan,
             &masked_ctx,
-            Some("2.5.1".into()),
+            Some("2.6.4".into()),
             None,
             &mut |row| {
                 rows.push((row.step, row.row.clone()));
@@ -1011,7 +1014,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let ctx = fixture.context(&[]);
     let mut rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             rows.push(row.step);
         }),
         Err(TurnError::ConfigWarning)
@@ -1028,7 +1031,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let mut plan = fixture.stage_warm(&[]);
     let mut post_rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             post_rows.push(row.step);
         }),
         Err(TurnError::ConfigWarning)
@@ -1037,17 +1040,17 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     assert!(!post_rows.contains(&Step::HarnessStarted));
     fs::remove_file(fixture.root.join("post-export-warn")).unwrap();
 
-    // Version probe config warning refuses before execute through check_launch_version.
+    // A verified live probe must still refuse a configuration warning before execute.
     fs::write(fixture.root.join("version-warn"), "").unwrap();
     let plan = fixture.stage_warm(&[]);
     let target = OpencodeDriver.version_probe_target(&plan, &ctx);
-    let err = version_check::check_launch_version(
-        "opencode",
+    let err = version_check::check_launch_version_with_secrets(
+        &OpencodeDriver,
         target.as_ref(),
-        ctx.input,
+        &ctx,
         false,
-        &ctx.secrets.current(),
         true,
+        crate::adapters::spawn::observed_version_clean,
     )
     .unwrap_err();
     assert!(
@@ -1064,7 +1067,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     // OpencodeDriver::execute also preserves DriverError::OpencodeConfigWarning.
     fs::write(fixture.root.join("pre-export-warn"), "").unwrap();
     let plan = fixture.stage_warm(&[]);
-    let exec_err = execute_opencode(plan, &ctx, Some("2.5.1".into()))
+    let exec_err = execute_opencode(plan, &ctx, Some("2.6.4".into()))
         .err()
         .expect("config warning must refuse");
     assert!(
@@ -1079,7 +1082,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     let mut plan = fixture.stage_warm(&[]);
     let mut fail_rows = Vec::new();
     assert!(matches!(
-        invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             fail_rows.push(row.step);
         }),
         Err(TurnError::Export)
@@ -1092,7 +1095,7 @@ fn opencode_config_warning_in_version_probe_or_export_refuses_without_spawning_r
     fs::write(fixture.root.join("pre-export-missing"), "").unwrap();
     let mut plan = fixture.stage_warm(&[]);
     let mut missing_rows = Vec::new();
-    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
         missing_rows.push((row.step, row.row.clone()));
     })
     .expect("pre-turn Session not found must decline cold and answer");
@@ -1142,7 +1145,7 @@ fn opencode_cold_config_warning_survives_a_masked_preflight_decline() {
         let plan = fixture.stage_warm(&bindings);
         let ctx = fixture.context(&bindings);
         let mut launches = Vec::new();
-        let refusal = invoke(plan, &ctx, Some("2.5.1".into()), None, &mut |row| {
+        let refusal = invoke(plan, &ctx, Some("2.6.4".into()), None, &mut |row| {
             if row.step == Step::HarnessStarted {
                 launches.push(row.row["resume_refusal"].clone());
             }
@@ -1188,7 +1191,7 @@ impl PostTurnDeclineFixture {
         let Err(err) = invoke_turn(
             &mut plan,
             ctx,
-            Some("2.5.1".into()),
+            Some("2.6.4".into()),
             attempt_deadline,
             &mut |row| {
                 rows.push((row.step, row.row.clone()));
@@ -1234,7 +1237,7 @@ impl PostTurnDeclineFixture {
         let mut plan = self.stage_warm(&[]);
         fs::write(&plan.env["OPENCODE_DB"], db_export.to_string()).unwrap();
         let mut rows = Vec::new();
-        let inv = invoke_turn(&mut plan, ctx, Some("2.5.1".into()), None, &mut |row| {
+        let inv = invoke_turn(&mut plan, ctx, Some("2.6.4".into()), None, &mut |row| {
             rows.push((row.step, row.row.clone()));
         })
         .expect("pre-turn mismatch must decline cold and answer");
@@ -1509,7 +1512,7 @@ fn opencode_slow_draining_stderr_on_normal_exit_is_read_whole() {
     let cold_id = "ses_d93c7d09dffeMItcDPT6eIL1Pz";
     plan.session = cold_id.into();
     *plan.argv.last_mut().unwrap() = cold_id.into();
-    let inv = invoke_turn(&mut plan, &ctx, Some("2.5.1".into()), None, &mut |_| {})
+    let inv = invoke_turn(&mut plan, &ctx, Some("2.6.4".into()), None, &mut |_| {})
         .expect("slow-draining export stderr on normal exit must be read to EOF");
     assert_eq!(inv.exit_code, 0);
     fs::remove_file(fixture.root.join("post-export-slow-stderr")).unwrap();
@@ -1673,9 +1676,7 @@ fn opencode_signalled_version_probe_refuses_retryably_without_spawning_run() {
 
 #[test]
 fn opencode_ultra_invocation_masks_initial_and_refreshed_secrets_and_cleans_up() {
-    use crate::drivers::opencode::auth::tests::{
-        sample_credential_json, ACCESS_SECRET, REFRESH_SECRET,
-    };
+    use crate::drivers::opencode::auth::tests::{update_credential, ACCESS_SECRET, REFRESH_SECRET};
 
     let (_guard, _dir, root) = ultra_env_root();
     let op_db = root.join("operator-data/opencode/opencode.db");
@@ -1725,12 +1726,7 @@ printf '{{"type":"step_finish","sessionID":"%s","part":{{"reason":"stop","messag
     );
     {
         let staged_db = std::path::PathBuf::from(&plan.env["OPENCODE_DB"]);
-        let conn = rusqlite::Connection::open(staged_db).unwrap();
-        conn.execute(
-            "UPDATE credential SET value = ?1 WHERE id = 'cred-google-active'",
-            rusqlite::params![sample_credential_json().replace(ACCESS_SECRET, refreshed_token)],
-        )
-        .unwrap();
+        update_credential(&staged_db, refreshed_token);
     }
     OpencodeDriver.pre_spawn_check(&plan, &ctx).unwrap();
     let result = invoke(plan, &ctx, None, None, &mut |_| {}).unwrap();
@@ -1760,11 +1756,9 @@ printf '{{"type":"step_finish","sessionID":"%s","part":{{"reason":"stop","messag
 }
 
 fn ultra_operator_xdg(root: &Path) -> std::path::PathBuf {
-    use crate::drivers::opencode::auth::tests::{create_operator_db, sample_credential_json};
     let xdg_data = root.join("operator-data");
-    create_operator_db(
+    crate::drivers::opencode::auth::tests::create_operator_db(
         &xdg_data.join("opencode/opencode.db"),
-        &sample_credential_json(),
     );
     xdg_data
 }
@@ -1797,16 +1791,16 @@ fn ultra_context<'a>(
     seat: &'a SeatArgv,
     workdir: &'a Path,
     input: &'a Value,
-    secrets: crate::drivers::secret_mask::AttemptSecrets,
 ) -> LaunchContext<'a> {
     LaunchContext {
+        services: crate::drivers::opencode::auth::tests::services(),
         bin,
         seat,
         prompt: "Reply READY",
         workdir: workdir.to_str().unwrap(),
         input,
         session: None,
-        secrets,
+        secrets: crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
         idempotency_key: None,
     }
 }
@@ -1819,13 +1813,7 @@ fn ultra_plan<'a>(
     workdir: &'a Path,
     input: &'a Value,
 ) -> (LaunchContext<'a>, Plan) {
-    let ctx = ultra_context(
-        bin,
-        seat,
-        workdir,
-        input,
-        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-    );
+    let ctx = ultra_context(bin, seat, workdir, input);
     let plan = Plan::build(&ctx, &root.join(managed)).unwrap();
     (ctx, plan)
 }
@@ -1857,7 +1845,7 @@ fi
 
 #[test]
 fn opencode_ultra_live_tool_error_checkpoint_masks_refreshed_secret() {
-    use crate::drivers::opencode::auth::tests::{sample_credential_json, ACCESS_SECRET};
+    use crate::drivers::opencode::auth::tests::update_credential;
 
     let (mut guard, _dir, root) = ultra_env_root();
     let token_a = "live-tool-error-secret-aaaa";
@@ -1881,12 +1869,10 @@ fn opencode_ultra_live_tool_error_checkpoint_masks_refreshed_secret() {
     let fake = executable(&root, "fake-opencode", &script);
     guard.set("BROKKR_OPENCODE_BIN", fake.to_str().unwrap());
 
-    let initial = sample_credential_json();
     let updater = std::thread::spawn({
         let ready = ready.clone();
         let go = go.clone();
         let db_record = db_record.clone();
-        let initial = initial.clone();
         move || {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
             while !ready.exists() {
@@ -1897,13 +1883,8 @@ fn opencode_ultra_live_tool_error_checkpoint_masks_refreshed_secret() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             let db = std::path::PathBuf::from(fs::read_to_string(&db_record).unwrap());
-            let conn = rusqlite::Connection::open(db).unwrap();
             for token in [token_a, token_b, token_c] {
-                conn.execute(
-                    "UPDATE credential SET value = ?1 WHERE id = 'cred-google-active'",
-                    rusqlite::params![initial.replace(ACCESS_SECRET, token)],
-                )
-                .unwrap();
+                update_credential(&db, token);
             }
             fs::write(&go, b"go").unwrap();
         }
@@ -1912,7 +1893,8 @@ fn opencode_ultra_live_tool_error_checkpoint_masks_refreshed_secret() {
     let start = ultra_seat_start(&root, &workdir, &result, scratch.path());
     let extra = ultra_args();
     let mut bodies = Vec::new();
-    let complete = crate::adapters::start::run_seat_unread(
+    let complete = crate::adapters::start::run_seat_unread_with(
+        &crate::drivers::opencode::auth::tests::services(),
         AdapterKind::Opencode,
         &extra,
         &start,
@@ -1966,15 +1948,24 @@ pub(super) fn ultra_seat_start(
 
 #[test]
 fn opencode_ultra_final_invalid_or_missing_db_refuses_the_turn() {
-    use crate::drivers::opencode::auth::tests::{create_single_credential_db, ACCESS_SECRET};
+    use crate::drivers::opencode::auth::tests::ACCESS_SECRET;
+    use crate::drivers::secret_mask::StagedRefreshError;
 
     let (_guard, _dir, root) = ultra_env_root();
     let invalid = root.join("invalid.db");
-    create_single_credential_db(&invalid, "not-json");
+    fs::write(&invalid, b"invalid").unwrap();
     let workdir = root.join("work");
     fs::create_dir(&workdir).unwrap();
     let external_scratch = tempfile::tempdir().unwrap();
+    let exported = root.join("exported");
     for (name, action) in [
+        (
+            "symlink",
+            format!(
+                "rm \"$OPENCODE_DB\" && ln -s '{}' \"$OPENCODE_DB\"",
+                invalid.display()
+            ),
+        ),
         (
             "invalid",
             format!("cat '{}' > \"$OPENCODE_DB\"", invalid.display()),
@@ -1984,8 +1975,8 @@ fn opencode_ultra_final_invalid_or_missing_db_refuses_the_turn() {
         let db_path_record = root.join(format!("db-path-{name}"));
         let result_file = root.join(format!("result-{name}.json"));
         let script = format!(
-            "#!/bin/sh\nset -eu\n{}\nsession=\"${{11}}\"\ncat >/dev/null\nprintf '{{\"type\":\"step_start\",\"sessionID\":\"%s\"}}\\n' \"$session\"\nprintf '{{\"type\":\"text\",\"sessionID\":\"%s\",\"part\":{{\"text\":\"notes {secret}\"}}}}\\n' \"$session\"\nprintf '{{\"type\":\"step_finish\",\"sessionID\":\"%s\",\"part\":{{\"reason\":\"stop\",\"messageID\":\"m2\",\"cost\":0,\"tokens\":{{\"input\":10,\"output\":2,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}}}}}}\\n' \"$session\"\nprintf '{{\"result\":\"complete\",\"notes\":\"{secret}\"}}\\n' > '{result}'\nprintf '%s' \"$OPENCODE_DB\" > '{record}'\n{action}\n",
-            ultra_export_body(),
+            "#!/bin/sh\nset -eu\nif [ \"$1\" = session ]; then touch '{exported}'; exit 1; fi\nsession=\"${{11}}\"\ncat >/dev/null\nprintf '{{\"type\":\"step_start\",\"sessionID\":\"%s\"}}\\n' \"$session\"\nprintf '{{\"type\":\"text\",\"sessionID\":\"%s\",\"part\":{{\"text\":\"notes {secret}\"}}}}\\n' \"$session\"\nprintf '{{\"type\":\"step_finish\",\"sessionID\":\"%s\",\"part\":{{\"reason\":\"stop\",\"messageID\":\"m2\",\"cost\":0,\"tokens\":{{\"input\":10,\"output\":2,\"reasoning\":0,\"cache\":{{\"read\":0,\"write\":0}}}}}}}}\\n' \"$session\"\nprintf '{{\"result\":\"complete\",\"notes\":\"{secret}\"}}\\n' > '{result}'\nprintf '%s' \"$OPENCODE_DB\" > '{record}'\n{action}\n",
+            exported = exported.display(),
             secret = ACCESS_SECRET,
             result = result_file.display(),
             record = db_path_record.display(),
@@ -2003,11 +1994,17 @@ fn opencode_ultra_final_invalid_or_missing_db_refuses_the_turn() {
             &workdir,
             &input,
         );
+        let db = plan.store.database();
         let error = match invoke(plan, &ctx, None, None, &mut |_| {}) {
             Err(TurnError::StagedRefresh(error)) => error,
             Err(other) => panic!("{name}: unexpected error: {other}"),
             Ok(_) => panic!("{name}: expected staged refresh refusal"),
         };
+        assert_eq!(error, StagedRefreshError::InvalidContent { path: db });
+        assert!(
+            !exported.exists(),
+            "{name}: session export ran after tampering"
+        );
         assert!(!error.to_string().contains(ACCESS_SECRET));
     }
 }
@@ -2023,26 +2020,29 @@ fn opencode_ultra_launch_refusals_keep_their_typed_driver_errors() {
     guard.set("XDG_DATA_HOME", empty_xdg.to_str().unwrap());
     let seat = ultra_seat();
     let unboxed_input = json!({"scratch_dir": root.join("scratch")});
-    let unboxed = ultra_context(
-        "opencode",
-        &seat,
-        root,
-        &unboxed_input,
-        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-    );
+    let unboxed = ultra_context("opencode", &seat, root, &unboxed_input);
     let Err(DriverError::OpencodeUltraUnboxed) = OpencodeDriver.plan_launch(&unboxed, false) else {
         panic!("unboxed Ultra launch must keep its typed refusal");
     };
     let external_scratch = tempfile::tempdir().unwrap();
     let mut boxed = crate::drivers::opencode::launch::tests::boxed_input(root);
     boxed["scratch_dir"] = json!(external_scratch.path());
-    let boxed_ctx = ultra_context(
-        "opencode",
-        &seat,
-        root,
-        &boxed,
-        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-    );
+    let boxed_ctx = ultra_context("opencode", &seat, root, &boxed);
+    let missing = LaunchContext {
+        services: crate::DriverServices::default(),
+        ..boxed_ctx.clone()
+    };
+    for probe in [false, true] {
+        let Err(error @ DriverError::OpencodeUltraCredential(StageError::MissingService)) =
+            OpencodeDriver.plan_launch(&missing, probe)
+        else {
+            panic!("an Ultra seat without its service must refuse before credential lookup");
+        };
+        assert_eq!(
+            error.to_string(),
+            "opencode google-ai-plan requires an OpenCode seat state service"
+        );
+    }
     let error = match OpencodeDriver.plan_launch(&boxed_ctx, false) {
         Ok(_) => panic!("missing operator DB must refuse"),
         Err(error) => error,
@@ -2053,6 +2053,35 @@ fn opencode_ultra_launch_refusals_keep_their_typed_driver_errors() {
     ));
     assert!(error.to_string().contains("not_logged_in"));
 }
+
+fn assert_staged_probe_refusal(
+    plan: Plan,
+    ctx: &LaunchContext<'_>,
+    probe_clean: crate::adapters::spawn::CleanVersionProbeFn,
+) {
+    use crate::drivers::secret_mask::StagedRefreshError;
+
+    let db = plan.store.database();
+    let result = crate::drivers::invoke_planned_with(
+        &OpencodeDriver,
+        plan,
+        ctx,
+        &mut DriverRun::new(
+            &mut ProbeAnswer::new(false),
+            &mut |_| {},
+            &mut |_| unreachable!(),
+        ),
+        probe_clean,
+    );
+    assert!(matches!(
+        result,
+        Err(DriverError::OpencodeStagedRefresh(StagedRefreshError::InvalidContent { path }))
+            if path == db
+    ));
+    assert!(!db.exists());
+}
+
+mod staged;
 
 #[test]
 fn opencode_ultra_staged_refresh_refusals_stay_typed_at_driver_boundary() {
@@ -2080,7 +2109,7 @@ fn opencode_ultra_staged_refresh_refusals_stay_typed_at_driver_boundary() {
         &input,
     );
     let turn_path = Path::new(&plan.env["OPENCODE_DB"]).to_path_buf();
-    let err = match execute_opencode(plan, &ctx, Some("2.5.1".into())) {
+    let err = match execute_opencode(plan, &ctx, Some("2.6.4".into())) {
         Err(error) => error,
         Ok(_) => panic!("staged database loss must refuse the turn"),
     };
@@ -2093,10 +2122,10 @@ fn opencode_ultra_staged_refresh_refusals_stay_typed_at_driver_boundary() {
         "turn loss must keep the typed opencode staged-refresh refusal: {err:?}"
     );
 
-    let probe_script = "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n  rm -f \"$OPENCODE_DB\"\n  printf 'opencode v2.5.1\\n'\n  exit 0\nfi\nexit 9\n";
+    let probe_script = "#!/bin/sh\nset -eu\nif [ \"$1\" = --version ]; then\n  rm -f \"$OPENCODE_DB\"\n  printf 'opencode v2.6.4\\n'\n  exit 0\nfi\nexit 9\n";
     let probe = executable(&root, "fake-probe-refresh", probe_script);
     input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
-        json!(["2.5.1"]);
+        json!(["2.6.4"]);
     let (ctx, plan) = ultra_plan(
         &root,
         "managed-probe",
@@ -2106,27 +2135,6 @@ fn opencode_ultra_staged_refresh_refusals_stay_typed_at_driver_boundary() {
         &input,
     );
     let probe_path = Path::new(&plan.env["OPENCODE_DB"]).to_path_buf();
-    let mut probe_answer = ProbeAnswer::new(false);
-    let mut emit = |_: &Emitted| {};
-    let mut stage = |_: &str| unreachable!();
-    let mut run = DriverRun::new(&mut probe_answer, &mut emit, &mut stage);
-    let err = match crate::drivers::invoke_planned_with(
-        &OpencodeDriver,
-        plan,
-        &ctx,
-        &mut run,
-        crate::adapters::spawn::observed_version_clean,
-    ) {
-        Err(error) => error,
-        Ok(_) => panic!("staged database loss during the version probe must refuse"),
-    };
-    assert!(
-        matches!(
-            &err,
-            DriverError::OpencodeStagedRefresh(StagedRefreshError::InvalidContent { path })
-                if path == &probe_path
-        ),
-        "version-probe loss must keep the typed opencode staged-refresh refusal: {err:?}"
-    );
+    assert_staged_probe_refusal(plan, &ctx, crate::adapters::spawn::observed_version_clean);
     assert_ne!(turn_path, probe_path);
 }

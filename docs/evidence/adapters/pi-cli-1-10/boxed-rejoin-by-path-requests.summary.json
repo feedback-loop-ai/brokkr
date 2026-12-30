@@ -1,0 +1,34 @@
+[
+  {
+    "path": "/v1/chat/completions",
+    "message_count": 2,
+    "user_count": 1,
+    "tools": [
+      "mcp__brokkr__workspace"
+    ]
+  },
+  {
+    "path": "/v1/chat/completions",
+    "message_count": 4,
+    "user_count": 1,
+    "tools": [
+      "mcp__brokkr__workspace"
+    ]
+  },
+  {
+    "path": "/v1/chat/completions",
+    "message_count": 6,
+    "user_count": 2,
+    "tools": [
+      "mcp__brokkr__workspace"
+    ]
+  },
+  {
+    "path": "/v1/chat/completions",
+    "message_count": 8,
+    "user_count": 2,
+    "tools": [
+      "mcp__brokkr__workspace"
+    ]
+  }
+]

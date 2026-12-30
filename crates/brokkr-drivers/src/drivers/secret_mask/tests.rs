@@ -7,14 +7,18 @@ fn noop_reader(_: &[u8]) -> StagedRead {
     StagedRead::Valid(Vec::new())
 }
 
+fn make_fifo(fifo: &Path) {
+    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
+    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+}
+
 #[test]
 fn refresh_refuses_fifo_symlink_oversize_and_unreadable_paths_promptly() {
     let dir = tempfile::tempdir().unwrap();
 
     let fifo = dir.path().join("auth.fifo");
-    let c_fifo = CString::new(fifo.as_os_str().as_bytes()).unwrap();
-    // SAFETY: `c_fifo` is a valid NUL-terminated path for `mkfifo`.
-    assert_eq!(unsafe { libc::mkfifo(c_fifo.as_ptr(), 0o600) }, 0);
+    make_fifo(&fifo);
     let secrets = AttemptSecrets::new(Vec::new());
     secrets.watch_staged(fifo.clone(), [0; 32], Vec::new(), noop_reader);
     secrets.refresh();
@@ -404,7 +408,7 @@ fn live_mask_requires_stale_recovery_to_extend_every_unparseable_snapshot() {
 
 const DB_GENERATION: [u8; 8] = [1, 2, 3, 4, 5, 6, 7, 8];
 
-fn sqlite_fixture(path: &Path, counter: u32, body: &str) {
+pub(crate) fn sqlite_fixture(path: &Path, counter: u32, body: &str) {
     let mut bytes = vec![0_u8; 100];
     bytes[..16].copy_from_slice(b"SQLite format 3\0");
     bytes[24..28].copy_from_slice(&counter.to_be_bytes());
@@ -506,6 +510,91 @@ fn database_watch_refuses_a_valid_replacement_that_drops_a_learned_secret() {
 }
 
 #[test]
+fn database_watch_requires_both_generation_words_before_completion() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("seat.db");
+    for offset in [60, 68] {
+        let watched = watch_database(&path);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[offset..offset + 4].fill(0);
+        std::fs::write(&path, bytes).unwrap();
+        let expected = StagedRefreshError::InvalidContent { path: path.clone() };
+        assert_eq!(watched.verify_staged(), Err(expected.clone()));
+        let initial = AttemptSecrets::new(Vec::new());
+        initial.watch_staged_database(path.clone(), Vec::new(), db_watch_reader);
+        assert_eq!(initial.violation(), Some(expected), "offset {offset}");
+    }
+}
+
+#[test]
+fn database_refresh_skips_completion_for_unsafe_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sessions.db");
+    sqlite_fixture(&path, 1, "VALID:token");
+    for name in ["sessions.db-journal", "sessions.db-wal", "sessions.db-shm"] {
+        let sidecar = dir.path().join(name);
+        std::fs::write(&sidecar, []).unwrap();
+        let secrets = AttemptSecrets::new(Vec::new());
+        secrets.watch_staged_database(path.clone(), Vec::new(), |_| {
+            panic!("complete called with an unsafe sidecar")
+        });
+        assert_eq!(secrets.violation(), None);
+        std::fs::remove_file(&sidecar).unwrap();
+        if name == "sessions.db-journal" {
+            make_fifo(&sidecar);
+        } else {
+            symlink(&path, &sidecar).unwrap();
+        }
+        assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+        assert_eq!(
+            secrets.verify_staged(),
+            Err(StagedRefreshError::InvalidContent { path: path.clone() })
+        );
+        std::fs::remove_file(sidecar).unwrap();
+    }
+}
+
+#[test]
+fn database_refresh_skips_completion_for_symlinks_and_writerless_fifos() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("seat.db");
+    let original = dir.path().join("original.db");
+    sqlite_fixture(&original, 1, "VALID:token");
+    for link in [true, false] {
+        std::fs::hard_link(&original, &path).unwrap();
+        let secrets = AttemptSecrets::new(Vec::new());
+        secrets.watch_staged_database(path.clone(), Vec::new(), |_| {
+            panic!("complete called after failed database identity check")
+        });
+        assert_eq!(secrets.violation(), None);
+        std::fs::remove_file(&path).unwrap();
+        if link {
+            symlink(&original, &path).unwrap();
+        } else {
+            use std::io::Write;
+
+            make_fifo(&path);
+            // Even a FIFO supplying a valid header must fail the file-type
+            // check. Drop both ends before exercising the writerless case.
+            let _reader = OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK)
+                .open(&path)
+                .unwrap();
+            let mut writer = OpenOptions::new().write(true).open(&path).unwrap();
+            writer
+                .write_all(&std::fs::read(&original).unwrap())
+                .unwrap();
+            assert!(matches!(read_database_identity(&path), Ok(None)));
+        }
+        let expected = StagedRefreshError::InvalidContent { path: path.clone() };
+        assert!(matches!(secrets.live_mask(), LiveMaskState::Violated));
+        assert_eq!(secrets.verify_staged(), Err(expected));
+        std::fs::remove_file(&path).unwrap();
+    }
+}
+
+#[test]
 fn database_identity_fails_closed_on_unreadable_files_and_refuses_inode_replacement() {
     let dir = tempfile::tempdir().unwrap();
     for (name, contents) in [
@@ -540,21 +629,9 @@ fn database_identity_fails_closed_on_unreadable_files_and_refuses_inode_replacem
     );
     assert!(matches!(absent.live_mask(), LiveMaskState::Violated));
 
-    // A real SQLite file watched at its path refuses a replacement inode.
-    let dir = tempfile::tempdir().unwrap();
+    // A byte-identical database at the same path with a different inode refuses.
     let db = dir.path().join("sessions.db");
-    let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch(
-        "CREATE TABLE credential (integration_id TEXT, value TEXT, active INTEGER);\n\
-         INSERT INTO credential VALUES ('google-ai-plan', 'VALID:a,b', 1);",
-    )
-    .unwrap();
-    drop(conn);
-    fn always_valid(_: &Path) -> StagedRead {
-        StagedRead::Valid(vec![("DB", b"token".to_vec())])
-    }
-    let watched = AttemptSecrets::new(Vec::new());
-    watched.watch_staged_database(db.clone(), vec![("DB", b"token".to_vec())], always_valid);
+    let watched = watch_database(&db);
     assert!(matches!(watched.live_mask(), LiveMaskState::Ready(_)));
     let replacement = dir.path().join("replacement.db");
     std::fs::write(&replacement, std::fs::read(&db).unwrap()).unwrap();

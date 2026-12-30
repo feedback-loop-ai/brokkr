@@ -65,7 +65,8 @@ fn run_script_with(
 
 fn run_unread(start: &serde_json::Value) -> Vec<crate::Body> {
     let mut bodies = Vec::new();
-    crate::adapters::start::run_seat_unread(
+    crate::adapters::start::run_seat_unread_with(
+        &crate::drivers::opencode::auth::tests::services(),
         AdapterKind::Opencode,
         &ultra_args(),
         start,

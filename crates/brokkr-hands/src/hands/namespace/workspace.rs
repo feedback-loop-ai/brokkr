@@ -162,6 +162,7 @@ impl Workspace<'_> {
         for (key, value) in self.identity {
             namespace.setenv(key, value);
         }
+        namespace.egress(spec, sealed)?;
         self.finished(
             (namespace, git_retained),
             &protected,
@@ -350,6 +351,42 @@ fn git(
     git_checked(namespace, protected, sealed, workdir)
 }
 
+impl Namespace {
+    /// Egress is a last, descriptor-backed mount after all authored binds.
+    /// No environment variable or recipe can supply the host path.
+    fn egress(&mut self, spec: &HandsSpec, sealed: &Sealed) -> std::io::Result<()> {
+        use crate::egress::{SANDBOX_EGRESS_SOCKET, SOCKET_ENV};
+        use crate::secret;
+        use std::os::unix::fs::FileTypeExt;
+
+        let invalid = || std::io::Error::other("missing or inconsistent sealed egress socket");
+        let (policy, mount) = match (&spec.egress, sealed.egress()) {
+            (None, None) => return Ok(()),
+            (Some(policy), Some(mount)) if !spec.network => (policy, mount),
+            _ => return Err(invalid()),
+        };
+        let socket = &mount.socket;
+        let names = policy.credential_names();
+        if policy.validate().is_err()
+            || socket.identity().is_none()
+            || !socket.path().metadata()?.file_type().is_socket()
+            || !names
+                .into_iter()
+                .eq(mount.placeholders.keys().map(String::as_str))
+        {
+            return Err(invalid());
+        }
+        self.mount(Mount::Bind, socket.path(), SANDBOX_EGRESS_SOCKET);
+        self.setenv(SOCKET_ENV, SANDBOX_EGRESS_SOCKET);
+        for (key, token) in &mount.placeholders {
+            if secret::denylisted(key) {
+                return Err(invalid());
+            }
+            self.setenv(key, token);
+        }
+        Ok(())
+    }
+}
 /// Ruling 6: the git directory. A `git worktree`'s lives outside the
 /// worktree and is bound so git works at all; either way its `.git` entry is
 /// a mountpoint, its `hooks` are an empty tmpfs, its `config` is read-only,

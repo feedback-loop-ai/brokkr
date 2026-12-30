@@ -23,7 +23,31 @@ pub use self::ip::{
     is_blocked_egress_ipv4_octets, is_blocked_egress_ipv6_segments, is_numeric_ipv4_spelling,
     is_private_or_local_ipv4_octets, is_private_or_local_ipv6_segments,
 };
-pub use self::validate::{is_http_token, is_valid_secret_name};
+pub use self::validate::{displaces_harness_config, is_http_token, is_valid_secret_name};
+
+/// Bounded harness-home path environment variable names a container profile
+/// may explicitly opt into forwarding. Values must resolve to clean absolute
+/// paths without parent-directory traversal.
+pub const HARNESS_HOME_ENV_NAMES: [&str; 5] = [
+    "CODEX_HOME",
+    "CLAUDE_CONFIG_DIR",
+    "DSH_HOME",
+    "QODER_HOME",
+    "AGY_HOME",
+];
+
+/// Pi reads its operator credentials here. Reserve this name separately
+/// because container profiles cannot opt into forwarding it.
+pub const PI_AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
+
+/// The walk joins actual path components, so no disk file can supply the
+/// leading `./`, even in a legacy bundle with a real `@egress` directory.
+pub const MANIFEST_PREFIX: &str = "./@egress/";
+
+/// A site's canonical policy digest in the existing manifest files map.
+pub fn manifest_key(site: &str) -> String {
+    format!("{MANIFEST_PREFIX}{site}")
+}
 
 /// Closed vocabulary of HTTP methods admissible by an egress allowlist rule
 /// (decision 0071 rulings 2 and 3). `CONNECT` and `TRACE` are excluded so
@@ -135,7 +159,7 @@ pub struct RuleMatch<'a> {
 
 /// Closed refusal taxonomy emitted by [`EgressPolicy::evaluate`] and the
 /// host-side egress proxy. Variants carry zero secret or placeholder bytes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum EgressDenyReason {
     MalformedRequest,
@@ -282,10 +306,37 @@ impl EgressPolicy {
     /// Parse a closed JSON [`EgressPolicy`], refusing duplicate keys at every
     /// depth (decision 0065), unknown fields, and invalid rules.
     pub fn parse_json(raw: &str) -> Result<Self, EgressPolicyError> {
-        let value = canonical::parse_strict(raw)?;
+        Self::from_value(canonical::parse_strict(raw)?)
+    }
+
+    /// Read a policy nested in a document already parsed with duplicate keys refused.
+    pub fn from_value(value: Value) -> Result<Self, EgressPolicyError> {
+        // Derived struct deserializers also accept positional sequences.
+        // Require field names at every object boundary before decoding.
+        if !value.is_object()
+            || value["rules"].as_array().is_some_and(|rules| {
+                rules.iter().any(|rule| {
+                    !rule.is_object()
+                        || !matches!(rule["credential"], Value::Null | Value::Object(_))
+                })
+            })
+        {
+            return Err(EgressPolicyError::InvalidJson(serde::de::Error::custom(
+                "egress policy, rules and credentials require named fields",
+            )));
+        }
         let policy: Self = serde_json::from_value(value)?;
         policy.validate()?;
         Ok(policy)
+    }
+
+    /// Distinct host-store names requested by the policy, in stable order.
+    pub fn credential_names(&self) -> BTreeSet<&str> {
+        self.rules
+            .iter()
+            .filter_map(|rule| rule.credential.as_ref())
+            .map(|credential| credential.secret_name.as_str())
+            .collect()
     }
 
     /// Validate every rule in the policy.

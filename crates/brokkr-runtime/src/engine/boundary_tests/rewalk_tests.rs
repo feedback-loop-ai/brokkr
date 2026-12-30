@@ -366,7 +366,7 @@ fn a_boxed_exec_site_whose_script_is_unchanged_spawns_into_its_box_as_composed()
     let hands = HandsSpec::default();
     let (spawn, run) = compose_and_run(&mut engine, &command, Some(&hands));
     let artifacts = artifact_root(&engine.run_local());
-    let reach = engine.reach.sealed(&hands);
+    let reach = engine.attempt.reach.sealed(&hands);
     let handed = (&engine.bundle.executable, artifacts.as_path(), reach);
     let workdir = engine.workdir();
     let mapped = hands_command(

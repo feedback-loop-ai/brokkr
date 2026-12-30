@@ -2,7 +2,7 @@
 //! (decision 0156 ruling 4, decision 0071 rulings 2, 3 and 5): one table
 //! classifies every `/v1` operation by which lock subjects it touches, and
 //! operations whose parsed payload drives both subject resolution and dispatch
-//! (`SyncPending`, `AdoptPort`, `SpawnPort`) are decoded once into
+//! (`Lock`, `SyncPending`, `AdoptPort`, `SpawnPort`) are decoded once into
 //! [`DecodedOp`].
 
 use serde::de::DeserializeOwned;
@@ -10,10 +10,10 @@ use serde::de::DeserializeOwned;
 use brokkr_store::ports::EntryPin;
 
 use crate::body::{
-    AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, EnvelopesReq, FencedCreateReq, FromReq,
-    GrantReq, LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq, SettleReq,
-    SiteReq, SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope, WriterMarkReq,
-    WriterReq,
+    AdoptReq, AppendReq, ApplyReq, CommandReq, EffectReq, Empty, EnvelopesReq, FencedCreateReq,
+    FromReq, GrantReq, LinkReq, ManifestReq, MarkReq, PendingReadReq, ReadReq, RoundReq, RunReq,
+    SettleReq, SiteReq, SpawnReq, StepReq, StreamReq, SyncPendingReq, SyncPendingScope,
+    WriterMarkReq, WriterReq,
 };
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LockOp, LogOp, Op, OriginOp, ProjectionOp};
 
@@ -62,7 +62,7 @@ pub(crate) struct DecodedSpawn {
 /// payload here so neither resolution nor dispatch parses them twice.
 #[derive(Debug)]
 pub(crate) enum DecodedOp {
-    Lock(LockOp),
+    Lock(LockSubject),
     Log(LogOp),
     Origin(OriginOp),
     Projection(ProjectionOp),
@@ -80,7 +80,7 @@ impl DecodedOp {
     /// share it, or pass raw operations straight through.
     pub(crate) fn decode(op: Op, body: &[u8]) -> Result<Self, serde_json::Error> {
         match op {
-            Op::Lock(op) => Ok(Self::Lock(op)),
+            Op::Lock(op) => decode_lock(op, body).map(Self::Lock),
             Op::Log(op) => Ok(Self::Log(op)),
             Op::Origin(op) => Ok(Self::Origin(op)),
             Op::Projection(op) => Ok(Self::Projection(op)),
@@ -138,10 +138,15 @@ fn log_subjects(op: LogOp, body: &[u8]) -> RequestSubjects {
         LogOp::CreateRunWithEvents | LogOp::ImportRunStream => {
             run_only(one_run::<StreamReq>(body, |r| r.run_id))
         }
+        LogOp::AdoptRunStream => run_only(one_run::<crate::body::AdoptionReq>(body, |r| {
+            r.stream.run_id
+        })),
         LogOp::AppendEnvelopes => run_only(one_run::<AppendReq>(body, |r| r.run_id)),
-        LogOp::Head | LogOp::Manifest | LogOp::RunMetadata | LogOp::RunClaimLease => {
-            run_only(one_run::<RunReq>(body, |r| r.run_id))
-        }
+        LogOp::Head
+        | LogOp::Manifest
+        | LogOp::Arrival
+        | LogOp::RunMetadata
+        | LogOp::RunClaimLease => run_only(one_run::<RunReq>(body, |r| r.run_id)),
         LogOp::ReadStream => run_only(one_run::<ReadReq>(body, |r| r.run_id)),
         LogOp::ReadPendingCooldownStream => run_only(one_run::<PendingReadReq>(body, |r| r.run_id)),
         LogOp::CreateRunWithEventsFenced => RequestSubjects {
@@ -149,7 +154,10 @@ fn log_subjects(op: LogOp, body: &[u8]) -> RequestSubjects {
             runs: one_run::<FencedCreateReq>(body, |r| r.stream.run_id),
             ..RequestSubjects::default()
         },
-        LogOp::ListRunIds | LogOp::Identity => RequestSubjects::default(),
+        LogOp::ListRunIds
+        | LogOp::ListActiveRunIds
+        | LogOp::FindRunByClaimLease
+        | LogOp::Identity => RequestSubjects::default(),
     }
 }
 
@@ -229,14 +237,24 @@ fn lift_subjects(op: LiftOp, body: &[u8]) -> RequestSubjects {
     }
 }
 
-fn lock_subjects(op: LockOp, body: &[u8]) -> RequestSubjects {
+fn decode_lock(op: LockOp, body: &[u8]) -> Result<LockSubject, serde_json::Error> {
     match op {
-        LockOp::Run => run_only(one_run::<RunReq>(body, |r| r.run_id)),
-        LockOp::Dispatch => RequestSubjects {
+        LockOp::Run => serde_json::from_slice(body).map(|req: RunReq| LockSubject::Run(req.run_id)),
+        LockOp::Dispatch => serde_json::from_slice(body).map(|_: Empty| LockSubject::Dispatch),
+        LockOp::CooldownAppend => {
+            serde_json::from_slice(body).map(|_: Empty| LockSubject::CooldownAppend)
+        }
+    }
+}
+
+fn lock_subjects(subject: &LockSubject) -> RequestSubjects {
+    match subject {
+        LockSubject::Run(run) => run_only(vec![run.clone()]),
+        LockSubject::Dispatch => RequestSubjects {
             dispatch: true,
             ..RequestSubjects::default()
         },
-        LockOp::CooldownAppend => RequestSubjects {
+        LockSubject::CooldownAppend => RequestSubjects {
             cooldown: true,
             ..RequestSubjects::default()
         },
@@ -280,6 +298,7 @@ pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSu
         DecodedOp::Entry(
             EntryOp::Enqueue
             | EntryOp::ListQueue
+            | EntryOp::ListActiveQueue
             | EntryOp::QueueEntry
             | EntryOp::Repin
             | EntryOp::ClaimGeneration
@@ -292,7 +311,7 @@ pub(crate) fn subjects_of_decoded(decoded: &DecodedOp, body: &[u8]) -> RequestSu
         ) => sync_pending_runs(runs.clone()),
         DecodedOp::SyncPending(SyncPendingScope::All) => RequestSubjects::default(),
         DecodedOp::Lift(op) => lift_subjects(*op, body),
-        DecodedOp::Lock(op) => lock_subjects(*op, body),
+        DecodedOp::Lock(subject) => lock_subjects(subject),
     }
 }
 

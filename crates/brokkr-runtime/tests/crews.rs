@@ -530,6 +530,32 @@ fn fail_closed_refusals_enforce_gate_and_site_shape_invariants() {
 }
 
 #[test]
+fn egress_agent_pins_leave_the_crew_base_recipe_unchanged() {
+    let fx = Fixture::new();
+    let crew = CrewRequest::from_cli(None, &["implement=max_attempts=3".to_string()], &[])
+        .unwrap()
+        .unwrap();
+    let compile = |agent: &str, host: &str| {
+        let path = fx.root.path().join(format!("agents/{agent}.json"));
+        let mut doc: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        doc["hands"] = json!({"kind":"workspace","egress":{"rules":[{"host":host}]}});
+        std::fs::write(path, doc.to_string()).unwrap();
+        fx.compile("base", Some(&crew)).unwrap()
+    };
+    let first = compile("worker", "api.example.test");
+    let second = compile("reviewer", "docs.example.test");
+    assert_ne!(
+        first.manifest["files"]["./@egress/implement"],
+        second.manifest["files"]["./@egress/review"]
+    );
+    assert!(first.manifest["crew"]["base_recipe_digest"].is_string());
+    assert_eq!(
+        first.manifest["crew"]["base_recipe_digest"],
+        second.manifest["crew"]["base_recipe_digest"]
+    );
+}
+
+#[test]
 fn resume_accepts_matching_crew_and_refuses_crew_drift() {
     let fx = Fixture::new();
     let alpha_path = fx.write_crew(

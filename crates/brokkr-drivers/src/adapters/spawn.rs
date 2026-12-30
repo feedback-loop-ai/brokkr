@@ -730,6 +730,23 @@ pub(crate) fn spawn_draining_clean(
     )
 }
 
+/// A bidirectional protocol keeps stdin until its terminal notification.
+pub(crate) fn spawn_interactive_clean(
+    target: CleanCommand<'_>,
+    login: std::os::fd::BorrowedFd<'_>,
+) -> Result<(Spawned, StderrCapture), Unstarted> {
+    let mut builder =
+        harness_command_clean(target.command, target.workdir, target.env, target.bindings)?;
+    attach_inherit(&mut builder, Some(login));
+    spawn_draining_builder(
+        builder,
+        Stdio::piped(),
+        Stdio::piped(),
+        spawn_stderr_thread,
+        Hints::Omit,
+    )
+}
+
 /// Feed a child with an engine-built environment through the registered spawn path.
 /// When `inherit` is given, its `FD_CLOEXEC` flag is cleared for that child alone.
 pub(crate) fn spawn_fed_clean(

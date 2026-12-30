@@ -164,7 +164,7 @@ enum RunsCmd {
     /// divergence, phases visited, per-seat costs. Read-only.
     Compare(CompareArgs),
     /// Rebuild state from the journal twice and verify determinism.
-    Replay(ReplayArgs),
+    Replay(RunReadArgs),
     /// Re-run a past run's feature as a NEW run under another bundle or
     /// recipe, so outcomes can be compared by run id. No stored linkage.
     #[command(group(ArgGroup::new("delivery").args(["bundle", "recipe"])))]
@@ -306,7 +306,7 @@ enum StatsCmd {
     Graph(graph::GraphArgs),
     /// Per-seat cost and session accounting from journal checkpoints —
     /// the LaneTally join surface (stable seat ids, journal-derived).
-    Costs(CostsArgs),
+    Costs(RunReadArgs),
     /// Render the shipper's delivery ledger from journal and repository evidence.
     Ledger(LedgerArgs),
 }

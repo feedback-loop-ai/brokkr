@@ -449,7 +449,7 @@ impl Engine {
     /// scripts rather than real Git reads.
     fn read_private(&self) -> Option<&(GitScope, SeatGitStore)> {
         match self.heads {
-            HeadReads::Git { .. } => self.private_git.as_ref(),
+            HeadReads::Git { .. } => self.attempt.private_git.as_ref(),
             #[cfg(test)]
             HeadReads::Scripted(_) => None,
         }
@@ -525,7 +525,7 @@ impl Engine {
     /// refuses with its cause.
     fn current_tree(&self, head_oid: &str) -> Result<Option<tree::Snapshot>, GitPinError> {
         if let (TreeReads::Git { trust, git }, Some((scope, store))) =
-            (&self.trees, &self.private_git)
+            (&self.trees, &self.attempt.private_git)
         {
             let Some((index_bytes, objects_dir)) = store
                 .read_worktree_index()
@@ -567,7 +567,7 @@ impl Engine {
     /// to route through; none where no span is armed or the span met no
     /// repository.
     pub(in crate::engine) fn span_pin(&self) -> Option<&PinnedCheckout> {
-        match self.spans.active_pin()? {
+        match self.attempt.spans.active_pin()? {
             SpanPin::Pinned(pinned) => Some(pinned),
             SpanPin::Unchecked => None,
         }
@@ -621,19 +621,19 @@ impl Engine {
     /// reading, which an unboxed seat's moves are checked against. A tree Git
     /// gave no answer for refuses the arm, whose spans the caller abandons.
     pub(super) fn restage_effect_tree(&mut self) -> Result<(), GitPinError> {
-        if self.private_git.is_none() {
+        if self.attempt.private_git.is_none() {
             return Ok(());
         }
         // The gate is taken out while the private store is read, so it is
         // held once and put back whole, untouched where it read no head.
-        let gate = self.spans.effect.gate.take();
+        let gate = self.attempt.spans.effect.gate.take();
         let Some(GateStart {
             head: Some(head),
             tree: armed,
             host,
         }) = gate
         else {
-            self.spans.effect.gate = gate;
+            self.attempt.spans.effect.gate = gate;
             return Ok(());
         };
         let tree = self.current_tree(&head)?;
@@ -642,7 +642,7 @@ impl Engine {
             head: Some(head.clone()),
             tree: armed,
         }));
-        self.spans.effect.gate = Some(GateStart {
+        self.attempt.spans.effect.gate = Some(GateStart {
             head: Some(head),
             tree,
             host,
@@ -670,7 +670,7 @@ impl Engine {
 
     /// Arm the container guard after the engine publishes its gate-read patch.
     pub(super) fn arm_effect_container_ro(&mut self) {
-        self.spans.effect.container_ro = Some(self.read_container_ro_start());
+        self.attempt.spans.effect.container_ro = Some(self.read_container_ro_start());
     }
 
     /// Begin an effect: every earlier observation is spent, the effect's
@@ -682,20 +682,20 @@ impl Engine {
         protected: bool,
         container_ro: bool,
     ) -> Result<ArmedSpan<Dispatch<'a>>, RefusedArm> {
-        self.spans = Spans {
+        self.attempt.spans = Spans {
             protected,
             ..Spans::default()
         };
-        self.spans.effect_pin = Some(self.arm_span_checkout()?);
+        self.attempt.spans.effect_pin = Some(self.arm_span_checkout()?);
         let gate = match armed.then(|| self.read_gate_start()).transpose() {
             Ok(gate) => gate,
             Err(error) => {
-                self.spans.abandon();
+                self.attempt.spans.abandon();
                 return Err(RefusedArm { error });
             }
         };
         let container_ro = container_ro.then(|| self.read_container_ro_start());
-        self.spans.effect = SpanStart { gate, container_ro };
+        self.attempt.spans.effect = SpanStart { gate, container_ro };
         Ok(ArmedSpan::new())
     }
 
@@ -708,18 +708,18 @@ impl Engine {
         gate: bool,
         container_ro: bool,
     ) -> Result<ArmedSpan<StepAt<'a>>, RefusedArm> {
-        self.spans.observed = None;
-        self.spans.abandon_step();
-        self.spans.step_pin = Some(self.arm_span_checkout()?);
+        self.attempt.spans.observed = None;
+        self.attempt.spans.abandon_step();
+        self.attempt.spans.step_pin = Some(self.arm_span_checkout()?);
         let gate = match gate.then(|| self.read_gate_start()).transpose() {
             Ok(gate) => gate,
             Err(error) => {
-                self.spans.abandon_step();
+                self.attempt.spans.abandon_step();
                 return Err(RefusedArm { error });
             }
         };
         let container_ro = container_ro.then(|| self.read_container_ro_start());
-        self.spans.step = SpanStart { gate, container_ro };
+        self.attempt.spans.step = SpanStart { gate, container_ro };
         Ok(ArmedSpan::new())
     }
 
@@ -747,7 +747,7 @@ impl Engine {
             protected,
             container_ro,
         )?;
-        self.covering =
+        self.attempt.covering =
             (gate_effect || gate_steps).then(|| super::verdict::Covering::of(protected));
         self.observe_active_gate_read_cleanliness();
         Ok(permit)
@@ -756,15 +756,15 @@ impl Engine {
     /// The accepted head of `effect_id`'s latest span, if that span was
     /// checked and HEAD read: what stamps that span's own `covered`.
     pub(super) fn observed_head_of(&self, effect_id: &str) -> Option<&str> {
-        head_of(self.spans.observed.as_ref(), effect_id)
+        head_of(self.attempt.spans.observed.as_ref(), effect_id)
     }
 
     /// The observation a protected effect journals as its `checked_head`:
     /// none outside the protected phase, and none where no span of the
     /// effect accepted a head that reads.
     pub(super) fn checked_head_of(&self, effect_id: &str) -> Option<&str> {
-        let checked = head_of(self.spans.checked.as_ref(), effect_id);
-        checked.filter(|_| self.spans.protected)
+        let checked = head_of(self.attempt.spans.checked.as_ref(), effect_id);
+        checked.filter(|_| self.attempt.spans.protected)
     }
 
     /// Close an armed span without appending an event yet: returns
@@ -772,11 +772,11 @@ impl Engine {
     /// after recording the accepted [`Observed`] head.
     pub(super) fn check_gate_span(&mut self, span: Span, effect_id: &str) -> Option<String> {
         let armed = match span {
-            Span::Effect => std::mem::take(&mut self.spans.effect),
-            Span::Step => std::mem::take(&mut self.spans.step),
+            Span::Effect => std::mem::take(&mut self.attempt.spans.effect),
+            Span::Step => std::mem::take(&mut self.attempt.spans.step),
         };
         if span == Span::Effect {
-            self.spans.step_pin = None;
+            self.attempt.spans.step_pin = None;
         }
         let (defect, observation) = match self.verify_span_pin(span) {
             Some(reason) => (Some(reason), None),
@@ -784,20 +784,20 @@ impl Engine {
         };
         if defect.is_none() {
             if let Some(observed) = observation {
-                self.spans.checked = Some(observed.clone());
-                self.spans.observed = Some(observed);
+                self.attempt.spans.checked = Some(observed.clone());
+                self.attempt.spans.observed = Some(observed);
             }
         }
         if span == Span::Step {
-            self.spans.step_pin = None;
+            self.attempt.spans.step_pin = None;
         }
         defect
     }
 
     fn verify_span_pin(&self, span: Span) -> Option<String> {
         let pin = match span {
-            Span::Effect => self.spans.effect_pin.as_ref(),
-            Span::Step => self.spans.step_pin.as_ref(),
+            Span::Effect => self.attempt.spans.effect_pin.as_ref(),
+            Span::Step => self.attempt.spans.step_pin.as_ref(),
         };
         match pin {
             Some(SpanPin::Pinned(pinned)) => pinned
@@ -881,7 +881,8 @@ impl Engine {
         // copy to run/parked rather than widening that contract in this slice.
         let mut payload =
             super::payloads::effect_indeterminate_opt(effect_id, attempt_id.as_deref(), reason);
-        self.stderr
+        self.attempt
+            .stderr
             .name(EventType::EffectIndeterminate, &mut payload)?;
         self.append_raw(EventType::EffectIndeterminate, payload, attempt_id)
     }

@@ -91,7 +91,9 @@ impl Host {
         evidence: Option<&[u8]>,
     ) -> (PathBuf, Option<PathBuf>) {
         let work = self.base.join(name);
-        std::fs::create_dir_all(&work).unwrap();
+        // Under target/tmp, Git would otherwise discover the enclosing checkout
+        // and decision 0164 could park the run before its driver starts.
+        crate::brokkr_folder::clean_head(&work);
         crate::engine::library(&work);
         let published = evidence.map(|bytes| {
             let at = work.join(".forge/artifacts/sha256");

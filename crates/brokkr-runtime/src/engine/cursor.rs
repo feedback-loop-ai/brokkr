@@ -116,7 +116,7 @@ impl Engine {
             // The retry is admitted over every route it launches, its
             // refused sites' among them (fix round 0106b1r15, R1).
             Waited::Proceed(answers) => {
-                self.cooldown.refused = (waits.iter())
+                self.attempt.refused = (waits.iter())
                     .map(|wait| (wait.provider.clone(), wait.route.clone()))
                     .collect();
                 self.run_gated_attempt(events, state, effect_id, seat, answers)
@@ -143,10 +143,17 @@ impl Engine {
         match self.enforce_approval_gate(events, state, seat)? {
             super::approval::ApprovalGateOutcome::Parked => return Ok(()),
             super::approval::ApprovalGateOutcome::Proceed(target) => {
-                self.approvals.target = target;
+                self.attempt.approved = target;
             }
         }
-        self.run_attempt(events, state, effect_id, seat, answers)
+        self.attempt.answers = answers;
+        let dispatched = self.execute(events, state, effect_id, seat);
+        // A contended checkpoint may still need an indeterminate
+        // settlement. It must not close an abandoned gate span.
+        if dispatched.is_err() {
+            self.attempt.spans.abandon();
+        }
+        dispatched
     }
 
     /// Derive an effect cursor's park before any wait or attempt using its seat's cap.
@@ -391,37 +398,6 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.append_raw(EventType::RunParked, park.payload(evidence), None)?;
         Ok(())
-    }
-
-    /// The attempt itself, with the probe's answer (if the wait ended) set
-    /// for its `effect/started` and cleared before anything else runs.
-    fn run_attempt(
-        &mut self,
-        events: &[EventEnvelope],
-        state: &RunState,
-        effect_id: &str,
-        seat: &str,
-        answers: Vec<ProbeAnswer>,
-    ) -> Result<(), EngineError> {
-        // The probe answers set before an operator retry's new effect are
-        // kept: that request carries no wait of its own.
-        self.cooldown.answers.extend(answers);
-        // `execute` is the one place a gate head is armed, for every body
-        // shape, and an attempt that leaves it through an `Err` — a
-        // checkpoint that would not journal, say — appends no terminal
-        // event and so never reaches the compare. The observation dies with
-        // the span that took it: a stale head here would be spent on the
-        // NEXT effect's terminal event, which could then read a park no
-        // gate earned.
-        let dispatched = self.execute(events, state, effect_id, seat);
-        self.approvals.target = None;
-        self.cooldown.answers.clear();
-        self.cooldown.refused.clear();
-        self.stderr.active = None;
-        if dispatched.is_err() {
-            self.spans.abandon();
-        }
-        dispatched
     }
 
     /// Append any park the terminal record already requires before stderr

@@ -157,35 +157,7 @@ fn two_stage_chain_compiles_pins_manifest_and_executes_end_to_end() {
     );
 
     let bundle = fx.compile("plan-and-build", None).expect("chain compiles");
-    assert_eq!(bundle.machine.initial, "plan__draft");
-    assert_eq!(
-        bundle.machine.phases,
-        vec![
-            "plan__draft",
-            "plan__review",
-            "build__implement",
-            "build__review",
-            "done",
-            "stop"
-        ]
-    );
-    assert_eq!(
-        bundle.protected_phases,
-        vec!["plan__review", "build__review"]
-    );
-    assert_eq!(bundle.outline.needs, vec!["brief"]);
-    assert_eq!(
-        bundle.outline.endings["done"].outputs,
-        vec!["plan_doc", "artifact"]
-    );
-    assert!(bundle.manifest.get("crew").is_none());
-    let chain_rec: ChainManifestRecord =
-        serde_json::from_value(bundle.manifest["chain"].clone()).expect("pinned chain record");
-    assert_eq!(chain_rec.stages.len(), 2);
-    assert_eq!(chain_rec.stages[0].id, "plan");
-    assert_eq!(chain_rec.stages[0].continue_on.as_deref(), Some("done"));
-    assert_eq!(chain_rec.stages[1].id, "build");
-    assert_eq!(chain_rec.stages[1].continue_on, None);
+    let chain_rec = assert_plan_and_build_manifest(&bundle);
 
     let repo = fx.path("repo");
     init_git_repo(&repo);
@@ -219,6 +191,39 @@ fn two_stage_chain_compiles_pins_manifest_and_executes_end_to_end() {
     let from_journal = ChainManifestRecord::of_events(&events).expect("chain in run/started");
     assert_eq!(from_journal, chain_rec);
     assert_eq!(from_journal.label(), "plan -> build");
+}
+
+fn assert_plan_and_build_manifest(bundle: &Bundle) -> ChainManifestRecord {
+    assert_eq!(bundle.machine.initial, "plan__draft");
+    assert_eq!(
+        bundle.machine.phases,
+        vec![
+            "plan__draft",
+            "plan__review",
+            "build__implement",
+            "build__review",
+            "done",
+            "stop"
+        ]
+    );
+    assert_eq!(
+        bundle.protected_phases,
+        vec!["plan__review", "build__review"]
+    );
+    assert_eq!(bundle.outline.needs, vec!["brief"]);
+    assert_eq!(
+        bundle.outline.endings["done"].outputs,
+        vec!["plan_doc", "artifact"]
+    );
+    assert!(bundle.manifest.get("crew").is_none());
+    let chain_rec: ChainManifestRecord =
+        serde_json::from_value(bundle.manifest["chain"].clone()).expect("pinned chain record");
+    assert_eq!(chain_rec.stages.len(), 2);
+    assert_eq!(chain_rec.stages[0].id, "plan");
+    assert_eq!(chain_rec.stages[0].continue_on.as_deref(), Some("done"));
+    assert_eq!(chain_rec.stages[1].id, "build");
+    assert_eq!(chain_rec.stages[1].continue_on, None);
+    chain_rec
 }
 
 #[test]
@@ -847,10 +852,10 @@ fn non_chain_baseline_manifest_and_digest_remain_byte_identical() {
     // Golden manifest digest and canonical JSON of a self-contained deterministic
     // standalone recipe fixture. The fixture's shape is the pre-Slice-2 one
     // (`b0d6f05a9b`, whose engine was 0.17.0); the pinned bytes and digest carry
-    // the current engine version (0.21.0) and are re-measured at each version bump.
+    // the current engine version (0.22.0) and are re-measured at each version bump.
     const GOLDEN_PRE_SLICE2_DIGEST: &str =
-        "9cca4df77b683ff25fff3bbbdc0356f259ed88712d76249ff4db3257eecc0d92";
-    const GOLDEN_PRE_SLICE2_CANONICAL: &str = r#"{"bundle_name":"golden-standalone","capabilities":{"definitions":{},"dialects":{},"grants":{},"realm":"<unmapped>","sites":{"review":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"review","subtracted":[]},"work":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"work","subtracted":[]}}},"database_schema":1,"driver_protocol":1,"engine":"0.21.0","event_schema":1,"files":{"bundle.json":"ce4112af72980a3e9edbb8488286b46ffd0f203462c6bca08caa75662840dc98","policy.json":"6bf9dc95236e9ca932f38a0d081264729c695010b73881293405e9525d56f32d","roles/review.md":"c63f564fc0fa10863e13c094c10255866edc675e04ed0046555ec30740a49e49","roles/work.md":"20ae93e096f81486b8c0f9cf63d1bcdcd3ee67895720a41bbf82ec7272c4b2c7"}}"#;
+        "e648d0dfe7511e9a206d15afa8355dd7691a1e9c633654b86d39ef27a8aa4504";
+    const GOLDEN_PRE_SLICE2_CANONICAL: &str = r#"{"bundle_name":"golden-standalone","capabilities":{"definitions":{},"dialects":{},"grants":{},"realm":"<unmapped>","sites":{"review":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"review","subtracted":[]},"work":{"asks":{},"candidates":[{"held":{},"model_pins":{"read":[]},"native":{"inventory":"unmeasured","reason":"no adapter declares provider 'exec'"},"not_held":{},"notices":[],"provider":"exec"}],"office":"work","subtracted":[]}}},"database_schema":1,"driver_protocol":1,"engine":"0.22.0","event_schema":1,"files":{"bundle.json":"ce4112af72980a3e9edbb8488286b46ffd0f203462c6bca08caa75662840dc98","policy.json":"6bf9dc95236e9ca932f38a0d081264729c695010b73881293405e9525d56f32d","roles/review.md":"c63f564fc0fa10863e13c094c10255866edc675e04ed0046555ec30740a49e49","roles/work.md":"20ae93e096f81486b8c0f9cf63d1bcdcd3ee67895720a41bbf82ec7272c4b2c7"}}"#;
 
     let tmp = tempfile::tempdir().unwrap();
     let fixture = tmp.path().join("golden");

@@ -47,6 +47,8 @@ macro_rules! queue_entries_with_provenance {
             (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id),
             l.seq, l.finding, e.realm, ",
             $merged,
+            ", COALESCE((SELECT json_agg(json_build_array(w.awaits, w.condition) ORDER BY w.awaits)
+                    FROM brokkr_queue_waits w WHERE w.entry_id = e.id), '[]')",
             "
      FROM brokkr_queue_entries e
      LEFT JOIN LATERAL (
@@ -58,32 +60,55 @@ macro_rules! queue_entries_with_provenance {
         )
     };
 }
-macro_rules! list_queue_tail {
+/// Each realm's latest claim mark (decision 0152 ruling 4).
+macro_rules! realm_claim_marks {
     () => {
-        "WHERE e.status <> 'dropped'
-     ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END,
-              e.priority DESC, e.id ASC"
+        "SELECT realm, MAX(claim_mark) FROM brokkr_queue_entries
+         WHERE claim_mark IS NOT NULL GROUP BY realm"
     };
 }
-const LIST_QUEUE_SQL: &str =
-    queue_entries_with_provenance!(queue_merge_exists!(), list_queue_tail!());
-const LIST_QUEUE_WITHOUT_MERGES_SQL: &str = queue_entries_with_provenance!("0", list_queue_tail!());
-const LIST_ALL_WAITS_SQL: &str =
-    "SELECT entry_id, awaits, condition FROM brokkr_queue_waits ORDER BY entry_id ASC, awaits ASC";
-const SELECT_QUEUE_ENTRY_SQL: &str =
-    queue_entries_with_provenance!(queue_merge_exists!(), "WHERE e.id = $1::bigint");
-const SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL: &str =
-    queue_entries_with_provenance!("0", "WHERE e.id = $1::bigint");
-const SELECT_ENTRY_POSITION_SQL: &str =
-    "SELECT COUNT(*) + 1 FROM brokkr_queue_entries
-     WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = ''))
-       AND realm IS NOT DISTINCT FROM $3
-       AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))";
-/// Each realm's latest claim mark (decision 0152 ruling 4).
-const REALM_CLAIM_MARKS_SQL: &str = "SELECT realm, MAX(claim_mark) FROM brokkr_queue_entries
-     WHERE claim_mark IS NOT NULL GROUP BY realm";
-const SELECT_ENTRY_WAITS_SQL: &str =
-    "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC";
+macro_rules! active_entries {
+    () => {
+        "e.status NOT IN ('dropped', 'claimed') OR (e.status = 'claimed' AND (COALESCE(e.run_id, '') = '' OR e.spawned_at IS NULL))"
+    };
+}
+
+// A route fence stays READ COMMITTED to observe new route epochs. Read the
+// entire dispatch order in one statement so entries, waits and turn marks
+// still share a snapshot. Include claims on subsequently dropped entries.
+macro_rules! list_queue_sql {
+    ($merged:expr, $filter:expr) => {
+        queue_entries_with_provenance!(
+            concat!($merged, ", marks.latest"),
+            concat!("LEFT JOIN (", realm_claim_marks!(), ") marks(realm, latest)
+                ON marks.realm IS NOT DISTINCT FROM e.realm
+             WHERE ", $filter, "
+             ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END,
+                      e.priority DESC, e.id ASC")
+        )
+    };
+}
+pub(crate) const LIST_QUEUE_SQL: &str =
+    list_queue_sql!(queue_merge_exists!(), "e.status <> 'dropped'");
+const LIST_QUEUE_WITHOUT_MERGES_SQL: &str = list_queue_sql!("0", "e.status <> 'dropped'");
+pub(crate) const LIST_ACTIVE_QUEUE_SQL: &str =
+    list_queue_sql!(queue_merge_exists!(), active_entries!());
+const LIST_ACTIVE_QUEUE_WITHOUT_MERGES_SQL: &str = list_queue_sql!("0", active_entries!());
+// The fence runs at READ COMMITTED. Count preceding entries and collect
+// waits in the entry statement so all three values share one snapshot.
+macro_rules! queue_entry_sql {
+    ($merged:expr) => {
+        queue_entries_with_provenance!(
+            concat!($merged, ", (SELECT COUNT(*) FROM brokkr_queue_entries q
+                WHERE (q.status IN ('pending', 'held', 'launching') OR (q.status = 'claimed' AND COALESCE(q.run_id, '') = ''))
+                  AND q.realm IS NOT DISTINCT FROM e.realm
+                  AND (q.priority > e.priority OR (q.priority = e.priority AND q.id < e.id)))"),
+            "WHERE e.id = $1::bigint"
+        )
+    };
+}
+pub(crate) const SELECT_QUEUE_ENTRY_SQL: &str = queue_entry_sql!(queue_merge_exists!());
+const SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL: &str = queue_entry_sql!("0");
 const SELECT_ENTRY_STATUS_FOR_UPDATE_SQL: &str =
     "SELECT status, run_id FROM brokkr_queue_entries WHERE id = $1::bigint FOR UPDATE";
 const SELECT_RUN_LINK_SQL: &str = "SELECT id FROM brokkr_queue_entries WHERE run_id = $1 LIMIT 1";
@@ -98,10 +123,20 @@ const HOLD_QUEUE_ENTRY_SQL: &str = "UPDATE brokkr_queue_entries
      WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
 const CHECK_LEASE_STANDS_SQL: &str =
     "SELECT 1 FROM brokkr_queue_entries WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
-const RECONCILE_LINK_SQL: &str =
-    "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3 WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL";
-const RECONCILE_RECLAIM_SQL: &str =
-    "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL";
+// A spawn mark without a link cannot attest to the recovered or retried run.
+macro_rules! reconcilable_launch {
+    () => {
+        "(status IN ('launching', 'claimed') AND (run_id IS NULL OR run_id = ''))"
+    };
+}
+const RECONCILE_LINK_SQL: &str = concat!(
+    "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3, spawned_at = NULL WHERE id = $2::bigint AND ",
+    reconcilable_launch!()
+);
+const RECONCILE_RECLAIM_SQL: &str = concat!(
+    "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL, run_id = NULL, spawned_at = NULL WHERE id = $1::bigint AND ",
+    reconcilable_launch!()
+);
 const INSERT_DISPATCH_HOLDER_SQL: &str =
     "INSERT INTO brokkr_dispatch_holders (pid, started_at) VALUES ($1::integer, $2) RETURNING generation";
 const SELECT_DISPATCH_HOLDER_SQL: &str =
@@ -115,13 +150,13 @@ const SELECT_ENTRY_CLAIMED_BY_SQL: &str =
     "SELECT claimed_by FROM brokkr_queue_entries WHERE id = $1::bigint";
 
 const ADOPT_QUEUE_CLAIM_SQL: &str =
-    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2";
+    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND spawned_at IS NULL AND claimed_by = $2";
 const ADOPT_QUEUE_CLAIM_PINNED_SQL: &str =
-    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
+    "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
 const MARK_QUEUE_SPAWNED_SQL: &str =
-    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3";
+    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND claimed_by = $3";
 const MARK_QUEUE_SPAWNED_PINNED_SQL: &str =
-    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
+    "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND claimed_by = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5";
 const SELECT_ENTRY_SPAWNED_SQL: &str =
     "SELECT spawned_at FROM brokkr_queue_entries WHERE id = $1::bigint";
 
@@ -180,41 +215,49 @@ pub(crate) fn enqueue(
     )
 }
 
-pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, StoreError> {
-    client.in_transaction_with_begin(
-        REPEATABLE_READ_ONLY_BEGIN,
-        |tx| {
-            let sql = select_queue_sql(tx, LIST_QUEUE_SQL, LIST_QUEUE_WITHOUT_MERGES_SQL)?;
-            let entries_res = tx.query(sql, &[]).map_err(PgError::into_store_error)?;
-            let waits_res = tx
-                .query(LIST_ALL_WAITS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            let mut waits_by_entry: BTreeMap<i64, Vec<Wait>> = BTreeMap::new();
-            for row in &waits_res.rows {
-                let entry_id = row.get_i64(0).map_err(PgError::into_store_error)?;
-                let awaits = EntryId(row.get_i64(1).map_err(PgError::into_store_error)?);
-                let cond = parse_wait_on(row.get_str(2).map_err(PgError::into_store_error)?)?;
-                waits_by_entry.entry(entry_id).or_default().push(Wait {
-                    entry: awaits,
-                    on: cond,
-                });
-            }
-            let mut out = Vec::with_capacity(entries_res.rows.len());
-            let mut places = BTreeMap::new();
-            for row in &entries_res.rows {
-                out.push(decode_queue_row(row, &mut waits_by_entry, &mut places)?);
-            }
-            Ok(dispatch_order(out, &claim_marks(tx)?))
-        },
-        PgError::into_store_error,
+pub(crate) fn list_queue(
+    client: &crate::CoordinationClient,
+) -> Result<Vec<QueueEntry>, StoreError> {
+    read_queue(client, LIST_QUEUE_SQL, LIST_QUEUE_WITHOUT_MERGES_SQL)
+}
+
+pub(crate) fn list_active_queue(
+    client: &crate::CoordinationClient,
+) -> Result<Vec<QueueEntry>, StoreError> {
+    read_queue(
+        client,
+        LIST_ACTIVE_QUEUE_SQL,
+        LIST_ACTIVE_QUEUE_WITHOUT_MERGES_SQL,
     )
+}
+
+fn read_queue(
+    client: &crate::CoordinationClient,
+    with_merges: &'static str,
+    without_merges: &'static str,
+) -> Result<Vec<QueueEntry>, StoreError> {
+    client.read(Some(REPEATABLE_READ_ONLY_BEGIN), |tx| {
+        let sql = select_queue_sql(tx, with_merges, without_merges)?;
+        let entries_res = tx.query(sql, &[]).map_err(PgError::into_store_error)?;
+        let mut out = Vec::with_capacity(entries_res.rows.len());
+        let mut places = BTreeMap::new();
+        let mut marks = BTreeMap::new();
+        for row in &entries_res.rows {
+            let entry = decode_queue_row(row, &mut places)?;
+            if let Some(mark) = row.get_opt_i64(11).map_err(PgError::into_store_error)? {
+                marks.insert(entry.realm.clone(), mark);
+            }
+            out.push(entry);
+        }
+        Ok(dispatch_order(out, &marks))
+    })
 }
 
 /// Each realm's latest claim mark, the turn [`dispatch_order`] and the
 /// claim's walk read (decision 0152 ruling 4).
 pub(crate) fn claim_marks(tx: &mut PgClient) -> Result<BTreeMap<Option<String>, i64>, StoreError> {
     let res = tx
-        .query(REALM_CLAIM_MARKS_SQL, &[])
+        .query(realm_claim_marks!(), &[])
         .map_err(PgError::into_store_error)?;
     let mut marks = BTreeMap::new();
     for row in &res.rows {
@@ -263,50 +306,27 @@ pub(crate) fn dispatch_holder(
     Ok(Some((generation, pid, started_at)))
 }
 
-pub(crate) fn queue_entry(client: &mut PgClient, id: EntryId) -> Result<QueueEntry, StoreError> {
-    client.in_transaction_with_begin(
-        REPEATABLE_READ_ONLY_BEGIN,
-        |tx| {
-            let id_str = id.0.to_string();
-            let sql = select_queue_sql(
-                tx,
-                SELECT_QUEUE_ENTRY_SQL,
-                SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL,
-            )?;
-            let res = tx
-                .query(sql, &[Some(id_str.as_str())])
-                .map_err(PgError::into_store_error)?;
-            let Some(row) = res.rows.first() else {
-                return Err(QueueRefusal::UnknownEntry(id).into());
-            };
-            let priority = row.get_i64(2).map_err(PgError::into_store_error)?;
-            let prio_str = priority.to_string();
-            let realm = row.get_opt_str(9).map_err(PgError::into_store_error)?;
-            let params = [Some(prio_str.as_str()), Some(id_str.as_str()), realm];
-            let pos_res = tx
-                .query(SELECT_ENTRY_POSITION_SQL, &params)
-                .map_err(PgError::into_store_error)?;
-            let one_based = pos_res.rows[0]
-                .get_i64(0)
-                .map_err(PgError::into_store_error)? as u32;
-            let waits_res = tx
-                .query(SELECT_ENTRY_WAITS_SQL, &[Some(id_str.as_str())])
-                .map_err(PgError::into_store_error)?;
-            let mut waits = Vec::with_capacity(waits_res.rows.len());
-            for wait_row in &waits_res.rows {
-                let awaits = EntryId(wait_row.get_i64(0).map_err(PgError::into_store_error)?);
-                let raw_cond = wait_row.get_str(1).map_err(PgError::into_store_error)?;
-                let on = parse_wait_on(raw_cond)?;
-                waits.push(Wait { entry: awaits, on });
-            }
-            let mut waits_map = BTreeMap::new();
-            waits_map.insert(id.0, waits);
-            let realm = decoded_opt_col(row, 9)?;
-            let mut places = BTreeMap::from([(realm, one_based.saturating_sub(1))]);
-            decode_queue_row(row, &mut waits_map, &mut places)
-        },
-        PgError::into_store_error,
-    )
+pub(crate) fn queue_entry(
+    client: &crate::CoordinationClient,
+    id: EntryId,
+) -> Result<QueueEntry, StoreError> {
+    client.read(Some(REPEATABLE_READ_ONLY_BEGIN), |tx| {
+        let id_str = id.0.to_string();
+        let sql = select_queue_sql(
+            tx,
+            SELECT_QUEUE_ENTRY_SQL,
+            SELECT_QUEUE_ENTRY_WITHOUT_MERGES_SQL,
+        )?;
+        let res = tx
+            .query(sql, &[Some(id_str.as_str())])
+            .map_err(PgError::into_store_error)?;
+        let Some(row) = res.rows.first() else {
+            return Err(QueueRefusal::UnknownEntry(id).into());
+        };
+        let ahead = row.get_i64(11).map_err(PgError::into_store_error)? as u32;
+        let mut places = BTreeMap::from([(decoded_opt_col(row, 9)?, ahead)]);
+        decode_queue_row(row, &mut places)
+    })
 }
 
 fn queue_lease_args(entry: EntryId, worker: &str, generation: Generation) -> (String, String) {
@@ -329,6 +349,9 @@ pub(crate) fn queue_link_port(
     run_id: &str,
     link: QueueLink,
 ) -> Result<(), StoreError> {
+    if run_id.is_empty() {
+        return Err(StoreError::RunIdUnnameable(String::new()));
+    }
     let (id_str, lease) = queue_lease_args(entry, worker, generation);
     match link {
         QueueLink::StandingClaim => {}
@@ -703,30 +726,45 @@ pub(crate) fn parse_wait_on(word: &str) -> Result<WaitOn, StoreError> {
         })
 }
 
+fn decode_latch_col(row: &PgRow) -> Result<Option<Latch>, StoreError> {
+    let latch_seq = row.get_opt_i64(7).map_err(PgError::into_store_error)?;
+    let latch_finding = decoded_opt_col(row, 8)?;
+    Ok(latch_seq
+        .zip(latch_finding)
+        .map(|(seq, finding)| Latch::new(seq, finding)))
+}
+
+fn decode_waits_col(row: &PgRow) -> Result<Vec<Wait>, StoreError> {
+    let raw = row.get_str(12).map_err(PgError::into_store_error)?;
+    let pairs: Vec<(i64, String)> = serde_json::from_str(raw)?;
+    let mut waits = Vec::with_capacity(pairs.len());
+    for (id, condition) in pairs {
+        waits.push(Wait {
+            entry: EntryId(id),
+            on: parse_wait_on(&condition)?,
+        });
+    }
+    Ok(waits)
+}
+
 /// One entry row, its place counted in its own realm's queue by `places`.
 fn decode_queue_row(
     row: &PgRow,
-    waits_by_entry: &mut BTreeMap<i64, Vec<Wait>>,
     places: &mut BTreeMap<Option<String>, u32>,
 ) -> Result<QueueEntry, StoreError> {
     let id = row.get_i64(0).map_err(PgError::into_store_error)?;
     let status = row.get_str(1).map_err(PgError::into_store_error)?;
     let priority = row.get_i64(2).map_err(PgError::into_store_error)?;
-    let payload = decode_pg_text(row.get_str(3).map_err(PgError::into_store_error)?)
-        .map_err(PgError::into_store_error)?;
-    let added_at = row
-        .get_str(4)
-        .map_err(PgError::into_store_error)?
-        .to_string();
+    let payload = decoded_text_col(row, 3)?;
+    let added_at = row.get_str(4).map_err(PgError::into_store_error)?;
     let run_id = row.get_opt_str(5).map_err(PgError::into_store_error)?;
     let pin = row.get_opt_i64(6).map_err(PgError::into_store_error)?;
-    let latch_seq = row.get_opt_i64(7).map_err(PgError::into_store_error)?;
-    let latch_finding = decoded_opt_col(row, 8)?;
+    let latch = decode_latch_col(row)?;
     let realm = decoded_opt_col(row, 9)?;
     let merged = row.get_i64(10).map_err(PgError::into_store_error)? != 0;
+    let waits = decode_waits_col(row)?;
     let pos = places.entry(realm.clone()).or_insert(0);
     let (state, position) = decode_entry_state(status, run_id, merged, pos)?;
-    let waits = waits_by_entry.remove(&id).unwrap_or_default();
     let mut entry = QueueEntry::new(
         EntryId(id),
         position,
@@ -734,12 +772,10 @@ fn decode_queue_row(
         priority,
         waits,
         payload,
-        added_at,
+        added_at.to_string(),
     );
     entry.set_pin(pin);
-    entry.latch = latch_seq
-        .zip(latch_finding)
-        .map(|(seq, finding)| Latch::new(seq, finding));
+    entry.latch = latch;
     Ok(entry.with_realm(realm))
 }
 

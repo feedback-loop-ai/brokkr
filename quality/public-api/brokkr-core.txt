@@ -612,7 +612,9 @@ pub brokkr_core::egress::EgressPolicy::rules: alloc::vec::Vec<brokkr_core::egres
 impl brokkr_core::egress::EgressPolicy
 pub fn brokkr_core::egress::EgressPolicy::canonical_digest(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
 pub fn brokkr_core::egress::EgressPolicy::canonical_json(&self) -> core::result::Result<alloc::string::String, brokkr_core::egress::EgressPolicyError>
+pub fn brokkr_core::egress::EgressPolicy::credential_names(&self) -> alloc::collections::btree::set::BTreeSet<&str>
 pub fn brokkr_core::egress::EgressPolicy::evaluate(&self, &brokkr_core::egress::EgressRequest<'_>) -> core::result::Result<brokkr_core::egress::RuleMatch<'_>, brokkr_core::egress::EgressDenyReason>
+pub fn brokkr_core::egress::EgressPolicy::from_value(serde_json::value::Value) -> core::result::Result<Self, brokkr_core::egress::EgressPolicyError>
 pub fn brokkr_core::egress::EgressPolicy::parse_json(&str) -> core::result::Result<Self, brokkr_core::egress::EgressPolicyError>
 pub fn brokkr_core::egress::EgressPolicy::validate(&self) -> core::result::Result<(), brokkr_core::egress::EgressPolicyError>
 pub struct brokkr_core::egress::EgressRequest<'a>
@@ -635,6 +637,10 @@ pub struct brokkr_core::egress::RuleMatch<'a>
 pub brokkr_core::egress::RuleMatch::normalized_host: alloc::string::String
 pub brokkr_core::egress::RuleMatch::rule: &'a brokkr_core::egress::EgressRule
 pub brokkr_core::egress::RuleMatch::rule_index: usize
+pub const brokkr_core::egress::HARNESS_HOME_ENV_NAMES: [&str; 5]
+pub const brokkr_core::egress::MANIFEST_PREFIX: &str
+pub const brokkr_core::egress::PI_AGENT_DIR_ENV: &str
+pub fn brokkr_core::egress::displaces_harness_config(&str) -> bool
 pub fn brokkr_core::egress::is_blocked_egress_ipv4_octets([u8; 4]) -> bool
 pub fn brokkr_core::egress::is_blocked_egress_ipv6_segments([u16; 8]) -> bool
 pub fn brokkr_core::egress::is_http_token(&str) -> bool
@@ -642,6 +648,7 @@ pub fn brokkr_core::egress::is_numeric_ipv4_spelling(&str) -> bool
 pub fn brokkr_core::egress::is_private_or_local_ipv4_octets([u8; 4]) -> bool
 pub fn brokkr_core::egress::is_private_or_local_ipv6_segments([u16; 8]) -> bool
 pub fn brokkr_core::egress::is_valid_secret_name(&str) -> bool
+pub fn brokkr_core::egress::manifest_key(&str) -> alloc::string::String
 pub mod brokkr_core::ending
 pub enum brokkr_core::ending::Citation
 pub brokkr_core::ending::Citation::Ref(alloc::string::String)
@@ -802,6 +809,7 @@ pub enum brokkr_core::findings::CoveredHead
 pub brokkr_core::findings::CoveredHead::Commit(alloc::string::String)
 pub brokkr_core::findings::CoveredHead::Digest(alloc::string::String)
 pub enum brokkr_core::findings::EngineMarker
+pub brokkr_core::findings::EngineMarker::EgressDenied
 pub brokkr_core::findings::EngineMarker::MemberFinished
 pub brokkr_core::findings::EngineMarker::StepFinished
 impl brokkr_core::findings::EngineMarker
@@ -1108,6 +1116,7 @@ pub fn brokkr_core::fold::fold_onto(brokkr_core::fold::RunState, &[brokkr_core::
 pub fn brokkr_core::fold::is_late_word(&brokkr_core::envelope::EventEnvelope) -> bool
 pub fn brokkr_core::fold::is_repair(&brokkr_core::envelope::EventEnvelope) -> bool
 pub fn brokkr_core::fold::lawful_after_terminal(brokkr_core::envelope::EventType) -> bool
+pub fn brokkr_core::fold::require_run_started(&brokkr_core::envelope::EventEnvelope) -> core::result::Result<(), brokkr_core::fold::FoldError>
 pub fn brokkr_core::fold::reserved_annotation(&str) -> bool
 pub fn brokkr_core::fold::reserved_word(&brokkr_core::envelope::EventEnvelope) -> core::option::Option<&'static str>
 pub fn brokkr_core::fold::retry_command(&brokkr_core::fold::RunState) -> brokkr_core::fold::OperatorCommand
@@ -1379,6 +1388,8 @@ pub brokkr_core::page::Row::ruled: core::option::Option<brokkr_core::summary::Ru
 pub brokkr_core::page::Row::run_id: alloc::string::String
 pub brokkr_core::page::Row::status: core::option::Option<brokkr_core::fold::Status>
 pub brokkr_core::page::Row::stop_accepted_seq: core::option::Option<u64>
+impl brokkr_core::page::Row
+pub fn brokkr_core::page::Row::compact(&mut self)
 pub struct brokkr_core::page::Whole
 pub brokkr_core::page::Whole::acknowledged: core::option::Option<brokkr_core::page::Copied>
 pub brokkr_core::page::Whole::feature: alloc::string::String
@@ -1798,6 +1809,7 @@ pub fn brokkr_core::realms::recorded_boundary::serialize<S: serde_core::ser::Ser
 pub enum brokkr_core::realms::Boundary
 pub brokkr_core::realms::Boundary::Container
 pub brokkr_core::realms::Boundary::Harness
+pub brokkr_core::realms::Boundary::MicroVm
 pub brokkr_core::realms::Boundary::Namespace
 pub brokkr_core::realms::Boundary::Open
 pub brokkr_core::realms::Boundary::Seatbelt
@@ -1950,6 +1962,7 @@ pub brokkr_core::realms::Word::Consumes
 pub brokkr_core::realms::Word::Dialect
 pub brokkr_core::realms::Word::House
 pub brokkr_core::realms::Word::Journal
+pub brokkr_core::realms::Word::MicroVm
 pub brokkr_core::realms::Word::Publishes
 pub struct brokkr_core::realms::BoundaryError(pub alloc::string::String)
 pub struct brokkr_core::realms::CapabilityGrant
@@ -1993,13 +2006,14 @@ impl brokkr_core::realms::RealmMap
 pub fn brokkr_core::realms::RealmMap::journal_of<'a>(&'a self, &'a brokkr_core::realms::Realm) -> &'a str
 pub fn brokkr_core::realms::RealmMap::of(&str, serde_json::value::Value) -> core::result::Result<(brokkr_core::realms::RealmMap, serde_json::value::Value), brokkr_core::realms::RealmsError>
 pub fn brokkr_core::realms::RealmMap::parse(&str, &str) -> core::result::Result<(brokkr_core::realms::RealmMap, serde_json::value::Value), brokkr_core::realms::RealmsError>
-pub const brokkr_core::realms::BOUNDARIES: [brokkr_core::realms::Boundary; 5]
+pub const brokkr_core::realms::BOUNDARIES: [brokkr_core::realms::Boundary; 6]
 pub const brokkr_core::realms::DEFAULT_MAP_FILE: &str
 pub const brokkr_core::realms::GRANT_KEYS: [&str; 3]
 pub const brokkr_core::realms::LEGACY_REALM_KEY: &str
 pub const brokkr_core::realms::NOT_APPLICABLE: &str
-pub const brokkr_core::realms::SCHEMAS: [&str; 9]
+pub const brokkr_core::realms::SCHEMAS: [&str; 10]
 pub const brokkr_core::realms::SCHEMA_V1: &str
+pub const brokkr_core::realms::SCHEMA_V10: &str
 pub const brokkr_core::realms::SCHEMA_V2: &str
 pub const brokkr_core::realms::SCHEMA_V3: &str
 pub const brokkr_core::realms::SCHEMA_V4: &str
@@ -2242,6 +2256,9 @@ pub const brokkr_core::seat::AGY_TRANSCRIPT_FILE: &str
 pub const brokkr_core::seat::AGY_TRANSCRIPT_KIND: &str
 pub const brokkr_core::seat::GROK_TRANSCRIPT_FILE: &str
 pub const brokkr_core::seat::GROK_TRANSCRIPT_KIND: &str
+pub const brokkr_core::seat::MUSE_SESSIONS_DIR: &str
+pub const brokkr_core::seat::MUSE_TRANSCRIPT_FILE: &str
+pub const brokkr_core::seat::MUSE_TRANSCRIPT_KIND: &str
 pub const brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE: &str
 pub const brokkr_core::seat::OPENCODE_TRANSCRIPT_KIND: &str
 pub const brokkr_core::seat::PI_TRANSCRIPT_KIND: &str
@@ -2262,6 +2279,7 @@ pub fn brokkr_core::seat::is_pi_session_id(&str) -> bool
 pub fn brokkr_core::seat::is_qoder_session_id(&str) -> bool
 pub fn brokkr_core::seat::is_record_kind_word(&str) -> bool
 pub fn brokkr_core::seat::is_valid_transcript_home(&str) -> bool
+pub fn brokkr_core::seat::muse_session_id(&str) -> core::option::Option<&str>
 pub fn brokkr_core::seat::pi_session_file_id(&str) -> core::option::Option<&str>
 pub fn brokkr_core::seat::priced(f64) -> core::option::Option<f64>
 pub fn brokkr_core::seat::reported<T: serde_core::ser::Serialize, S: serde_core::ser::Serializer>(&core::option::Option<T>, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>

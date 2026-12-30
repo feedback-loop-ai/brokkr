@@ -27,7 +27,6 @@ use crate::coordination::{
     queue_latch_in_tx, queue_merge_exists,
 };
 use crate::error::PgError;
-use crate::lock_client;
 use crate::locks::{advisory_key, lock_advisory_xact};
 use crate::schema::{current_schema, decode_pg_text, encode_pg_text};
 use crate::wire::{PgClient, ROLLBACK_CANDIDATE_SQL};
@@ -87,12 +86,34 @@ impl CoordinationClient {
         self.colocated
     }
 
-    /// The connection, once no other thread holds it.
-    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, PgClient>, StoreError> {
+    pub(crate) fn client_ptr(&self) -> *const Mutex<PgClient> {
+        Arc::as_ptr(&self.client)
+    }
+
+    fn check_claimant(&self) -> Result<(), StoreError> {
         if *claimant(&self.claimant) == Some(thread::current().id()) {
             return Err(QueueRefusal::Reentered.into());
         }
-        Ok(lock_client(&self.client))
+        Ok(())
+    }
+
+    pub(crate) fn read<T>(
+        &self,
+        begin: Option<&str>,
+        read: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.check_claimant()?;
+        crate::fence::read_client(&self.client, begin, read)
+    }
+
+    pub(crate) fn check_unfenced(&self) -> Result<(), StoreError> {
+        crate::fence::check_unfenced(&self.client)
+    }
+
+    /// The connection, once no other thread holds it.
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, PgClient>, StoreError> {
+        self.check_claimant()?;
+        crate::fence::lock_unfenced(&self.client)
     }
 
     /// [`claim_next`] over the connection, held for this thread's claim.

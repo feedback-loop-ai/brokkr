@@ -1,8 +1,38 @@
 use std::fs;
-use std::os::unix::fs::symlink;
+use std::os::unix::fs::{symlink, PermissionsExt};
 
 use super::super::tests::durable_attempt;
 use super::*;
+
+#[test]
+fn cold_store_directory_is_private() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::cold(None, dir.path(), Kind::Native).unwrap();
+    assert_eq!(
+        fs::metadata(&store.home).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+}
+
+#[test]
+fn private_database_creation_refuses_existing_files_and_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::cold(None, dir.path(), Kind::Native).unwrap();
+    let db = store.database();
+    let existing = dir.path().join("existing");
+    fs::write(&db, b"preserve").unwrap();
+    let refuse = || {
+        assert_eq!(
+            store.create_database().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+    };
+    refuse();
+    fs::rename(&db, &existing).unwrap();
+    symlink(&existing, &db).unwrap();
+    refuse();
+    assert_eq!(fs::read(&existing).unwrap(), b"preserve");
+}
 
 #[test]
 fn opencode_kept_store_reopen_refuses_symlinks() {
@@ -10,10 +40,10 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
     let root = dir.path().canonicalize().unwrap();
     let attempt = durable_attempt(&root);
     let durable = DurableHome::open(&attempt).unwrap();
-    let store = Store::cold(Some(&durable), &root).unwrap();
+    let store = Store::cold(Some(&durable), &root, Kind::Native).unwrap();
     let home = store.home.clone();
     drop(store);
-    drop(Store::reopen(&durable, &home).unwrap());
+    drop(Store::reopen(&durable, &home, Kind::Native).unwrap());
 
     // Each link leads to the very directory the reopen would otherwise
     // accept. The refusal must come from the component walk.
@@ -28,7 +58,7 @@ fn opencode_kept_store_reopen_refuses_symlinks() {
         symlink(&moved, component).unwrap();
         assert!(
             matches!(
-                Store::reopen(&durable, &home),
+                Store::reopen(&durable, &home, Kind::Native),
                 Err(LaunchError::KeptStore(error))
                     if matches!(error.raw_os_error(), Some(libc::ENOTDIR | libc::ELOOP))
             ),
@@ -67,11 +97,11 @@ fn reopening_a_store_refuses_control_characters_in_its_path() {
         .join("control\ncharacter");
     fs::create_dir(&root).unwrap();
     let durable = DurableHome::open(&durable_attempt(&root)).unwrap();
-    let store = Store::cold(Some(&durable), &root).unwrap();
+    let store = Store::cold(Some(&durable), &root, Kind::Native).unwrap();
     let home = store.home.clone();
     drop(store);
     assert!(matches!(
-        Store::reopen(&durable, &home),
+        Store::reopen(&durable, &home, Kind::Native),
         Err(LaunchError::Target)
     ));
 }
@@ -79,18 +109,25 @@ fn reopening_a_store_refuses_control_characters_in_its_path() {
 #[test]
 fn the_kept_database_must_be_a_regular_file() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::cold(None, dir.path()).unwrap();
+    let store = Store::cold(None, dir.path(), Kind::Native).unwrap();
     fs::create_dir(store.database()).unwrap();
     assert!(matches!(store.require_database(), Err(LaunchError::Target)));
     fs::remove_dir(store.database()).unwrap();
-    fs::write(store.database(), "").unwrap();
+    store.create_database().unwrap();
+    assert!(matches!(store.require_database(), Err(LaunchError::Target)));
+    fs::write(store.database(), "data").unwrap();
+    for mode in [0o400, 0o640, 0o604, 0o700] {
+        fs::set_permissions(store.database(), fs::Permissions::from_mode(mode)).unwrap();
+        assert!(matches!(store.require_database(), Err(LaunchError::Target)));
+    }
+    fs::set_permissions(store.database(), fs::Permissions::from_mode(0o600)).unwrap();
     store.require_database().unwrap();
 }
 
 #[test]
 fn the_retained_export_must_exist_and_be_regular_and_bounded() {
     let dir = tempfile::tempdir().unwrap();
-    let store = Store::cold(None, dir.path()).unwrap();
+    let store = Store::cold(None, dir.path(), Kind::Native).unwrap();
     let export = store.home.join(OPENCODE_TRANSCRIPT_FILE);
     assert_eq!(
         store.retained_export().unwrap_err().kind(),
@@ -119,9 +156,9 @@ fn the_next_opencode_visit_does_not_wait_for_an_inherited_directory_descriptor()
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let durable = DurableHome::open(&durable_attempt(&root)).unwrap();
-    let cold = Store::cold(Some(&durable), &root).unwrap();
+    let cold = Store::cold(Some(&durable), &root, Kind::Native).unwrap();
     let home = cold.home.clone();
-    let reopen = || Store::reopen(&durable, &home);
+    let reopen = || Store::reopen(&durable, &home, Kind::Native);
     let contended = || {
         assert!(matches!(
             reopen(),
@@ -138,6 +175,7 @@ fn the_next_opencode_visit_does_not_wait_for_an_inherited_directory_descriptor()
     let warm = Store {
         home: home.clone(),
         lease: reopen().unwrap(),
+        kind: Kind::Native,
     };
     drop(inherited);
     contended();
@@ -163,7 +201,7 @@ fn opencode_cold_kept_store_failure_reports_kept_store_and_follows_no_link() {
         .unwrap();
 
     fs::set_permissions(&attempt, fs::Permissions::from_mode(0o500)).unwrap();
-    let unwritable = Store::cold(Some(&durable), &root);
+    let unwritable = Store::cold(Some(&durable), &root, Kind::Native);
     fs::set_permissions(&attempt, fs::Permissions::from_mode(0o700)).unwrap();
     let Err(ref error @ LaunchError::KeptStore(ref cause)) = unwritable else {
         panic!("expected LaunchError::KeptStore for an unwritable site");
@@ -184,7 +222,7 @@ fn opencode_cold_kept_store_failure_reports_kept_store_and_follows_no_link() {
     ] {
         fs::rename(component, &moved).unwrap();
         symlink(&elsewhere, component).unwrap();
-        let linked = Store::cold(Some(&durable), &root);
+        let linked = Store::cold(Some(&durable), &root, Kind::Native);
         fs::remove_file(component).unwrap();
         fs::rename(&moved, component).unwrap();
         let Err(ref error @ LaunchError::KeptStore(ref cause)) = linked else {

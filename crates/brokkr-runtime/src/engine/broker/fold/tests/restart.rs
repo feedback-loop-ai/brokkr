@@ -76,7 +76,7 @@ impl Site {
     /// The record of the driver at `site` as the door writes it, Settling,
     /// beginning where the site's attempt began where `begun`.
     fn spawning(&self, site: &str, begun: bool) {
-        let held = self.engine.held.as_ref().unwrap();
+        let held = self.engine.attempt.held.as_ref().unwrap();
         let begun = begun.then_some(&self.begun);
         assert_eq!(spawning(held, site, begun), Ok(()));
     }
@@ -85,7 +85,7 @@ impl Site {
     /// sealed as the barrier seals it, before its engine died.
     fn settled_at_work(&mut self) {
         self.spawning("work", true);
-        ended(&mut self.engine.held, "work", &Cleanup::Settled);
+        ended(&mut self.engine.attempt.held, "work", &Cleanup::Settled);
     }
 
     /// The journal at the head now: what a driver spawned now begins at.
@@ -129,7 +129,7 @@ impl Site {
     /// stood in.
     fn turn(&mut self) -> Result<Option<crate::engine::DriveEnd>, EngineError> {
         let _stood = Coordinated::at(&self.home());
-        self.engine.held = None;
+        self.engine.attempt.held = None;
         self.engine.drive_once()
     }
 
@@ -276,7 +276,7 @@ fn a_restart_after_its_drivers_settled_appends_every_call_once_and_releases() {
     let mut site = driven(2);
     let effect = site.in_flight();
     let (held, ledger, head) = (
-        site.engine.held.clone().unwrap(),
+        site.engine.attempt.held.clone().unwrap(),
         fs::read(site.ledger()).unwrap(),
         site.head(),
     );
@@ -328,7 +328,7 @@ fn a_peer_that_moves_the_journal_refuses_the_restarts_end() {
         let effect = site.in_flight();
         site.begin();
         site.settled_at_work();
-        let held = site.engine.held.clone().unwrap();
+        let held = site.engine.attempt.held.clone().unwrap();
         let (db, run) = (
             site.engine.store.path().to_path_buf(),
             site.engine.run_id.clone(),
@@ -344,7 +344,7 @@ fn a_peer_that_moves_the_journal_refuses_the_restarts_end() {
         } else {
             let _stood = Coordinated::at(&site.home());
             let engine = &mut site.engine;
-            engine.held = None;
+            engine.attempt.held = None;
             let events = engine.store.load(&engine.run_id).unwrap();
             engine.fence.arm_from(&events);
             peer();
@@ -402,7 +402,7 @@ fn a_restart_finds_a_lost_commit_and_fails_with_the_sessions_exact_cause() {
             ledger.fail(failure);
             ledger.close().unwrap();
         });
-        let held = site.engine.held.clone().unwrap();
+        let held = site.engine.attempt.held.clone().unwrap();
         site.settled_at_work();
         let rows: Vec<Value> = (1..=calls)
             .map(|call| row(call, "lookup", "succeeded"))
@@ -491,7 +491,7 @@ fn a_restart_while_a_driver_may_run_reads_nothing_and_keeps_the_reservation() {
         if recorded {
             site.spawning("work", true);
         }
-        let held = site.engine.held.clone().unwrap();
+        let held = site.engine.attempt.held.clone().unwrap();
         assert_eq!(restart(&mut site), indeterminate(), "{recorded}");
         assert_eq!(site.rows(), Vec::<Value>::new(), "{recorded}");
         assert_eq!(fs::read(site.ledger()).unwrap(), ledger, "{recorded}");
@@ -516,7 +516,7 @@ fn a_door_passed_after_the_adoption_refuses_and_the_release_holds_to_the_records
         site.in_flight();
         site.begin();
         site.settled_at_work();
-        let live = site.engine.held.clone().unwrap();
+        let live = site.engine.attempt.held.clone().unwrap();
         let seen = Rc::new(RefCell::new(None));
         let (peer, saw) = (live.clone(), Rc::clone(&seen));
         let (bundle, work) = (site.engine.bundle.clone(), site.engine.repo.clone());
@@ -728,7 +728,7 @@ fn an_adoption_that_fails_journals_nothing_and_absent_proof_is_indeterminate() {
         let mut site = unspawned(1);
         let effect = site.in_flight();
         site.settled_at_work();
-        let held = site.engine.held.take().unwrap();
+        let held = site.engine.attempt.held.take().unwrap();
         let elsewhere = site.home().with_file_name("elsewhere");
         let _stood = match rooted {
             true => Coordinated::at(&elsewhere),
@@ -768,14 +768,14 @@ fn a_later_driver_still_settling_keeps_the_attempt_unrecovered() {
     let mut panel = unspawned(1);
     panel.spawning("work", true);
     panel.spawning("work:wiki", false);
-    ended(&mut panel.engine.held, "work", &Cleanup::Settled);
+    ended(&mut panel.engine.attempt.held, "work", &Cleanup::Settled);
 
     let folded = [vec![row(1, "lookup", "succeeded")], vec![]];
     for (mut site, rows) in [sequence, panel].into_iter().zip(folded) {
         let settling = |driver: &Driver| driver.cleanup;
         let records: Vec<Witnessed> = site.drivers().iter().map(settling).collect();
         assert_eq!(records, [Witnessed::Settled, Witnessed::Settling]);
-        let held = site.engine.held.clone().unwrap();
+        let held = site.engine.attempt.held.clone().unwrap();
         assert_eq!(restart(&mut site), indeterminate());
         assert_eq!(site.rows(), rows);
         assert_eq!(recheck(&held), Ok(()));
@@ -897,7 +897,7 @@ fn operator_conclude_folds_nothing_of_a_recoverable_attempt() {
     let mut site = unspawned(1);
     site.in_flight();
     site.settled_at_work();
-    let held = site.engine.held.take().unwrap();
+    let held = site.engine.attempt.held.take().unwrap();
     let run = site.engine.run_id.clone();
     let from = site.length();
     site.engine.release_run_lock();

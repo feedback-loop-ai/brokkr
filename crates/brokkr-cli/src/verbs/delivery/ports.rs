@@ -199,12 +199,19 @@ pub(super) fn repair(target: &PortTarget, run: &str, reason: &str) -> Result<Exi
     Ok(Exit::Completed.into())
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum OperatorRefusal {
+    #[error("operator '{verb}' is not supported on store backend {backend} (requires the monolithic SQLite \
+             journal; decision 0148)")]
+    RequiresMonolithicSqlite { verb: String, backend: String },
+}
+
 pub(super) fn unsupported(target: &PortTarget, verb: &str) -> Result<ExitCode> {
-    bail!(
-        "operator '{verb}' is not supported on store backend {} (requires the monolithic SQLite \
-         journal; decision 0148)",
-        target.display_flag()
-    )
+    Err(OperatorRefusal::RequiresMonolithicSqlite {
+        verb: verb.to_owned(),
+        backend: target.display_flag(),
+    }
+    .into())
 }
 
 pub(super) fn command(

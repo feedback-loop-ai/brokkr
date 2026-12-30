@@ -122,75 +122,68 @@ pub(crate) fn record_worktree_at(
 }
 
 pub(crate) fn worktree(
-    client: &mut PgClient,
+    client: &crate::CoordinationClient,
     realm: &str,
     key: &TreeKey,
 ) -> Result<Option<TreeRecord>, StoreError> {
     let key_str = key.to_string();
     let encoded_realm = encode_pg_text(realm);
     let encoded_key = encode_pg_text(&key_str);
-    client.in_transaction(
-        |tx| {
-            if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
-                return Ok(None);
-            }
-            let res = tx
-                .query(
-                    SELECT_BY_KEY_SQL,
-                    &[Some(encoded_realm.as_ref()), Some(encoded_key.as_ref())],
-                )
-                .map_err(PgError::into_store_error)?;
-            res.rows.first().map(decode_row).transpose()
-        },
-        PgError::into_store_error,
-    )
+    client.read(Some("BEGIN"), |tx| {
+        if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
+            return Ok(None);
+        }
+        let res = tx
+            .query(
+                SELECT_BY_KEY_SQL,
+                &[Some(encoded_realm.as_ref()), Some(encoded_key.as_ref())],
+            )
+            .map_err(PgError::into_store_error)?;
+        res.rows.first().map(decode_row).transpose()
+    })
 }
 
 pub(crate) fn worktree_by_path(
-    client: &mut PgClient,
+    client: &crate::CoordinationClient,
     path: &Path,
 ) -> Result<Option<TreeRecord>, StoreError> {
     let canonical = canonical_worktree_path(path)?;
-    client.in_transaction(
-        |tx| {
-            if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
-                return Ok(None);
-            }
-            resolve_worktree_by_path(
-                tx,
-                &canonical,
-                |tx, path_str| {
-                    let encoded_path = encode_pg_text(path_str);
-                    let res = tx
-                        .query(SELECT_BY_PATH_SQL, &[Some(encoded_path.as_ref())])
-                        .map_err(PgError::into_store_error)?;
-                    res.rows.first().map(decode_row).transpose()
-                },
-                |tx| {
-                    let active = tx
-                        .query(SELECT_ACTIVE_SQL, &[])
-                        .map_err(PgError::into_store_error)?;
-                    active.rows.iter().map(decode_row).collect()
-                },
-            )
-        },
-        PgError::into_store_error,
-    )
+    client.read(Some("BEGIN"), |tx| {
+        if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
+            return Ok(None);
+        }
+        resolve_worktree_by_path(
+            tx,
+            &canonical,
+            |tx, path_str| {
+                let encoded_path = encode_pg_text(path_str);
+                let res = tx
+                    .query(SELECT_BY_PATH_SQL, &[Some(encoded_path.as_ref())])
+                    .map_err(PgError::into_store_error)?;
+                res.rows.first().map(decode_row).transpose()
+            },
+            |tx| {
+                let active = tx
+                    .query(SELECT_ACTIVE_SQL, &[])
+                    .map_err(PgError::into_store_error)?;
+                active.rows.iter().map(decode_row).collect()
+            },
+        )
+    })
 }
 
-pub(crate) fn list_worktrees(client: &mut PgClient) -> Result<Vec<TreeRecord>, StoreError> {
-    client.in_transaction(
-        |tx| {
-            if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
-                return Ok(Vec::new());
-            }
-            let res = tx
-                .query(SELECT_ALL_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            res.rows.iter().map(decode_row).collect()
-        },
-        PgError::into_store_error,
-    )
+pub(crate) fn list_worktrees(
+    client: &crate::CoordinationClient,
+) -> Result<Vec<TreeRecord>, StoreError> {
+    client.read(Some("BEGIN"), |tx| {
+        if !schema::table_exists(tx, WORKTREES_TABLE_NAME).map_err(PgError::into_store_error)? {
+            return Ok(Vec::new());
+        }
+        let res = tx
+            .query(SELECT_ALL_SQL, &[])
+            .map_err(PgError::into_store_error)?;
+        res.rows.iter().map(decode_row).collect()
+    })
 }
 
 pub(crate) fn set_worktree_state(

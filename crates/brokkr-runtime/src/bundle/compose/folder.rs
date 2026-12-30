@@ -221,9 +221,14 @@ impl Folder {
 /// composition chain's or a folder layer's. A walk refuses a real file
 /// there, and a spawn's walk skips it.
 pub(crate) fn reserved_prefix(key: &str) -> Option<&'static str> {
-    [COMPOSE_PREFIX, FOLDER_PREFIX, CONTAINER_PREFIX]
-        .into_iter()
-        .find(|prefix| key.starts_with(prefix))
+    [
+        COMPOSE_PREFIX,
+        FOLDER_PREFIX,
+        CONTAINER_PREFIX,
+        brokkr_core::egress::MANIFEST_PREFIX,
+    ]
+    .into_iter()
+    .find(|prefix| key.starts_with(prefix))
 }
 
 /// Look up the layer name for an exact directory `dir` belonging to `bundle`

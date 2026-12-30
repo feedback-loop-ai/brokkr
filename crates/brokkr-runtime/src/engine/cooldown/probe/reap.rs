@@ -21,7 +21,9 @@
 
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProviderWait};
+use brokkr_store::ports::ProbeHolds;
 use brokkr_store::StoreError;
+use time::OffsetDateTime;
 
 use super::Probe;
 use crate::engine::broker::Observed;
@@ -84,14 +86,8 @@ impl Engine {
         observed: &Observed,
     ) -> Result<(), Unreaped> {
         let settled = self.settled_attempts(observed);
-        if settled.is_empty() {
-            return Ok(());
-        }
-        let now = self.now();
-        let reaped = self.store.settle_probe_holds(&self.run_id, &settled, now);
-        reaped.map_err(|source| Unreaped {
-            run: self.run_id.clone(),
-            source,
+        reap_settled(&self.store.probe_holds(), &self.run_id, &settled, || {
+            self.now()
         })
     }
 
@@ -111,6 +107,23 @@ impl Engine {
     }
 }
 
+fn reap_settled(
+    holds: &dyn ProbeHolds,
+    run: &str,
+    settled: &[String],
+    now: impl FnOnce() -> OffsetDateTime,
+) -> Result<(), Unreaped> {
+    if settled.is_empty() {
+        return Ok(());
+    }
+    holds
+        .settle_probe_holds(run, settled, now())
+        .map_err(|source| Unreaped {
+            run: run.to_owned(),
+            source,
+        })
+}
+
 /// The park an unended probe hold gives, in the store's words.
 fn park_unended(provider: &str, route: &str, ended: Result<(), StoreError>) -> Option<Park> {
     ended.err().map(|error| {
@@ -120,3 +133,6 @@ fn park_unended(provider: &str, route: &str, ended: Result<(), StoreError>) -> O
         ))
     })
 }
+
+#[cfg(test)]
+mod tests;

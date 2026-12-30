@@ -1039,7 +1039,7 @@ fn an_attempt_not_proven_settled_is_not_read() {
 fn a_brokered_site_without_its_lease_is_unbound() {
     let mut site = Site::folding();
     site.serve(|ledger| drop(ledger.close()));
-    site.engine.held = None;
+    site.engine.attempt.held = None;
     let settled = site.fold(succeeded());
     let cause = "broker evidence is not bound to this attempt";
     assert_eq!(
@@ -1173,6 +1173,7 @@ fn retaining_docs_site_facts(spec: &brokkr_hands::hands::HandsSpec) -> crate::bu
 fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_removal() {
     crate::engine::tests::own_engine!();
     use crate::engine::broker::admission::tests::{opened, unhurried, Host};
+    use crate::engine::broker::{admission::Target, Attempt};
     use crate::engine::capability_tests::provision_tests::selected;
 
     if brokkr_hands::hands::require_bwrap().is_err() {
@@ -1207,8 +1208,12 @@ fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_r
         engine
             .admit_in(
                 (host.home().to_path_buf(), &root),
-                [EFFECT, ATTEMPT, "work"],
-                (body, false),
+                &Attempt {
+                    effect: EFFECT,
+                    attempt: ATTEMPT,
+                    site: "work"
+                },
+                Target { body, gate: false },
                 &selection,
                 unhurried(),
             )
@@ -1224,7 +1229,7 @@ fn dispatched_engine_retains_artifacts_in_external_run_local_and_survives_tree_r
         "real engine admission must not create workdir/.forge/artifacts"
     );
 
-    let repo = engine.held.as_ref().unwrap().repo.clone();
+    let repo = engine.attempt.held.as_ref().unwrap().repo.clone();
     let at = host.root().join(&repo).join(&engine.run_id);
     let attempt = Provisioned::new(&at, [&repo, &engine.run_id, ATTEMPT]);
     let digest = attempt.plans(&[true]).remove(0);

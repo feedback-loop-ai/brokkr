@@ -25,6 +25,7 @@ impl<B: Send> Server<B> {
         };
         self.answer(
             &http::Request {
+                last_event_id: Default::default(),
                 path: request.path.clone(),
                 token: request.token.clone(),
                 body,

@@ -134,6 +134,7 @@ mod shelf;
 mod shell_completion;
 mod status_pages;
 mod store_ports_cli;
+mod store_runs_snapshot;
 mod suppressions;
 mod test_shards;
 mod transcript_command;

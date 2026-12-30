@@ -666,6 +666,7 @@ fn engine_class(error: EngineError) -> Class {
         | EngineError::CapabilityMismatch { .. }
         | EngineError::CapabilityInputMoved { .. }
         | EngineError::CharterMoved { .. }
+        | EngineError::Executor(_)
         | EngineError::UnbuiltBoundary { .. }) => counted(StartRefusal::Compile, &error),
         error @ (EngineError::Entry(_)
         | EngineError::EntryRecord(_)

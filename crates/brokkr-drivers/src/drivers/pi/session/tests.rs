@@ -27,6 +27,7 @@ fn a_finished_pi_turn_releases_its_lock_with_an_inherited_descriptor_open() {
                 persistence_locator: &name,
                 persistence_home: home.to_str().unwrap(),
             },
+            false,
         )
     };
     let finish = |session: Session| {
@@ -41,7 +42,7 @@ fn a_finished_pi_turn_releases_its_lock_with_an_inherited_descriptor_open() {
     };
 
     let cold = Session::locate(&home, &header).unwrap();
-    cold.keep_identity().unwrap();
+    cold.keep_identity(false).unwrap();
     let inherited_cold = finish(cold);
     let inherited_rejoin = finish(reopen().unwrap());
     assert_eq!(reopen().unwrap().path, path);

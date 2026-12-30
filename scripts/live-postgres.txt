@@ -1,0 +1,19 @@
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_default
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_queue_merge_releases_merged_wait_and_survives_reread
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_split_role_and_least_privilege_without_pg_control_system
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_split_role_takeover_holds_after_dead_fence_connection
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_split_schema_fence_holds_after_dead_fence_connection
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --lib -- --include-ignored --exact slice2b_tests::live_pg_dyn_journal_roundtrip_and_queue_coordination
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --test it -- --include-ignored --exact pg_store_e2e::live_postgres_migrate_reindex_runs_inspect_and_doctor
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --test it -- --ignored store_ports_cli::http::pg_fence::live_pg_http_held_run_fences_append_and_reconciles_pending_cooldowns
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::sqlite
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::fs
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::pg
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::http_sqlite
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::http_fs
+single scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-cli --lib -- --exact verbs::delivery::tests::matrix::http_pg
+independent scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_multi_address_takeover_holds_after_dead_fence_connection
+clone scripts/run-it-tests.sh cargo test --locked --offline -p brokkr-store-pg --test it -- --include-ignored --exact pg_live::live_pg_cloned_cluster_takeover_holds_after_dead_fence_connection

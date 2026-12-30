@@ -89,16 +89,10 @@ thread_local! {
     static OWN: tempfile::TempDir = fresh(&base());
 }
 
-/// The host as dispatch observes it under test, the house's seam as
-/// provisioning's is ([`brokered_tests::stood_in`]): admission's HOME the
-/// one a test stood in on this thread, none where it asked for the host's,
-/// or else the one provisioning's stand-in names, or one of this thread's
-/// own, so no two tests share a coordination root unless they ask to, its
-/// root opened with no ancestor judged; provisioning's host and survey its
-/// stand-in's, or the host's. Never the host's HOME unasked, and never a
-/// root resolved from it.
-///
-/// [`brokered_tests::stood_in`]: crate::engine::capability_tests::provision_tests::brokered_tests::stood_in
+/// Dispatch uses the thread's fixture HOME for both admission and provisioning.
+/// Admission opens the fixture root without judging its ancestors. A provisioning
+/// stand-in supplies its own host and survey, and [`Stand::Host`] explicitly
+/// delegates to production observation.
 pub(in crate::engine) fn observed() -> Option<Observed> {
     let provisioning = crate::engine::capability_tests::provision_tests::brokered_tests::stood_in();
     type Open = fn(&Path) -> Option<Root>;
@@ -115,7 +109,7 @@ pub(in crate::engine) fn observed() -> Option<Observed> {
     let (host, survey): (Result<Hosting, Unprovisioned>, Surveyor<'static>) = match provisioning {
         Some((host, survey)) => (Ok(host), survey),
         None => (
-            Hosting::of(Hosting::home(std::env::vars_os()), std::env::current_exe()),
+            Hosting::of(Some(home.clone()), std::env::current_exe()),
             &surveyed,
         ),
     };
@@ -126,6 +120,26 @@ pub(in crate::engine) fn observed() -> Option<Observed> {
         home,
         open,
     })
+}
+
+/// A second dispatch observes the same private inventory as the first.
+#[test]
+fn provisioning_and_admission_share_the_seeded_fixture_home() {
+    let host = Host::new();
+    let _stood = Coordinated::at(host.home());
+    let work = host.worktree("work");
+    freed(&host.admit(&open(&work, ["run-a", "a1"])).unwrap());
+
+    let observed = observed().unwrap();
+    assert_eq!(observed.host.unwrap().home, host.home());
+    let root = (observed.open)(observed.home.as_deref().unwrap()).unwrap();
+    assert_eq!(root.path(), host.root());
+    let held = admit(&Arc::new(root), &open(&work, ["run-a", "a2"]), unhurried()).unwrap();
+    freed(&held);
+    assert_eq!(
+        host.attempts(&work, "run-a"),
+        (vec![], vec!["a1".into(), "a2".into()])
+    );
 }
 
 /// The coordination root under `home`, made owner-only where it is missing
@@ -383,7 +397,7 @@ fn lease(host: &Host, engine: &mut Engine, attempt: &str, protects: Protects) ->
     let (work, run) = (worktree(engine), engine.run_id.clone());
     let mut leased = claim(&work, [&run, attempt], protects, &[]);
     leased.journal = std::fs::canonicalize(engine.store.path()).unwrap();
-    engine.held = Some(host.admit(&leased).unwrap());
+    engine.attempt.held = Some(host.admit(&leased).unwrap());
     let at = host.root().join(&leased.repo).join(run);
     [work, at]
 }
@@ -496,7 +510,7 @@ impl Engine {
         let reach = boxed_reach(spec, home, &workdir, &git, store.sealed());
         // Its run state's key, as admission seals it (#1091 ar14, W3).
         let reach = reach.for_run_state(&hands::StateKey::of(&self.run_local()));
-        self.reach.boxes.push((spec.clone(), reach));
+        self.attempt.reach.boxes.push((spec.clone(), reach));
     }
 
     /// A reach for `spec`'s boxes whose seal names no store, explicitly
@@ -519,7 +533,7 @@ impl Engine {
             sources,
             sealed,
         };
-        self.reach.boxes.push((spec.clone(), reach));
+        self.attempt.reach.boxes.push((spec.clone(), reach));
     }
 }
 
@@ -1119,6 +1133,7 @@ fn the_door_refuses_a_lease_whose_reach_was_redirected() {
         network: false,
         binds: vec![bind],
         max_cpus: None,
+        egress: None,
     };
     let store = host.home.join("secrets.env");
     let reach = boxed_reach(
@@ -1229,6 +1244,7 @@ fn a_box_held_with_no_sealed_reach_is_redirected_by_its_worktree() {
         network: false,
         binds: Vec::new(),
         max_cpus: None,
+        egress: None,
     };
     held.authored = Authored {
         boxes: vec![(spec, Reach::Unbounded)],
@@ -1511,21 +1527,26 @@ pub(in crate::engine) fn hands(binds: &[&Path]) -> HandsSpec {
         network: false,
         binds: binds.iter().map(bind).collect(),
         max_cpus: None,
+        egress: None,
     }
 }
 
 /// The engine's run driven to its effect's attempt `attempt` opened, as
 /// dispatch opens it, so the journal shows it in flight: the effect's id.
 pub(in crate::engine) fn in_flight(engine: &mut Engine, attempt: &str) -> String {
+    // Fixtures build the lease up front. Install it on the attempt
+    // after the phase and request turns, as admission does.
+    let lease = engine.attempt.held.take();
     engine.drive_once().unwrap();
     engine.drive_once().unwrap();
-    let events = engine.store.load(&engine.run_id).unwrap();
-    let effect = events.last().unwrap().payload["effect_id"].clone();
+    let (_, request) = last(engine);
+    let effect = &request["effect_id"];
     let started = serde_json::json!({"effect_id": effect, "attempt_id": attempt, "driver": "none"});
     let attempt = Some(attempt.to_string());
     engine
         .append(EventType::EffectStarted, started, attempt)
         .unwrap();
+    engine.attempt.held = lease;
     effect.as_str().unwrap().to_string()
 }
 
@@ -1824,9 +1845,9 @@ fn a_lease_is_released_only_on_proof_its_processes_settled() {
     let leased = |engine: &mut Engine, attempt: &str, cleanup: Option<Cleanup>| {
         let mut claim = claim(&work, [&run, attempt], Protects::Nothing, &[]);
         claim.journal = journal.clone();
-        engine.held = Some(host.admit(&claim).unwrap());
+        engine.attempt.held = Some(host.admit(&claim).unwrap());
         if let Some(cleanup) = cleanup {
-            witnessed(&mut engine.held, &cleanup);
+            witnessed(&mut engine.attempt.held, &cleanup);
         }
     };
     let ended = |engine: &mut Engine, event: EventType, attempt: &str| {
@@ -1853,7 +1874,7 @@ fn a_lease_is_released_only_on_proof_its_processes_settled() {
         ("a4", EventType::EffectSucceeded),
     ] {
         leased(&mut engine, attempt, unresolved());
-        witnessed(&mut engine.held, &Cleanup::Settled);
+        witnessed(&mut engine.attempt.held, &Cleanup::Settled);
         ended(&mut engine, event, attempt);
         engine.settle(attempt, Ok(())).unwrap();
     }
@@ -1872,7 +1893,10 @@ fn a_lease_is_released_only_on_proof_its_processes_settled() {
     engine.settle("a7", Ok(())).unwrap();
     let released = ["a5", "a6", "a7"].map(String::from).to_vec();
     assert_eq!(host.attempts(&work, &run), (kept, released));
-    assert_eq!(engine.held, None, "the door's copy goes with the attempt");
+    assert_eq!(
+        engine.attempt.held, None,
+        "the door's copy goes with the attempt"
+    );
 }
 
 /// A moved-HEAD gate whose driver's cleanup is unresolved keeps its

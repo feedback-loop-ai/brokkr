@@ -1,0 +1,1 @@
+MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION=1 muse serve --provider meta --model muse-spark-1.3 --preset empty --disable-sandbox --contributor-mode off -c endpoint_transport.base_url="http://127.0.0.1:47819/v1" -c telemetry.enabled=false -c feature_config.enabled=false -c approval_judge=false

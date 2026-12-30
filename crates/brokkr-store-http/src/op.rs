@@ -29,6 +29,8 @@ pub(crate) enum LogOp {
     CreateRunWithEventsFenced,
     AppendEnvelopes,
     ImportRunStream,
+    AdoptRunStream,
+    Arrival,
     Head,
     ReadStream,
     ReadPendingCooldownStream,
@@ -36,6 +38,8 @@ pub(crate) enum LogOp {
     RunMetadata,
     RunClaimLease,
     ListRunIds,
+    ListActiveRunIds,
+    FindRunByClaimLease,
     Identity,
 }
 
@@ -84,6 +88,7 @@ pub(crate) enum ClaimOp {
 pub(crate) enum EntryOp {
     Enqueue,
     ListQueue,
+    ListActiveQueue,
     QueueEntry,
     Latch,
     Repin,
@@ -201,12 +206,14 @@ impl Op {
 }
 
 impl LogOp {
-    const ALL: [LogOp; 13] = [
+    const ALL: [LogOp; 17] = [
         LogOp::CreateRun,
         LogOp::CreateRunWithEvents,
         LogOp::CreateRunWithEventsFenced,
         LogOp::AppendEnvelopes,
         LogOp::ImportRunStream,
+        LogOp::AdoptRunStream,
+        LogOp::Arrival,
         LogOp::Head,
         LogOp::ReadStream,
         LogOp::ReadPendingCooldownStream,
@@ -214,25 +221,50 @@ impl LogOp {
         LogOp::RunMetadata,
         LogOp::RunClaimLease,
         LogOp::ListRunIds,
+        LogOp::ListActiveRunIds,
+        LogOp::FindRunByClaimLease,
         LogOp::Identity,
     ];
 
+    pub(crate) const SPECS: [(LogOp, &'static str, Scope); 17] = [
+        (LogOp::CreateRun, "create-run", Scope::Worker),
+        (
+            LogOp::CreateRunWithEvents,
+            "create-run-with-events",
+            Scope::Worker,
+        ),
+        (
+            LogOp::CreateRunWithEventsFenced,
+            "create-run-with-events-fenced",
+            Scope::Worker,
+        ),
+        (LogOp::AppendEnvelopes, "append-envelopes", Scope::Worker),
+        (LogOp::ImportRunStream, "import-run-stream", Scope::Admin),
+        (LogOp::AdoptRunStream, "adopt-run-stream", Scope::Admin),
+        (LogOp::Arrival, "arrival", Scope::Read),
+        (LogOp::Head, "head", Scope::Read),
+        (LogOp::ReadStream, "read-stream", Scope::Read),
+        (
+            LogOp::ReadPendingCooldownStream,
+            "read-pending-cooldown-stream",
+            Scope::Read,
+        ),
+        (LogOp::Manifest, "manifest", Scope::Read),
+        (LogOp::RunMetadata, "run-metadata", Scope::Read),
+        (LogOp::RunClaimLease, "run-claim-lease", Scope::Read),
+        (LogOp::ListRunIds, "list-run-ids", Scope::Read),
+        (LogOp::ListActiveRunIds, "list-active-run-ids", Scope::Read),
+        (
+            LogOp::FindRunByClaimLease,
+            "find-run-by-claim-lease",
+            Scope::Read,
+        ),
+        (LogOp::Identity, "identity", Scope::Read),
+    ];
+
     fn spec(self) -> (&'static str, Scope) {
-        match self {
-            LogOp::CreateRun => ("create-run", Scope::Worker),
-            LogOp::CreateRunWithEvents => ("create-run-with-events", Scope::Worker),
-            LogOp::CreateRunWithEventsFenced => ("create-run-with-events-fenced", Scope::Worker),
-            LogOp::AppendEnvelopes => ("append-envelopes", Scope::Worker),
-            LogOp::ImportRunStream => ("import-run-stream", Scope::Admin),
-            LogOp::Head => ("head", Scope::Read),
-            LogOp::ReadStream => ("read-stream", Scope::Read),
-            LogOp::ReadPendingCooldownStream => ("read-pending-cooldown-stream", Scope::Read),
-            LogOp::Manifest => ("manifest", Scope::Read),
-            LogOp::RunMetadata => ("run-metadata", Scope::Read),
-            LogOp::RunClaimLease => ("run-claim-lease", Scope::Read),
-            LogOp::ListRunIds => ("list-run-ids", Scope::Read),
-            LogOp::Identity => ("identity", Scope::Read),
-        }
+        let (_, name, scope) = Self::SPECS[self as usize];
+        (name, scope)
     }
 }
 
@@ -303,9 +335,10 @@ impl ClaimOp {
 }
 
 impl EntryOp {
-    const ALL: [EntryOp; 8] = [
+    const ALL: [EntryOp; 9] = [
         EntryOp::Enqueue,
         EntryOp::ListQueue,
+        EntryOp::ListActiveQueue,
         EntryOp::QueueEntry,
         EntryOp::Latch,
         EntryOp::Repin,
@@ -318,6 +351,7 @@ impl EntryOp {
         match self {
             EntryOp::Enqueue => ("enqueue", Scope::Admin),
             EntryOp::ListQueue => ("list-queue", Scope::Read),
+            EntryOp::ListActiveQueue => ("list-active-queue", Scope::Read),
             EntryOp::QueueEntry => ("entry", Scope::Read),
             EntryOp::Latch => ("latch", Scope::Worker),
             EntryOp::Repin => ("repin", Scope::Admin),

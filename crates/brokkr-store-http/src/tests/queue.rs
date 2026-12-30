@@ -2,11 +2,16 @@
 //! each beside the same on a journal reached directly.
 
 use std::num::NonZeroU32;
+use std::sync::Barrier;
+use std::thread;
 
-use brokkr_store::ports::{ClaimOutcome, ClaimRequest, CoordinationStore, Judgement};
+use brokkr_store::ports::{
+    ClaimOutcome, ClaimRequest, CoordinationLocks, CoordinationStore, DynJournal, Judgement,
+    OwnedSqlitePorts, QueueClaims, QueuePorts, QueueRead, QueueWrite, SqlitePorts,
+};
 use brokkr_store::{
-    Attribution, EntryId, EntryState, Generation, NewEntry, QueueRefusal, StartRefusal, StoreError,
-    Wait, WaitOn,
+    Attribution, EntryId, EntryState, Generation, NewEntry, QueueEntry, QueueRefusal, StartRefusal,
+    Store, StoreError, Wait, WaitOn,
 };
 
 use super::{over_http, parity, start, Dyn};
@@ -19,7 +24,9 @@ fn enqueue(j: &Dyn<'_>, payload: &str, priority: i64, waits: &[Wait]) -> EntryId
         priority,
         waits,
     };
-    j.coordination().enqueue(&new, NOW).unwrap()
+    QueuePorts::new(*j.coordination())
+        .enqueue(&new, NOW)
+        .unwrap()
 }
 
 fn ask(worker: &str, generation: Generation) -> ClaimRequest<'_> {
@@ -38,9 +45,60 @@ fn by() -> Attribution<'static> {
 }
 
 #[test]
+fn listing_needs_only_queue_read() {
+    struct Listing(Vec<QueueEntry>);
+
+    impl QueueRead for Listing {
+        fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
+            Ok(self.0.clone())
+        }
+
+        fn queue_entry(&self, _: EntryId) -> Result<QueueEntry, StoreError> {
+            unreachable!()
+        }
+
+        fn queue_entry_claim_generation(
+            &self,
+            _: EntryId,
+        ) -> Result<Option<Generation>, StoreError> {
+            unreachable!()
+        }
+
+        fn queue_entry_claim_lease(
+            &self,
+            _: EntryId,
+        ) -> Result<Option<(String, Generation)>, StoreError> {
+            unreachable!()
+        }
+
+        fn queue_entry_spawned(&self, _: EntryId) -> Result<bool, StoreError> {
+            unreachable!()
+        }
+    }
+
+    let row = |id, place| {
+        QueueEntry::new(
+            EntryId(id),
+            Some(place),
+            EntryState::Queued,
+            0,
+            vec![],
+            id.to_string(),
+            NOW.into(),
+        )
+    };
+    let queue = Listing(vec![row(2, 1), row(1, 2)]);
+    let wire = crate::server::dispatch::list_queue(&queue).unwrap();
+    assert_eq!(
+        wire.into_iter().map(QueueEntry::from).collect::<Vec<_>>(),
+        queue.0
+    );
+}
+
+#[test]
 fn entries_are_queued_listed_latched_and_repinned_as_directly() {
     let read = parity(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let first = enqueue(j, "a", 0, &[]);
         let wait = Wait {
             entry: first,
@@ -75,7 +133,7 @@ fn entries_are_queued_listed_latched_and_repinned_as_directly() {
 #[test]
 fn a_judged_claim_defers_latches_and_admits_as_directly() {
     let claimed = parity(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let generation = c.dispatch_hold(7).unwrap();
         let empty = c
             .claim_next(&ask("w", generation), &mut |_| Judgement::Admit)
@@ -125,7 +183,7 @@ fn a_judged_claim_defers_latches_and_admits_as_directly() {
 #[test]
 fn a_claim_whose_queue_moved_is_judged_again_on_what_the_claim_reads() {
     let (outcome, offered) = over_http(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let generation = c.dispatch_hold(7).unwrap();
         enqueue(j, "a", 0, &[]);
         enqueue(j, "b", 0, &[]);
@@ -152,7 +210,7 @@ fn a_claim_whose_queue_moved_is_judged_again_on_what_the_claim_reads() {
 #[test]
 fn a_claim_whose_queue_shrank_is_judged_again_on_what_the_claim_reads() {
     let offered = over_http(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let generation = c.dispatch_hold(7).unwrap();
         enqueue(j, "a", 0, &[]);
         let b = enqueue(j, "b", 0, &[]);
@@ -244,7 +302,7 @@ fn a_checked_claim_reaches_the_backend_through_two_servers() {
     let ask = ask("worker", generation);
 
     let mut checks = Vec::new();
-    let refusal = client
+    let refusal = QueuePorts::new(&client)
         .claim_next_checked(
             &ask,
             &mut |_| Judgement::Latch("drift".into()),
@@ -261,7 +319,9 @@ fn a_checked_claim_reaches_the_backend_through_two_servers() {
     ));
     assert_eq!(client.queue_entry(entry).unwrap().latch, None);
 
-    let claimed = client.claim_next(&ask, &mut |_| Judgement::Admit).unwrap();
+    let claimed = QueuePorts::new(&client)
+        .claim_next(&ask, &mut |_| Judgement::Admit)
+        .unwrap();
     assert!(matches!(claimed, ClaimOutcome::Claimed(claim) if claim.id == entry));
 }
 
@@ -309,7 +369,7 @@ fn a_chained_server_retries_when_its_upstream_offer_moves() {
 #[test]
 fn a_claim_and_its_steps_run_under_each_generation_as_directly() {
     let steps = parity(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let g1 = c.dispatch_hold(11).unwrap();
         let a = enqueue(j, "a", 0, &[]);
         let b = enqueue(j, "b", 0, &[]);
@@ -360,7 +420,7 @@ fn a_claim_and_its_steps_run_under_each_generation_as_directly() {
 #[test]
 fn a_linked_claim_is_adopted_and_spawned_as_directly() {
     let read = parity(|j: &Dyn<'_>| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let g1 = c.dispatch_hold(11).unwrap();
         let a = enqueue(j, "a", 0, &[]);
         c.claim_next(&ask("w", g1), &mut |_| Judgement::Admit)
@@ -390,7 +450,7 @@ fn a_linked_claim_is_adopted_and_spawned_as_directly() {
 #[test]
 fn the_queue_refuses_over_http_with_the_refusals_it_gives_directly() {
     parity(|j| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let generation = c.dispatch_hold(7).unwrap();
         let admit = &mut |_: &brokkr_store::ports::ClaimCandidate<'_>| Judgement::Admit;
         let blank = c.claim_next(&ask(" ", generation), admit).unwrap_err();
@@ -421,7 +481,7 @@ fn the_queue_refuses_over_http_with_the_refusals_it_gives_directly() {
             };
             assert_eq!(refused, expected);
         }
-        let clock = c.active_cooldowns("not a time").unwrap_err();
+        let clock = j.coordination().active_cooldowns("not a time").unwrap_err();
         assert!(matches!(clock, StoreError::Clock { now } if now == "not a time"));
     });
 }
@@ -429,7 +489,7 @@ fn the_queue_refuses_over_http_with_the_refusals_it_gives_directly() {
 #[test]
 fn a_repin_refusal_carries_the_replacement_latch() {
     parity(|j| {
-        let c = j.coordination();
+        let c = QueuePorts::new(*j.coordination());
         let entry = enqueue(j, "a", 0, &[]);
         let queued = c.queue_entry(entry).unwrap().seen();
         c.queue_latch(entry, "original finding", queued, by())
@@ -526,4 +586,105 @@ fn empty_checked_claim_runs_check_with_zero_and_returns_empty() {
         assert_eq!(outcome, ClaimOutcome::Empty);
         assert_eq!(seen, [0]);
     });
+}
+
+fn compete(first: &dyn CoordinationStore, second: impl CoordinationStore + Send) {
+    let queue = QueuePorts::new(first);
+    let generation = queue.dispatch_hold(7).unwrap();
+    let entry = queue
+        .enqueue(
+            &NewEntry {
+                payload: "work",
+                priority: 0,
+                waits: &[],
+            },
+            NOW,
+        )
+        .unwrap();
+    let before = queue.list_queue().unwrap();
+    let mut checks = Vec::new();
+    let refused = queue.claim_next_checked(
+        &ask("first", generation),
+        &mut |_| Judgement::Admit,
+        &mut |count| {
+            checks.push(count);
+            Err(QueueRefusal::Superseded(generation).into())
+        },
+    );
+    assert!(
+        matches!(refused, Err(StoreError::Queue(QueueRefusal::Superseded(g))) if g == generation)
+    );
+    assert_eq!(checks, [1]);
+    assert_eq!(queue.list_queue().unwrap(), before);
+    assert_eq!(queue.queue_entry_claim_lease(entry).unwrap(), None);
+
+    // A checked HTTP claim can lose its offer between screening and commit.
+    let ready = Barrier::new(2);
+    let claim = |claims: &dyn QueueClaims, worker| {
+        ready.wait();
+        claims.claim_next_checked(
+            &ask(worker, generation),
+            &mut |_| Judgement::Admit,
+            &mut |_| Ok(()),
+        )
+    };
+    let (a, b) = thread::scope(|scope| {
+        let peer = scope.spawn(move || claim(&QueuePorts::new(&second), "second"));
+        let local = claim(&queue, "first");
+        (local, peer.join().unwrap())
+    });
+    let (winner, worker, loser, refusal) = match (a, b) {
+        (Ok(ClaimOutcome::Claimed(winner)), Err(err)) => (winner, "first", "second", err),
+        (Err(err), Ok(ClaimOutcome::Claimed(winner))) => (winner, "second", "first", err),
+        pair => panic!("expected one claim and one refusal, got {pair:?}"),
+    };
+    assert!(
+        matches!(refusal, StoreError::Queue(QueueRefusal::InFlight(id)) if id == entry)
+            || crate::wire::PortRefusal::OfferMoved.matches(&refusal),
+        "{refusal:?}"
+    );
+    assert_eq!(
+        (winner.id, winner.worker.as_str(), winner.generation),
+        (entry, worker, generation)
+    );
+    assert!(queue
+        .claim_lease_stands(entry, &winner.worker, generation)
+        .unwrap());
+    let assert_superseded = |worker: &str| {
+        assert!(!queue.claim_lease_stands(entry, worker, generation).unwrap());
+        let stale = queue.queue_reclaim_port(entry, worker, generation, "stale");
+        assert!(
+            matches!(stale, Err(StoreError::Queue(QueueRefusal::Superseded(g))) if g == generation)
+        );
+        assert_eq!(
+            queue.queue_entry(entry).unwrap().state,
+            EntryState::Launching
+        );
+    };
+    assert_superseded(loser);
+    let successor = queue.dispatch_hold(8).unwrap();
+    assert!(successor.0 > generation.0);
+    assert_superseded(&winner.worker);
+}
+
+#[test]
+fn competing_checked_claims_have_one_winner_across_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let open = |name| Store::open(&dir.path().join(name)).unwrap();
+    let owned = OwnedSqlitePorts::new(open("owned"));
+    compete(&owned, OwnedSqlitePorts::new(open("owned")));
+
+    let borrowed = open("borrowed");
+    compete(
+        &SqlitePorts::new(&borrowed),
+        OwnedSqlitePorts::new(open("borrowed")),
+    );
+
+    let boxed = || Box::new(OwnedSqlitePorts::new(open("boxed")));
+    let journal = DynJournal::new(boxed(), boxed(), boxed()).unwrap();
+    compete(journal.coordination(), boxed());
+
+    let served = super::Served::start();
+    let client = || served.client(crate::Scope::Admin);
+    compete(&client(), client());
 }

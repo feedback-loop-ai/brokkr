@@ -161,6 +161,7 @@ pub(crate) enum SpecRefusalKind {
     UnknownKey,
     Kind,
     MaxCpus,
+    Egress,
     Network,
     BindsNotArray,
     Bind(BindRefusalKind),
@@ -175,6 +176,7 @@ impl From<SpecRefusal> for SpecRefusalKind {
             SpecRefusal::UnknownKey { .. } => Self::UnknownKey,
             SpecRefusal::Kind => Self::Kind,
             SpecRefusal::MaxCpus { .. } => Self::MaxCpus,
+            SpecRefusal::EgressNetwork | SpecRefusal::Egress { .. } => Self::Egress,
             SpecRefusal::Network { .. } => Self::Network,
             SpecRefusal::BindsNotArray => Self::BindsNotArray,
             SpecRefusal::Bind(bind) => Self::Bind(bind.into()),
@@ -191,6 +193,7 @@ impl fmt::Display for SpecRefusalKind {
             Self::UnknownKey => f.write_str("UnknownKey"),
             Self::Kind => f.write_str("Kind"),
             Self::MaxCpus => f.write_str("MaxCpus"),
+            Self::Egress => f.write_str("Egress"),
             Self::Network => f.write_str("Network"),
             Self::BindsNotArray => f.write_str("BindsNotArray"),
             Self::Bind(bind) => write!(f, "{bind}"),
@@ -600,11 +603,17 @@ enum SpecDocError {
     Spec(SpecRefusal),
 }
 
-/// Parse a box spec JSON document through main's `serde_json::from_str::<Value>`
-/// and [`HandsSpec::parse`] path: shared by both `--spec` and
-/// `--spec-base64url` (#1277 V1).
+/// Both spec spellings refuse duplicate keys anywhere in a policy-bearing
+/// document. Preserve decision 0127's last-wins reading for legacy specs.
 fn parse_spec_doc(spec: &str) -> Result<HandsSpec, SpecDocError> {
-    let raw: serde_json::Value = serde_json::from_str(spec).map_err(SpecDocError::Json)?;
+    let raw = brokkr_core::canonical::parse_strict(spec)
+        .or_else(
+            |error| match serde_json::from_str::<serde_json::Value>(spec) {
+                Ok(raw) if raw.get("egress").is_none() => Ok(raw),
+                _ => Err(error),
+            },
+        )
+        .map_err(SpecDocError::Json)?;
     HandsSpec::parse(&raw).map_err(SpecDocError::Spec)
 }
 

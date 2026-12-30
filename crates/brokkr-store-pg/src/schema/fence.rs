@@ -134,6 +134,12 @@ fn verify_required_indexes_read_only(tx: &mut PgClient, kind: SchemaKind) -> Res
     let extra = kind.extra_indexes();
     let legacy = kind.legacy_indexes();
     let schema = current_schema(tx)?;
+    if matches!(kind, SchemaKind::EventLog) && super::stale_claim_lease_index(tx, &schema)? {
+        return Err(PgError::IncompatibleSchema(format!(
+            "index '{}' needs recreation",
+            super::CLAIM_LEASE_INDEX
+        )));
+    }
     for (table, name) in &ordinary {
         let params = [Some(schema.as_str()), Some(*table), Some(*name)];
         if tx.query(SELECT_INDEX_DEF_SQL, &params)?.rows.is_empty() {

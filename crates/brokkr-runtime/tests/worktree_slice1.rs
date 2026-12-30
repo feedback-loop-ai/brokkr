@@ -1209,6 +1209,10 @@ fn assert_decide_propagates_tree_lookup_error(
 
 #[test]
 fn tree_lookup_error_produces_non_latching_unreadable_in_admission_and_errors_in_decide() {
+    let test = "worktree_slice1::tree_lookup_error_produces_non_latching_unreadable_in_admission_and_errors_in_decide";
+    if !crate::own_home::in_own_home(test) {
+        return;
+    }
     let dir = tempdir().unwrap();
     let workspace = dir.path().join("workspace");
     let alpha = workspace.join("alpha");

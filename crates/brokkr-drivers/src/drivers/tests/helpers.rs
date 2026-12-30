@@ -256,6 +256,7 @@ pub(crate) fn launch_ctx<'a>(
     input: &'a Value,
 ) -> LaunchContext<'a> {
     LaunchContext {
+        services: crate::DriverServices::default(),
         bin,
         seat,
         prompt: "hi",

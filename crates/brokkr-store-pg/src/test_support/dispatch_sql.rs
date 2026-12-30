@@ -40,21 +40,6 @@ pub(super) fn exec_dispatch_and_reconcile(
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "SELECT COUNT(*) + 1 FROM brokkr_queue_entries WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = '')) AND realm IS NOT DISTINCT FROM $3 AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))" {
-        let prio = pi64(params, 0);
-        let id = pi64(params, 1);
-        let realm = params[2].as_deref();
-        let ahead = db
-            .queue_entries
-            .iter()
-            .filter(|(&eid, row)| {
-                super::realm_sql::waiting(row)
-                    && super::realm_sql::in_realm(db, eid, realm)
-                    && (row.1 > prio || (row.1 == prio && eid < id))
-            })
-            .count() as i64;
-        return Ok((vec![vec![Some((ahead + 1).to_string())]], "SELECT 1".into()));
-    }
     if norm == "SELECT id FROM brokkr_queue_entries WHERE run_id = $1 LIMIT 1" {
         let target = pstr(params, 0);
         let rows = db
@@ -76,12 +61,13 @@ pub(super) fn exec_dispatch_and_reconcile(
         let rows = if stands { vec![vec![Some("1".into())]] } else { vec![] };
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3 WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL" {
+    if norm == "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3, spawned_at = NULL WHERE id = $2::bigint AND (status IN ('launching', 'claimed') AND (run_id IS NULL OR run_id = ''))" {
         let run_id = pstr(params, 0).to_string();
         let id = pi64(params, 1);
         let lease = pstr(params, 2).to_string();
         let affected = if let Some(row) = db.queue_entries.get_mut(&id) {
-            if row.2 == "launching" && row.5.is_none() {
+            if reconcilable_launch(row) {
+                db.queue_spawned_at.remove(&id);
                 row.2 = "claimed".into();
                 row.5 = Some(run_id);
                 row.3 = Some(lease);
@@ -102,7 +88,7 @@ fn exec_reconcile_refusals_and_rounds(
     norm: &str,
     params: &[Option<String>],
 ) -> SqlRes {
-    if norm == "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL" {
+    if norm == "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL, run_id = NULL, spawned_at = NULL WHERE id = $1::bigint AND (status IN ('launching', 'claimed') AND (run_id IS NULL OR run_id = ''))" {
         return transition_launching(db, pi64(params, 0), None, "pending");
     }
     if norm == "UPDATE brokkr_queue_entries SET status = 'held', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2" {
@@ -359,14 +345,14 @@ fn pin_matches(row: &super::QueueRow, params: &[Option<String>], status_idx: usi
 
 fn linked_lease_matches(row: &super::QueueRow, lease: &str, params: &[Option<String>]) -> bool {
     row.2 == "claimed"
-        && row.5.is_some()
+        && row.5.as_deref().is_some_and(|run| !run.is_empty())
         && row.3.as_deref() == Some(lease)
         && pin_matches(row, params, 3)
 }
 
 fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
-    if norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2"
-        || norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5"
+    if norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND spawned_at IS NULL AND claimed_by = $2"
+        || norm == "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND spawned_at IS NULL AND claimed_by = $2 AND status = $4 AND run_id IS NOT DISTINCT FROM $5"
     {
         let id = pi64(params, 0);
         let old_lease = pstr(params, 1);
@@ -383,8 +369,8 @@ fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) 
         };
         return Ok((vec![], format!("UPDATE {affected}")));
     }
-    if norm == "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3"
-        || norm == "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5"
+    if norm == "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND claimed_by = $3"
+        || norm == "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND claimed_by = $3 AND status = $4 AND run_id IS NOT DISTINCT FROM $5"
     {
         let id = pi64(params, 0);
         let ts = pstr(params, 1);
@@ -412,6 +398,10 @@ fn exec_adopt_and_spawn(db: &mut MockDb, norm: &str, params: &[Option<String>]) 
     Err(("42601".into(), format!("unhandled mock sql: {norm}")))
 }
 
+fn reconcilable_launch(row: &super::QueueRow) -> bool {
+    matches!(row.2.as_str(), "launching" | "claimed") && row.5.as_deref().is_none_or(str::is_empty)
+}
+
 fn transition_launching(
     db: &mut MockDb,
     id: i64,
@@ -420,10 +410,15 @@ fn transition_launching(
 ) -> SqlRes {
     let affected = match db.queue_entries.get_mut(&id) {
         Some(row)
-            if row.2 == "launching"
-                && row.5.is_none()
-                && expected_lease.is_none_or(|lease| row.3.as_deref() == Some(lease)) =>
+            if expected_lease.map_or_else(
+                || reconcilable_launch(row),
+                |lease| row.2 == "launching" && row.5.is_none() && row.3.as_deref() == Some(lease),
+            ) =>
         {
+            if expected_lease.is_none() {
+                row.5 = None;
+                db.queue_spawned_at.remove(&id);
+            }
             row.2 = next_status.into();
             row.3 = None;
             row.4 = None;
@@ -435,12 +430,13 @@ fn transition_launching(
 }
 
 macro_rules! norm_queue_snapshot_sql {
-    ($merged:literal, $tail:literal) => {
+    ($merged:expr, $tail:expr) => {
         concat!(
             "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, ",
             "(SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), ",
             "l.seq, l.finding, e.realm, ",
             $merged,
+            ", COALESCE((SELECT json_agg(json_build_array(w.awaits, w.condition) ORDER BY w.awaits) FROM brokkr_queue_waits w WHERE w.entry_id = e.id), '[]')",
             " FROM brokkr_queue_entries e ",
             "LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches ",
             "WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE ",
@@ -449,19 +445,44 @@ macro_rules! norm_queue_snapshot_sql {
     };
 }
 
-const SELECT_QUEUE_ENTRY_WITH_MERGES: &str = norm_queue_snapshot_sql!(
-    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int",
-    "WHERE e.id = $1::bigint"
-);
-const SELECT_QUEUE_ENTRY_NO_MERGES: &str = norm_queue_snapshot_sql!("0", "WHERE e.id = $1::bigint");
-const LIST_QUEUE_WITH_MERGES: &str = norm_queue_snapshot_sql!(
-    "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int",
-    "WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC"
-);
-const LIST_QUEUE_NO_MERGES: &str = norm_queue_snapshot_sql!(
-    "0",
-    "WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC"
-);
+macro_rules! merges {
+    () => {
+        "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int"
+    };
+}
+macro_rules! active_filter {
+    () => {
+        "e.status NOT IN ('dropped', 'claimed') OR (e.status = 'claimed' AND (COALESCE(e.run_id, '') = '' OR e.spawned_at IS NULL))"
+    };
+}
+macro_rules! norm_queue_entry {
+    ($merged:expr) => {
+        norm_queue_snapshot_sql!(
+            concat!($merged, ", (SELECT COUNT(*) FROM brokkr_queue_entries q WHERE (q.status IN ('pending', 'held', 'launching') OR (q.status = 'claimed' AND COALESCE(q.run_id, '') = '')) AND q.realm IS NOT DISTINCT FROM e.realm AND (q.priority > e.priority OR (q.priority = e.priority AND q.id < e.id)))"),
+            "WHERE e.id = $1::bigint"
+        )
+    };
+}
+const SELECT_QUEUE_ENTRY_WITH_MERGES: &str = norm_queue_entry!(merges!());
+const SELECT_QUEUE_ENTRY_NO_MERGES: &str = norm_queue_entry!("0");
+macro_rules! norm_list_queue {
+    ($merged:expr, $filter:expr) => {
+        norm_queue_snapshot_sql!(
+            concat!($merged, ", marks.latest"),
+            concat!("LEFT JOIN (SELECT realm, MAX(claim_mark) FROM brokkr_queue_entries WHERE claim_mark IS NOT NULL GROUP BY realm) marks(realm, latest) ON marks.realm IS NOT DISTINCT FROM e.realm WHERE ", $filter, " ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC")
+        )
+    };
+}
+const LIST_QUEUE_WITH_MERGES: &str = norm_list_queue!(merges!(), "e.status <> 'dropped'");
+const LIST_QUEUE_NO_MERGES: &str = norm_list_queue!("0", "e.status <> 'dropped'");
+const ACTIVE_WITH_MERGES: &str = norm_list_queue!(merges!(), active_filter!());
+const ACTIVE_NO_MERGES: &str = norm_list_queue!("0", active_filter!());
+
+fn active_entry(db: &MockDb, id: i64, e: &super::QueueRow) -> bool {
+    !matches!(e.2.as_str(), "dropped" | "claimed")
+        || (e.2 == "claimed"
+            && (e.5.as_deref().is_none_or(str::is_empty) || !db.queue_spawned_at.contains_key(&id)))
+}
 const SELECT_AWAITED_WITH_MERGES: &str = concat!(
     "SELECT w.awaits, w.condition, e.status, e.run_id, ",
     "(EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int ",
@@ -482,6 +503,7 @@ fn queue_entry_snapshot_cols(
     id: i64,
     e: &super::QueueRow,
     with_merges: bool,
+    mark_or_ahead: Option<String>,
 ) -> Vec<Option<String>> {
     let pin = db
         .queue_repins
@@ -499,6 +521,11 @@ fn queue_entry_snapshot_cols(
     } else {
         Some("0".into())
     };
+    let waits: Vec<_> = db
+        .queue_waits
+        .range((id, i64::MIN)..=(id, i64::MAX))
+        .map(|((_, awaits), word)| (awaits, word))
+        .collect();
     vec![
         Some(id.to_string()),
         Some(e.2.clone()),
@@ -511,6 +538,8 @@ fn queue_entry_snapshot_cols(
         latch.map(|(_, l)| l.1.clone()),
         db.queue_realms.get(&id).cloned(),
         merged,
+        mark_or_ahead,
+        Some(serde_json::to_string(&waits).unwrap()),
     ]
 }
 
@@ -520,17 +549,41 @@ fn exec_select_queue_entry(db: &MockDb, params: &[Option<String>], with_merges: 
     let rows = db
         .queue_entries
         .get(&id)
-        .map(|e| vec![queue_entry_snapshot_cols(db, id, e, with_merges)])
+        .map(|e| {
+            let realm = db.queue_realms.get(&id).map(String::as_str);
+            let ahead = db
+                .queue_entries
+                .iter()
+                .filter(|(&eid, row)| {
+                    super::realm_sql::waiting(row)
+                        && super::realm_sql::in_realm(db, eid, realm)
+                        && (row.1 > e.1 || (row.1 == e.1 && eid < id))
+                })
+                .count();
+            vec![queue_entry_snapshot_cols(
+                db,
+                id,
+                e,
+                with_merges,
+                Some(ahead.to_string()),
+            )]
+        })
         .unwrap_or_default();
     Ok((rows, "SELECT".into()))
 }
 
-fn exec_list_queue(db: &MockDb, with_merges: bool) -> SqlRes {
+fn exec_list_queue(db: &MockDb, with_merges: bool, active: bool) -> SqlRes {
     check_merges_table(db, with_merges)?;
     let mut items: Vec<_> = db
         .queue_entries
         .iter()
-        .filter(|(_, e)| e.2 != "dropped")
+        .filter(|(&id, e)| {
+            if active {
+                active_entry(db, id, e)
+            } else {
+                e.2 != "dropped"
+            }
+        })
         .map(|(&id, e)| {
             let rank = if matches!(e.2.as_str(), "pending" | "held" | "launching")
                 || e.5.as_deref().is_none_or(str::is_empty)
@@ -543,9 +596,15 @@ fn exec_list_queue(db: &MockDb, with_merges: bool) -> SqlRes {
         })
         .collect();
     items.sort_by_key(|(r, p, id, _)| (*r, *p, *id));
+    let marks = super::realm_sql::claim_marks(db);
     let rows = items
         .into_iter()
-        .map(|(_, _, id, e)| queue_entry_snapshot_cols(db, id, &e, with_merges))
+        .map(|(_, _, id, e)| {
+            let mark = marks
+                .get(&db.queue_realms.get(&id).cloned())
+                .map(i64::to_string);
+            queue_entry_snapshot_cols(db, id, &e, with_merges, mark)
+        })
         .collect();
     Ok((rows, "SELECT".into()))
 }
@@ -559,11 +618,15 @@ pub(super) fn exec_queue_snapshot(
     if with_merges || norm == SELECT_QUEUE_ENTRY_NO_MERGES {
         return Some(exec_select_queue_entry(db, params, with_merges));
     }
-    let with_merges = norm == LIST_QUEUE_WITH_MERGES;
-    if with_merges || norm == LIST_QUEUE_NO_MERGES {
-        return Some(exec_list_queue(db, with_merges));
+    match norm {
+        LIST_QUEUE_WITH_MERGES | LIST_QUEUE_NO_MERGES => {
+            Some(exec_list_queue(db, norm == LIST_QUEUE_WITH_MERGES, false))
+        }
+        ACTIVE_WITH_MERGES | ACTIVE_NO_MERGES => {
+            Some(exec_list_queue(db, norm == ACTIVE_WITH_MERGES, true))
+        }
+        _ => None,
     }
-    None
 }
 
 pub(super) fn exec_awaited_waits(

@@ -47,6 +47,7 @@
     "203b5d29af9d7327": 1,
     "21dd2e65a9b41c39": 1,
     "224c3096753bebb8": 1,
+    "2371feb01a61b825": 1,
     "23ab6165e3df0c85": 1,
     "2486b636221f671f": 1,
     "24cbff86f19ed77e": 1,
@@ -167,7 +168,6 @@
     "aa1e14979bbc287a": 1,
     "aa45e21ee4138948": 1,
     "aa54eb0cf4b9f1ed": 1,
-    "ab82c1e18c5d7212": 1,
     "ac06051dfb52cf3c": 1,
     "ac7778f4203173e9": 1,
     "aef084349e01ce41": 1,
@@ -234,10 +234,5 @@
     "fa1b20c394c174f0": 1,
     "fa9993c7be94a1f9": 1,
     "fd838c9192497d81": 1
-  },
-  "producedBy": {
-    "tool": "jscpd 5.3.2",
-    "command": "quality/measure.sh",
-    "host": "linux"
   }
 }

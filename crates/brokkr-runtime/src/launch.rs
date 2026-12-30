@@ -32,6 +32,11 @@ use crate::{Bundle, Engine, EngineError};
 
 mod admit;
 mod queued;
+mod resume;
+#[cfg(test)]
+pub(crate) use resume::resume_with_host;
+use resume::resumed_with;
+pub use resume::{resume, resume_in_journal, resume_with};
 mod secrets;
 mod state;
 
@@ -499,96 +504,6 @@ fn finish_launch(
     Ok(engine)
 }
 
-/// Continue `run` under its exact pinned bundle, compiled in the world
-/// and realm its own manifest pinned.
-pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> {
-    resume_with_host(request, run, crate::places::host_secrets_here())
-}
-
-/// Continue `run` over any [`DynJournal`] backend (`fs:<dir>`,
-/// `postgres://`, or test ports) under its exact pinned bundle (`#1455`
-/// Slice 2B).
-pub fn resume_in_journal(
-    request: LaunchRequest,
-    run: &str,
-    journal: DynJournal,
-    local_path: Option<PathBuf>,
-) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    resumed_with(
-        EngineStore::ports(journal, local_path),
-        state,
-        request,
-        run,
-        crate::places::host_secrets_here(),
-        Engine::resume_in_store,
-    )
-}
-
-pub(crate) fn resume_with_host(
-    request: LaunchRequest,
-    run: &str,
-    host_secrets: Result<PathBuf, HostError>,
-) -> Result<Engine, LaunchError> {
-    let (state, store) = open_launch(&request)?;
-    resumed_with(
-        EngineStore::sqlite(store),
-        state,
-        request,
-        run,
-        host_secrets,
-        Engine::resume_in_store,
-    )
-}
-
-/// [`resume_with_host`], with the constructor that decides whether this entry
-/// drives: `retry --member` reads and commands a run a live driver may
-/// hold and drives nothing, so it resumes without the run lock (decision
-/// 0108 ruling 2).
-fn resumed_with(
-    store: EngineStore,
-    state: Option<PathBuf>,
-    request: LaunchRequest,
-    run: &str,
-    host_secrets: Result<PathBuf, HostError>,
-    resume: fn(EngineStore, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
-) -> Result<Engine, LaunchError> {
-    let manifest = store.manifest(run)?;
-    let events;
-    let source = match store.as_sqlite() {
-        Some(sqlite) => RunStateSource::Sqlite(sqlite),
-        None => {
-            events = store.load(run)?;
-            RunStateSource::Port(&events)
-        }
-    };
-    let state =
-        match dispatched_run_state(source, run, request.repo.as_deref(), &request.workspace)? {
-            Some(run_dir) => {
-                drop(std::fs::create_dir_all(&run_dir));
-                Some(run_dir)
-            }
-            None => state,
-        };
-    let dir = request.bundle.resolve()?;
-    let repo = request.repo.as_deref().unwrap_or(&request.workspace);
-    let leaf = (dir.as_path(), request.shelf.as_deref());
-    let bundle = compile_from_manifest(
-        &request.workspace,
-        leaf,
-        &manifest,
-        repo,
-        request.crew.as_ref(),
-    )
-    .map_err(|error| unreproducible(run, error))?;
-    refuse_unboxable(&bundle, &request.host_path)?;
-    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
-    let engine = resume(store, bundle, run, request.repo)?;
-    fence_crossings(engine.world.as_ref(), &request.workspace)?;
-    secrets::check_started_store(&engine, run, &resolved)?;
-    finish_launch(engine, state, resolved)
-}
-
 /// Retry only the named panel members, admitting under the same pinned bundle as `resume`.
 pub fn operator_retry_members(
     request: LaunchRequest,
@@ -620,14 +535,15 @@ pub fn operator_retry_members_in_journal(
     local_path: Option<PathBuf>,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
     let state = state_of(&request.workspace)?;
-    let read = match Engine::read_member_retry_in_journal(&journal, run)? {
+    let mut store = EngineStore::ports(journal, local_path);
+    let read = match Engine::read_member_retry(&mut store, run)? {
         Ok(read) => read,
         Err(refused) => return Ok(refused),
     };
     // Refused on its own line: the exact-coverage gate reads a multi-line
     // call's `?` edge as its own region.
     let resumed = resumed_with(
-        EngineStore::ports(journal, local_path),
+        store,
         state,
         request,
         run,
@@ -646,19 +562,13 @@ pub(crate) fn operator_retry_members_with_host(
     reason: &str,
     host_secrets: Result<PathBuf, HostError>,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
-    let (state, mut store) = open_launch(&request)?;
+    let (state, store) = open_launch(&request)?;
+    let mut store = EngineStore::sqlite(store);
     let read = match Engine::read_member_retry(&mut store, run)? {
         Ok(read) => read,
         Err(outcome) => return Ok(outcome),
     };
-    let mut engine = resumed_with(
-        EngineStore::sqlite(store),
-        state,
-        request,
-        run,
-        host_secrets,
-        Engine::resumed,
-    )?;
+    let mut engine = resumed_with(store, state, request, run, host_secrets, Engine::resumed)?;
     Ok(engine.retry_members(read, names, operator, reason)?)
 }
 

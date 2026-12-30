@@ -1,0 +1,92 @@
+[
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 2,
+    "user_count": 1,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  },
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 4,
+    "user_count": 1,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  },
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 6,
+    "user_count": 1,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  },
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 8,
+    "user_count": 2,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  },
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 10,
+    "user_count": 2,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  },
+  {
+    "mode": "vibe_boxed",
+    "path": "/v1/chat/completions",
+    "message_count": 12,
+    "user_count": 2,
+    "tools": [
+      "search_tool_functions",
+      "run_typescript",
+      "read_file",
+      "write_file",
+      "edit",
+      "bash",
+      "skill"
+    ]
+  }
+]

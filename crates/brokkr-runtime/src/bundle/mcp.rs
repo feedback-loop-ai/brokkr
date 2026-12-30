@@ -231,7 +231,7 @@ impl McpIntent {
             return McpIntent::NoModelSurface;
         }
         match hands {
-            Some(spec) if spec.network => McpIntent::NetworkedHands,
+            Some(spec) if spec.has_egress() => McpIntent::NetworkedHands,
             Some(_) => McpIntent::Hands,
             None => McpIntent::Empty,
         }
@@ -667,7 +667,7 @@ pub(super) fn candidate_capabilities_with(
             let adapter = adapter(adapters, &candidate.provider);
             let networked = match &candidate.lowering {
                 Lowering::Composed(composition) => {
-                    (composition.serving.spec.as_ref()).is_some_and(|hands| hands.network)
+                    (composition.serving.spec.as_ref()).is_some_and(HandsSpec::has_egress)
                 }
                 Lowering::Refused(_) | Lowering::Unavailable => false,
             };

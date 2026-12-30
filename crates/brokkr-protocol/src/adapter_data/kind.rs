@@ -6,8 +6,7 @@ pub enum AdapterKind {
     Lanetally,
     Codex,
     Dsh,
-    /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
-    /// unboxed, never a gate, and never resumed.
+    /// Qoder CLI can rejoin a kept session at both unboxed and boxed work sites.
     Qoder,
     /// A provisional harness with unboxed resume and boxed hands.
     Opencode,
@@ -21,7 +20,7 @@ pub enum AdapterKind {
     Pi,
     /// Grok Build, a provisional harness with unboxed kept sessions and boxed hands (#1680, #1681).
     Grok,
-    /// Muse Code, a provisional level-one harness (#1682).
+    /// Muse Code, a provisional level-two harness (#1683).
     Muse,
     /// Mistral Vibe, a provisional harness with unboxed resume and boxed hands (#1743).
     Vibe,

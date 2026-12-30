@@ -9,16 +9,17 @@ use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
     checked_seq, envelope_seq_bounds, evaluate_projection_parity, manifest_meta,
     missing_manifest_feature, read_verified_log_checked, rebuild_run_header,
-    reconcile_projection_batch, sort_verified_runs, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionParity, ProjectionPlan, RebuildCheck, StoredProjectionEvent,
-    StoredProjectionRun, VerifiedRun,
+    reconcile_projection_batch, sort_verified_runs, EventLog, ProjectionBatchOps, ProjectionParity,
+    ProjectionPlan, RebuildCheck, StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
-use crate::fence::{try_projection_with_active_tx, DeferredProjection, PgHandleIdentity};
+use crate::fence::{
+    apply_fenced_projection, DeferredBatch, FencedRebuild, PgHandleIdentity, ProjectionClient,
+};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -92,22 +93,13 @@ pub(crate) fn apply_envelopes(
     manifest: Option<&Value>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
-    validate_projection_apply(run_id, manifest, envelopes)?;
-    if try_projection_with_active_tx(client, identity, run_id, manifest, envelopes, |tx| {
+    apply_fenced_projection(client, identity, run_id, manifest, envelopes, |tx| {
         apply_batch_tx(tx, run_id, manifest, envelopes)
-    })? {
-        return Ok(());
-    }
-    crate::lock_client(client).in_transaction(
-        |tx| apply_batch_tx(tx, run_id, manifest, envelopes),
-        PgError::into_store_error,
-    )
+    })
 }
 
-pub(crate) fn apply_deferred_projections(
-    deferred: Vec<DeferredProjection>,
-) -> Result<(), StoreError> {
-    for item in deferred {
+pub(crate) fn apply_deferred_projections(batch: DeferredBatch) -> Result<(), StoreError> {
+    for item in batch.projections {
         crate::lock_client(&item.client)
             .in_transaction(
                 |tx| apply_batch_tx(tx, &item.run_id, item.manifest.as_ref(), &item.envelopes),
@@ -115,6 +107,7 @@ pub(crate) fn apply_deferred_projections(
             )
             .map_err(|source| StoreError::ProjectionLag {
                 run_id: item.run_id,
+                committed_head: batch.tip.clone().map(Box::new),
                 source: Box::new(source),
             })?;
     }
@@ -200,30 +193,83 @@ fn list_run_headers_with_bundle(
     Ok(rows)
 }
 
-pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {
-    rebuild_from_checked(client, log, RebuildCheck::LostRuns(&BTreeSet::new()))
+fn lock_projected_runs(tx: &mut PgClient) -> Result<Vec<PgRow>, StoreError> {
+    tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let projected = tx
+        .query(REBUILD_PROJECTED_RUNS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    Ok(projected.rows)
 }
 
 pub(crate) fn rebuild_from_checked(
-    client: &mut PgClient,
+    client: ProjectionClient<'_>,
+    identity: &PgHandleIdentity,
     log: &dyn EventLog,
     mut check: RebuildCheck<'_>,
 ) -> Result<u64, StoreError> {
-    client.in_transaction(
-        |tx| {
-            tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            let projected = tx
-                .query(REBUILD_PROJECTED_RUNS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            for row in projected.rows {
-                check.run(row.get_str(0).map_err(PgError::into_store_error)?)?;
+    // Both the check and the log can call back into session ports. Retain
+    // the table locks, but release the fence borrow across those calls.
+    let source = log.store_identity();
+    let rebuild = FencedRebuild::begin(identity);
+    let mut verify = |projected: Vec<PgRow>| {
+        for row in projected {
+            check.run(row.get_str(0).map_err(PgError::into_store_error)?)?;
+        }
+        let verified = read_verified_log_checked(log, &mut check)?;
+        if let Some(rebuild) = &rebuild {
+            rebuild.check_snapshot(&verified)?;
+        }
+        Ok(verified)
+    };
+    let total = match client {
+        ProjectionClient::Fenced => {
+            let projected = client.with(lock_projected_runs)?;
+            let mut verified = verify(projected)?;
+            let total = client.with(|tx| rebuild_from_verified_tx(tx, &mut verified))?;
+            let owner = rebuild.as_ref().expect("fenced rebuild");
+            if let Some(run) = verified.iter().find(|r| r.run_id == owner.run_id) {
+                client.with(|tx| keep_verified_run(tx, run))?;
             }
-            let mut verified = read_verified_log_checked(log, &mut check)?;
-            rebuild_from_verified_tx(tx, &mut verified)
+            total
+        }
+        ProjectionClient::Direct(db) => crate::fence::lock_unfenced(db)?.in_transaction(
+            |tx| {
+                ProjectionClient::check_direct_write(tx)?;
+                let projected = lock_projected_runs(tx)?;
+                let mut verified =
+                    crate::fence::verify_rebuild(db, &identity.session, source, tx, || {
+                        verify(projected)
+                    })?;
+                rebuild_from_verified_tx(tx, &mut verified)
+            },
+            PgError::into_store_error,
+        )?,
+    };
+    if let Some(rebuild) = rebuild {
+        rebuild.repaired();
+    }
+    Ok(total)
+}
+
+// Journal skips store-wide catch-up while this target is fenced. Fold
+// just its authorized row from the exact stream verified for the rebuild.
+fn keep_verified_run(tx: &mut PgClient, run: &VerifiedRun) -> Result<(), StoreError> {
+    use brokkr_core::page::Kept;
+    use brokkr_core::summary::{Account, Listing};
+
+    let (feature, created_at, ..) = rebuild_run_header(run);
+    let account = Account::whole(&run.run_id, &run.events);
+    let kept = Kept::of_account(
+        &run.run_id,
+        &account,
+        Listing {
+            feature,
+            created_at,
         },
-        PgError::into_store_error,
-    )
+        run.events.last(),
+    );
+    crate::kept_runs::keep(tx, &kept)
 }
 
 pub(crate) fn rebuild_from_verified_tx(

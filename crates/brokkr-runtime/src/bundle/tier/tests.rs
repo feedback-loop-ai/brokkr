@@ -888,7 +888,7 @@ fn pi_serves_only_provisional_work_in_a_listed_office() {
         pi.mcp.carries("pi"),
         Err(crate::agents::Uncarried {
             provider: "pi".into(),
-            reason: "The Pi 1.9.0 boxed driver admits only the engine workspace server. Brokered capability servers are unsupported.".into(),
+            reason: "The Pi boxed driver admits only the engine workspace server. Brokered capability servers are unsupported.".into(),
         })
     );
 

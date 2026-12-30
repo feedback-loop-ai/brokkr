@@ -196,7 +196,7 @@ shard "the it binaries' heavy suites" 6 6 3 test:it only:machine_proof:: only:ha
 shard 'the heap measurements' 7 8 1 test:heap_claude test:heap_codex test:heap_dsh test:heap_agy
 shard 'the other own-process binaries' 6 6 3 bin:brokkr test:driver_conformance test:transcript_surfaces \
   test:hands_exits test:secret_drop test:capability_launch test:operated_repo test:queued_launch test:snapshot_env \
-  test:seatbelt_lifetime_probe test:summary_heap test:heap_open test:heap_costs test:heap_pi test:heap_opencode
+  test:seatbelt_lifetime_probe test:summary_heap test:heap_open test:heap_costs test:heap_pi test:heap_opencode test:heap_muse
 shard 'the fleet heap view' 4 4 5 test:heap_fleet
 shard "the run heap view's run level and detail pane" 4 7 3 test:heap_run_view \
   only:the_console_s_run_level_holds_its_trail_and_no_checkpoint \
@@ -562,6 +562,8 @@ settled=false
 trap 'if "$settled"; then rm -rf "$work"; fi' EXIT
 
 failed=()
+quarantine_logs=()
+quarantine_indices=()
 shard_status=()
 shard_seconds=()
 shard_bound_name=()
@@ -688,7 +690,10 @@ run_shard() {
       shard_seconds[$index]="$seconds"
       printf '\n==> %s: exit %s after %ss\n' "${shard_name[$index]}" "$status_code" "$seconds"
       cat "$work/$index.log"
-      if [ "$status_code" != 0 ]; then
+      if [ "$mode" = test ] && ! "$heap" && [ "$status_code" = 101 ]; then
+        quarantine_logs+=("$work/$index.log")
+        quarantine_indices+=("$index")
+      elif [ "$status_code" != 0 ]; then
         failed+=("${shard_name[$index]} failed with exit $status_code")
       fi
       refusal="$(summary_refusal "$work/$index.log" "$index")"
@@ -732,6 +737,25 @@ for index in "${running[@]}"; do
   fi
   shard_status[$index]=unstarted
   failed+=("${shard_name[$index]} was not started: $lost_reason, so its command may still be running and the shard cannot be shown to run alone")
+done
+# Only a settled machine with no other refusal can ask for isolated runs.
+# The same runner owns their group and bounds each test binary.
+if [ "${#quarantine_logs[@]}" -gt 0 ] && [ "${#failed[@]}" -eq 0 ]; then
+  waited=0
+  python3 scripts/shard-runner.py --binary-bound "$bound" \
+    --bound-record "$work/quarantine.bound" --status "$work/quarantine.status" -- \
+    bash scripts/quarantine.sh ci "${quarantine_logs[@]}" >"$work/quarantine.log" 2>&1 || waited=$?
+  read_status "$work/quarantine.status"
+  cat "$work/quarantine.log"
+  if [ "$status_kind" != exit ]; then
+    lost=true
+    failed+=("quarantine recorded $status_kind, logs kept in $work")
+  elif [ "$status_code" = 0 ] && [ "$waited" = 0 ] && grep -q '^flake #' "$work/quarantine.log"; then
+    quarantine_indices=()
+  fi
+fi
+for index in "${quarantine_indices[@]+"${quarantine_indices[@]}"}"; do
+  failed+=("${shard_name[$index]} failed with exit 101")
 done
 if ! "$lost"; then settled=true; fi
 

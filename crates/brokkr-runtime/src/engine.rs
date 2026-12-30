@@ -13,12 +13,14 @@ use brokkr_core::dispatch::DispatchEnvelopeV2;
 use brokkr_core::dispatch::DispatchError;
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{Run, RunState};
-use brokkr_core::park::{Park, ParkCause};
+use brokkr_core::park::Park;
 use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
 use brokkr_hands::hands::HandsSpec;
 use brokkr_protocol::native_controls::SealedBroker;
-use brokkr_store::{Store, StoreError};
+use brokkr_store::Store;
+#[cfg(test)]
+use brokkr_store::StoreError;
 use serde_json::Value;
 
 use crate::agents::Candidate;
@@ -72,12 +74,16 @@ mod attempt_stderr;
 mod capability_calls;
 mod carry;
 mod checkpoints;
+mod contention;
 pub(crate) mod cooldown;
 mod cursor;
 mod decide;
 mod dispatch;
+mod drive_end;
 pub(crate) use dispatch::{spawn_site, Door};
+pub use drive_end::DriveEnd;
 mod effect_replay;
+mod egress;
 mod fence;
 mod gate_read;
 pub(crate) mod heads;
@@ -193,6 +199,62 @@ fn phase_of(state: &RunState, site: &'static str) -> Result<String, EngineError>
     state.phase.clone().ok_or_else(missing)
 }
 
+/// Mutable resources for one dispatch or recovery, through its last
+/// settlement attempt under contention. Retry identity is rebuilt from
+/// the journal. Nothing here is an input to the next turn.
+#[derive(Default)]
+struct AttemptState {
+    approved: Option<approval::ApprovedTarget>,
+    /// What this retry will journal and the routes its waits refused.
+    answers: Vec<brokkr_core::ProbeAnswer>,
+    refused: Vec<(String, String)>,
+    /// The running effect's checked spans and their observations (`heads.rs`).
+    /// Each armed span checks the head and tracked tree, keeps a match as an
+    /// observation, or journals a mismatch as evidence on the resulting park.
+    /// An `Err` with no terminal event abandons the span before the next effect.
+    spans: heads::Spans,
+    /// What the dispatched gate effect's success records as `covered`
+    /// (decision 0109 ruling 7), spent by its terminal event.
+    covering: Option<verdict::Covering>,
+    /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
+    /// decision 0154), spent by its terminal event alongside `covering`.
+    active_gate_read: Option<gate_read::ActiveGateRead>,
+    active_idempotency_key: Option<String>,
+    /// Site labels that ran past acceptance in the composite attempt currently
+    /// landing (sequence steps or panel members), moved into [`contention::HeldOutcome`] if
+    /// journal contention holds the terminal back. Never journaled.
+    active_sites: Vec<String>,
+    /// The attempt's terminal event a peer's lock kept out, carried to
+    /// the lawful end (#394). Never journaled as such.
+    held_outcome: Option<contention::HeldOutcome>,
+    usage: usage::Pending,
+    /// The writer lease the attempt in flight was admitted under (U8a2a).
+    held: Option<broker::Held>,
+    /// The reach its admission sealed, which its every box is built from.
+    reach: broker::Authored,
+    /// Staged private Git common directory for a boxed attempt in a linked
+    /// worktree, promoted at attempt end (decision 0138 ruling 7).
+    private_git: Option<(
+        brokkr_hands::hands::GitScope,
+        brokkr_hands::hands::SeatGitStore,
+    )>,
+    stderr: attempt_stderr::AttemptStderr,
+}
+
+impl AttemptState {
+    /// A committed terminal spends the executed sites and transfers
+    /// any diagnostic to the drive, even when the projection lagged.
+    fn landed(
+        &mut self,
+        event: EventType,
+        attempt_id: Option<&str>,
+        ready: &mut attempt_stderr::Ready,
+    ) {
+        self.active_sites.clear();
+        ready.landed(event, attempt_id, self.stderr.active.take());
+    }
+}
+
 pub struct Engine {
     entry: Option<brokkr_core::entry::RunEntry>,
     pub store: EngineStore,
@@ -219,21 +281,9 @@ pub struct Engine {
     /// in (decision 0083), handed by the launch; `None` is `<workdir>/.forge`.
     pub(crate) state: Option<PathBuf>,
     /// The cool-down seam: the host file the launch found, the clock and
-    /// sleep the wait reads (decision 0071 ruling 1), and the probe's
-    /// answer the retry journals (decision 0103 rulings 3 and 5).
+    /// sleep the wait reads, and waits carried across turns (decisions 0071 and 0103).
     pub(crate) cooldown: cooldown::Seam,
     approvals: approval::ApprovalDispatch,
-    /// The running effect's checked spans and their observations (`heads.rs`).
-    /// Each armed span checks the head and tracked tree, keeps a match as an
-    /// observation, or journals a mismatch as evidence on the resulting park.
-    /// An `Err` with no terminal event abandons the span before the next effect.
-    spans: heads::Spans,
-    /// What the dispatched gate effect's success records as `covered`
-    /// (decision 0109 ruling 7), spent by its terminal event.
-    covering: Option<verdict::Covering>,
-    /// Active opt-in gate-read state for the dispatched attempt (decision 0109;
-    /// decision 0154), spent by its terminal event alongside `covering`.
-    active_gate_read: Option<gate_read::ActiveGateRead>,
     /// Every HEAD read the engine takes (decision 0109 ruling 7).
     heads: heads::HeadReads,
     trees: heads::TreeReads,
@@ -242,44 +292,18 @@ pub struct Engine {
     /// never re-read from a map, so the pinned word and the world the run
     /// was started with cannot disagree (design DD3).
     pub boundary: Boundary,
+    executor: Option<Box<dyn brokkr_hands::turn::TurnExecutor>>,
     pub(crate) container: crate::container::ContainerState,
     site_composer: SiteComposer,
     replay: replay::Replay,
-    active_idempotency_key: Option<String>,
-    /// Site labels that ran past acceptance in the composite attempt currently
-    /// landing (sequence steps or panel members), moved into [`HeldOutcome`] if
-    /// journal contention holds the terminal back. Never journaled.
-    active_sites: Vec<String>,
-    /// The attempt's terminal event a peer's lock kept out, carried to
-    /// the lawful end (#394). Never journaled as such.
-    held_outcome: Option<checkpoints::HeldOutcome>,
-    usage: usage::Pending,
+    attempt: AttemptState,
     /// Causal link and optimistic head fence (decision 0029; `#288`).
     fence: JournalFence,
-    /// The writer lease the attempt in flight was admitted under (U8a2a).
-    held: Option<broker::Held>,
-    /// The reach its admission sealed, which its every box is built from.
-    reach: broker::Authored,
-    /// Staged private Git common directory for a boxed attempt in a linked
-    /// worktree, promoted at attempt end (decision 0138 ruling 7).
-    private_git: Option<(
-        brokkr_hands::hands::GitScope,
-        brokkr_hands::hands::SeatGitStore,
-    )>,
     /// The run's lock while this process drives it (decision 0108 ruling
     /// 1), taken before the first append and let go as the engine is.
     run_lock: Option<crate::run_lock::RunLock>,
-    stderr: attempt_stderr::AttemptStderr,
+    stderr: attempt_stderr::Ready,
     told: Box<dyn std::io::Write + Send>,
-}
-
-#[derive(Debug)]
-pub struct DriveEnd {
-    pub state: RunState,
-    /// The best-effort acts at a conclusion that fell short — an anchor
-    /// or keep-ref gap, one line each. Never fatal; the caller reports
-    /// them, because the engine writes to no stream of its own.
-    pub gaps: Vec<String>,
 }
 
 /// The fields every constructor leaves at its start: no world, no pending
@@ -298,32 +322,24 @@ fn shell(
         entry: None,
         store,
         boundary: bundle.boundary,
+        executor: None,
         container: Default::default(),
         bundle,
         run_id,
         feature,
         repo,
-        reach: Default::default(),
-        private_git: None,
         store_place: Default::default(),
         world: None,
         secrets_file: None,
         state: None,
         cooldown: Default::default(),
         approvals: Default::default(),
-        spans: Default::default(),
-        covering: None,
         heads,
         trees,
         site_composer: Default::default(),
-        active_gate_read: None,
         replay: Default::default(),
-        active_idempotency_key: None,
-        active_sites: Vec::new(),
-        held_outcome: None,
-        usage: Default::default(),
+        attempt: AttemptState::default(),
         fence: Default::default(),
-        held: None,
         run_lock: None,
         stderr: Default::default(),
         told: Box::new(std::io::stderr()),
@@ -415,33 +431,14 @@ impl Engine {
     }
 
     pub(crate) fn start_in_store(
-        mut store: EngineStore,
+        store: EngineStore,
         bundle: Bundle,
         feature: &str,
         repo: Option<PathBuf>,
-        (world, entry): (
-            Option<crate::realms::World>,
-            Option<brokkr_core::entry::RunEntry>,
-        ),
-        started: (
-            Option<start::QueueStartClaim<'_>>,
-            Option<&str>,
-            Option<String>,
-        ),
+        context: start::StartContext,
+        started: start::StartArgs<'_>,
     ) -> Result<Engine, EngineError> {
-        let begun = (world.as_ref(), entry.as_ref());
-        let admitted = start::journaled(&mut store, &bundle, feature, repo, begun, started)?;
-        let start::Admitted {
-            run_id,
-            operated,
-            lock,
-            ..
-        } = admitted;
-        let mut engine = shell(store, bundle, run_id, feature.to_string(), operated);
-        engine.run_lock = lock;
-        engine.entry = entry;
-        engine.world = world;
-        Ok(engine)
+        Self::start_with_executor(store, bundle, feature, repo, context, started, None)
     }
 
     /// Start a Looper-bound run under the exact wire run id and immutable
@@ -483,30 +480,6 @@ impl Engine {
             operated_repo(repo),
         );
         engine.run_lock = lock;
-        Ok(engine)
-    }
-
-    /// Resume uses the exact pinned bundle or refuses with a diagnostic.
-    pub fn resume(
-        store: Store,
-        bundle: Bundle,
-        run_id: &str,
-        repo: Option<PathBuf>,
-    ) -> Result<Engine, EngineError> {
-        Self::resume_in_store(EngineStore::sqlite(store), bundle, run_id, repo)
-    }
-
-    pub(crate) fn resume_in_store(
-        store: EngineStore,
-        bundle: Bundle,
-        run_id: &str,
-        repo: Option<PathBuf>,
-    ) -> Result<Engine, EngineError> {
-        // Refused at once where another process drives the run: nothing is
-        // read, and nothing is written (decision 0108 ruling 1).
-        let lock = crate::run_lock::take_for_store(&store, run_id)?;
-        let mut engine = Engine::resumed(store, bundle, run_id, repo)?;
-        engine.run_lock = Some(lock);
         Ok(engine)
     }
 
@@ -584,195 +557,86 @@ impl Engine {
         &mut self,
         mut before_lawful_end: impl FnMut(&EngineError),
     ) -> Result<DriveEnd, EngineError> {
+        // An authenticated entry must fail closed if its first turn cannot
+        // read the pinned head. The contention fallback reads the run anew.
+        let mut first = if self.replay.pinned {
+            Some(self.read_turn()?)
+        } else {
+            None
+        };
         loop {
-            match self.drive_once() {
-                Ok(Some(end)) => return Ok(end),
-                Ok(None) => {}
-                Err(error) => {
-                    before_lawful_end(&error);
-                    if let Some(end) = self.lawful_end_under_contention(error)? {
-                        return Ok(end);
-                    }
-                }
+            if let Some(end) = self.drive_once_racing(first.take(), &mut before_lawful_end)? {
+                return Ok(end);
             }
         }
     }
 
-    /// One turn of the loop: `Some(end)` when the run has reached its
-    /// conclusion, `None` when there is more to do.
+    #[cfg(test)]
     fn drive_once(&mut self) -> Result<Option<DriveEnd>, EngineError> {
-        // Lent to the turn, and handed back only by a turn that ends well.
-        let mut replay = std::mem::take(&mut self.replay);
-        let state = replay.caught_up(&mut self.store, &self.run_id)?;
-        self.fence.arm_from(&replay.events);
-        match &state.run {
-            Run::Completed | Run::Stopped | Run::AwaitingOperator { .. } => {
-                // Best-effort tamper-evidence: anchor the journal head
-                // in refs/forge/<run>. Gaps are reported, never fatal
-                // (the referee-era anchor-gap lore).
-                let mut gaps = Vec::new();
-                let hb = self.hands_boundary();
-                if let Err(e) =
-                    crate::anchor::anchor_in_store(&self.store, &self.repo, &self.run_id, hb)
-                {
-                    gaps.push(format!("anchor gap for {}: {e}", self.run_id));
-                }
-                // And the exhibits the journal cites, kept
-                // reachable past the branch delete and the gc
-                // that follow a landing (decision 0028). Same
-                // shape of act as the anchor: derived entirely
-                // from the journal, writing refs and never
-                // branches, so it crosses into no authority the
-                // operator keeps. Best-effort in the same way —
-                // a ref-planting gap is reported, never fatal.
-                gaps.extend(crate::keep_refs::plant_or_report_in_store(
-                    &self.store,
-                    &self.repo,
-                    &self.run_id,
-                    hb,
-                ));
-                return Ok(Some(DriveEnd { state, gaps }));
-            }
-            Run::Running(cursor) => {
-                self.advance_running(&replay.events, cursor.clone(), state)?;
-                if let Some(end) = self.held_drive_end(&mut replay)? {
-                    self.replay = replay;
-                    return Ok(Some(end));
-                }
-            }
-        }
-        self.replay = replay;
-        self.finish_turn()?;
-        Ok(None)
+        self.drive_once_racing(None, |_| {})
     }
 
-    /// An engine that meets contention on the shared journal ends
-    /// lawfully or not at all — it never dies of it.
-    ///
-    /// [`StoreError::Contended`] is the store saying it waited its whole
-    /// patience for a peer's write lock and wrote nothing. That is an
-    /// accident of timing, not a verdict: the same call made later is
-    /// the same call. Every other error — including the fenced-append
-    /// refusals, which are verdicts — leaves here exactly as it arrived.
-    ///
-    /// Where the fold admits a park, the contention is SAID, in the
-    /// journal, in the run's own words: `run/parked` naming the lock it
-    /// lost. `brokkr_core::fold` admits `run/parked` at exactly two
-    /// cursors, so where it does not, this returns the typed contention
-    /// instead of forging an event the fold would refuse — an engine
-    /// that ends on contention must leave a journal that still folds.
-    /// Either way the run is intact and `brokkr resume` picks it up:
-    /// nothing was written, so nothing was lost.
-    ///
-    /// An attempt still open here has stopped — its seat has ended, and
-    /// its settlement could not land within
-    /// [`checkpoints::SETTLING_PATIENCES`] (#394). When the engine holds
-    /// the attempt's terminal event, that real outcome is tried again,
-    /// with the same patiences; once it lands the lock has let go, and
-    /// `None` says the drive goes on. Otherwise the attempt is settled
-    /// now, `effect/indeterminate` naming the lock and given the same
-    /// patiences, so the park that follows is lawful and the next resume
-    /// finds the attempt settled. A lock that outlasts this too leaves
-    /// nothing writable: the contention is handed back with the attempt
-    /// open, and the next resume settles it as restarted. A stop riding
-    /// the attempt keeps its own ending, and the contention is handed
-    /// back.
+    /// A turn dispatches or recovers at most one attempt. A contended
+    /// terminal still belongs to that attempt until the lawful end has
+    /// tried to land it. Reset as a unit before any return or retry.
+    fn drive_once_racing(
+        &mut self,
+        first: Option<(replay::Replay, RunState)>,
+        mut before_lawful_end: impl FnMut(&EngineError),
+    ) -> Result<Option<DriveEnd>, EngineError> {
+        let turn = match first {
+            Some((replay, state)) => self.advance(replay, state),
+            None => self.advance_turn(),
+        };
+        let result = turn.or_else(|error| {
+            before_lawful_end(&error);
+            self.lawful_end_under_contention(error)
+        });
+        self.attempt = AttemptState::default();
+        result
+    }
+
     fn lawful_end_under_contention(
         &mut self,
         error: EngineError,
     ) -> Result<Option<DriveEnd>, EngineError> {
-        let kept_stderr = self.stderr.take_contended();
-        let Some(store_error) = error.contention() else {
-            return Err(error);
-        };
-        let reason = format!("journal contention: {store_error}");
-        let held = self.held_outcome.take();
-        let mut state = self.replay.caught_up(&mut self.store, &self.run_id)?;
-        match checkpoints::ContentionStep::decide(&state, held, &reason) {
-            checkpoints::ContentionStep::LandHeld {
-                held,
-                effect_id,
-                attempt_id,
-                seat,
-            } => {
-                self.fence.arm_from(&self.replay.events);
-                self.land_held_outcome(
-                    held,
-                    &seat,
-                    state.strategy_for(&seat),
-                    &effect_id,
-                    &attempt_id,
-                )?;
-                return Ok(None);
-            }
-            checkpoints::ContentionStep::SettleIndeterminate {
-                attempt_id,
-                payload,
-            } => {
-                self.fence.arm_from(&self.replay.events);
-                self.settle_contended_attempt(kept_stderr, payload, attempt_id)?;
-                state = self.replay.caught_up(&mut self.store, &self.run_id)?;
-                if !matches!(
-                    checkpoints::ContentionStep::decide(&state, None, &reason),
-                    checkpoints::ContentionStep::ReadyToPark
-                ) {
-                    return Err(error);
-                }
-            }
-            checkpoints::ContentionStep::ReadyToPark => {}
-            checkpoints::ContentionStep::Unparkable => return Err(error),
-        }
-        self.fence.arm_from(&self.replay.events);
-        let retryable = self.contention_retryable(&state);
-        let cause = ParkCause::infrastructure(retryable, reason.clone());
-        self.park(&Park::new(reason, cause))?;
-        let state = self.replay.caught_up(&mut self.store, &self.run_id)?;
-        Ok(Some(DriveEnd {
-            state,
-            gaps: Vec::new(),
-        }))
+        contention::Contention::recover(self, error)
     }
 
-    /// Journal the attempt's held outcome through the per-member path a
-    /// terminal the lock never held takes (fix round 0109a1r8, M5). A
-    /// result the fence still refuses passes through the unified replay
-    /// refusal classifier: composite seats check every actual executed site,
-    /// and single seats preserve `worktree_only_failure` or pinned
-    /// `deduplicated_replay` (`received.status = "refused"`), parking all
-    /// others as `effect/indeterminate` with `replay` evidence.
-    fn land_held_outcome(
+    /// One turn of the loop: `Some(end)` when the run has reached its
+    /// conclusion, `None` when there is more to do.
+    fn advance_turn(&mut self) -> Result<Option<DriveEnd>, EngineError> {
+        let (replay, state) = self.read_turn()?;
+        self.advance(replay, state)
+    }
+
+    fn read_turn(&mut self) -> Result<(replay::Replay, RunState), EngineError> {
+        // Lent to the turn, and handed back only by a turn that ends well.
+        let mut replay = std::mem::take(&mut self.replay);
+        let state = replay.caught_up(&mut self.store, &self.run_id)?;
+        Ok((replay, state))
+    }
+
+    // The turn hands its replay back only when it ends well.
+    fn advance(
         &mut self,
-        held: checkpoints::HeldOutcome,
-        seat: &str,
-        strategy: Option<&str>,
-        effect_id: &str,
-        attempt_id: &str,
-    ) -> Result<(), EngineError> {
-        let held_attempt_id = held.attempt_id.clone();
-        let accepted_key = effect_replay::held_echoed_key(&held.payload, attempt_id);
-        let executed_sites = held.executed_sites;
-        self.stderr.active = held.stderr;
-        let landed = match self.append_settled(held.event_type, held.payload, held.attempt_id) {
-            Err(EngineError::Store(StoreError::SeatRecord(refusal))) => {
-                let reason = format!(
-                    "the journal refused the result a peer's lock had held back: {refusal}"
-                );
-                let body = self.bundle.seats.get(seat).map(|seat| &seat.body);
-                let site = effect_replay::site_label_for(seat, strategy, body);
-                let (event_type, settled) = effect_replay::refused_held_outcome(
-                    &self.replay.events,
-                    &site,
-                    &executed_sites,
-                    [effect_id, attempt_id],
-                    accepted_key.as_deref(),
-                    reason,
-                );
-                self.append(event_type, settled, held_attempt_id)
+        mut replay: replay::Replay,
+        state: RunState,
+    ) -> Result<Option<DriveEnd>, EngineError> {
+        self.fence.arm_from(&replay.events);
+        match &state.run {
+            Run::Completed | Run::Stopped | Run::AwaitingOperator { .. } => {
+                return Ok(Some(DriveEnd::anchored(self, state)));
             }
-            landed => landed,
-        };
-        self.stderr.active = None;
-        landed.map(drop)
+            Run::Running(cursor) => self.advance_running(&replay.events, cursor.clone(), state)?,
+        }
+        let end = self.held_drive_end(&mut replay)?;
+        self.replay = replay;
+        if end.is_some() {
+            return Ok(end);
+        }
+        self.finish_turn()?;
+        Ok(None)
     }
 
     fn append(
@@ -805,7 +669,7 @@ impl Engine {
             }
         }
         let mut payload = self.stamp_covered(event_type, payload);
-        self.stderr.name(event_type, &mut payload)?;
+        self.attempt.stderr.name(event_type, &mut payload)?;
         self.append_settled(event_type, payload, attempt_id)
     }
 
@@ -940,7 +804,7 @@ impl Engine {
             workdir: self.workdir(),
             run_local: self.run_local(),
             secrets_store: self.secrets_store_path(),
-            reach: &self.reach,
+            reach: &self.attempt.reach,
             container: &self.container,
         }
     }
@@ -1058,18 +922,7 @@ impl Engine {
         plan: Option<&SitePlan>,
     ) -> Result<DriverRun, EngineError> {
         let (workdir, begun) = (self.workdir(), self.begun(spawn)?);
-        let boundary = self.site_boundary(driver_seat);
-        let runner = single_seat::DriverRunner {
-            bundle: &self.bundle,
-            run_id: &self.run_id,
-            workdir: &workdir,
-            boundary,
-            held: self.held.as_ref(),
-            begun: begun.as_ref(),
-            store: &mut self.store,
-            fence: &mut self.fence,
-            idempotency_key: &mut self.active_idempotency_key,
-        };
+        let runner = single_seat::DriverRunner::new(self, driver_seat, &workdir, begun.as_ref());
         let call = single_seat::DriverCall {
             effect_id,
             attempt_id,
@@ -1080,7 +933,11 @@ impl Engine {
             member_tag,
             plan,
         };
-        let (report, stamp) = match runner.run(call)? {
+        let result = runner.run(call);
+        let denied = spawn.shutdown_egress();
+        let result = result?;
+        self.finish_egress([effect_id, attempt_id, driver_seat], denied)?;
+        let (report, stamp) = match result {
             single_seat::RawDriverRun::SpawnFailed(msg) => return Ok(DriverRun::SpawnFailed(msg)),
             single_seat::RawDriverRun::Ran { report, stamp } => (*report, stamp.map(|s| *s)),
         };

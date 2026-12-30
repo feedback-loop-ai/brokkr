@@ -3,14 +3,15 @@
 
 use brokkr_store::StoreError;
 use serde_json::value::RawValue;
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
-use super::lock::LostLocks;
+use super::lock::{LockAnswer, LostLocks};
 use super::{
     dispatch, http, lock, session, Backend, DispatchGuard, DispatchReply, Locks, Reply, Server,
     Status, WorkOp,
 };
-use crate::body::{RebuildReq, RequestBody, SyncPendingScope};
+use crate::body::{LockSubject, RebuildReq, RequestBody, SyncPendingScope};
 use crate::lock_subject::{DecodedOp, RequestSubjects};
 use crate::op::{Op, ProjectionOp};
 use crate::wire::WireError;
@@ -29,6 +30,10 @@ impl<B: Send> Server<B> {
                 "the request's bearer token is refused",
             );
         };
+        if request.path == super::stream::PATH {
+            // Every admitted scope includes read access.
+            return self.subscribe(request);
+        }
         let Some(op) = Op::parse(&request.path) else {
             return Reply::refusal(
                 Status::NotFound,
@@ -41,26 +46,11 @@ impl<B: Send> Server<B> {
                 "the token's scope does not cover that operation",
             );
         }
-        // A raw inner value preserves duplicate keys for the operation's
-        // closed decoder. Re-encoding a JSON map would silently erase them.
-        let envelope = match serde_json::from_slice::<RequestBody<&RawValue>>(&request.body) {
-            Ok(envelope) => envelope,
-            Err(err) => return bad_body(err),
+        let (envelope, decoded) = match decode_request(op, &request.body) {
+            Ok(pair) => pair,
+            Err(reply) => return reply,
         };
         let body = envelope.body.get().as_bytes();
-        let decoded = match DecodedOp::decode(op, body) {
-            Ok(decoded) => decoded,
-            Err(err) => return bad_body(err),
-        };
-        if envelope.expected_log_id.is_some()
-            && matches!(decoded, DecodedOp::Projection(ProjectionOp::RebuildFrom))
-            && matches!(serde_json::from_slice(body), Ok(RebuildReq::Shipped { .. }))
-        {
-            return Reply::refusal(
-                Status::BadRequest,
-                "a shipped projection rebuild may not carry expected_log_id",
-            );
-        }
         let mut backend = self.backend();
         let needs_subjects = !envelope.locks.is_empty()
             || backend.dispatch_guard.is_present()
@@ -96,7 +86,7 @@ impl<B: Send> Server<B> {
                     &mut backend,
                     decoded,
                     body,
-                    &incoming,
+                    (&incoming, issued),
                     &lost,
                     subjects.as_ref(),
                 )
@@ -108,15 +98,42 @@ impl<B: Send> Server<B> {
         })
     }
 
+    fn subscribe(&self, request: &http::Request) -> Reply {
+        let mut cursor: brokkr_store::ports::subscription::Cursor =
+            match serde_json::from_slice(&request.body) {
+                Ok(cursor) => cursor,
+                Err(err) => return bad_body(err),
+            };
+        match request.last_event_id {
+            http::LastId::Absent => {}
+            http::LastId::After(seq) => cursor.after = seq,
+            http::LastId::Invalid => {
+                return Reply::refusal(
+                    Status::BadRequest,
+                    "Last-Event-ID must be a single decimal sequence",
+                )
+            }
+        }
+        if let Err(err) = cursor.bounds() {
+            return dispatch::refused(err);
+        }
+        let backend = self.backend();
+        match (self.ports)(&backend.value).event_log.subscriber() {
+            Some(open) => Reply::Stream(cursor, open),
+            None => Reply::refusal(Status::NotFound, "this log has no subscription port"),
+        }
+    }
+
     fn answer_work_request(
         &self,
         backend: &mut Backend<B>,
         decoded: DecodedOp,
         body: &[u8],
-        locks: &[Uuid],
+        proofs: (&[Uuid], Uuid),
         lost: &LostLocks,
         subjects: Option<&RequestSubjects>,
     ) -> Reply {
+        let (locks, issued) = proofs;
         if let Some(targets) = subjects {
             if let Err(err) = check_subjects(&decoded, targets, lost) {
                 return dispatch::refused(err);
@@ -127,7 +144,7 @@ impl<B: Send> Server<B> {
         }
         let work = match WorkOp::try_from(decoded) {
             Ok(work) => work,
-            Err(lock_op) => return self.answer_lock(backend, lock_op, body),
+            Err(subject) => return self.answer_lock(backend, subject, issued),
         };
         if subjects.as_ref().is_some_and(|s| s.dispatch) && !backend.verify_dispatch_guard() {
             return Reply::json(Status::Conflict, &WireError::lock_lost());
@@ -152,27 +169,37 @@ impl<B: Send> Server<B> {
         }
     }
 
-    fn answer_lock(&self, backend: &mut Backend<B>, op: crate::op::LockOp, body: &[u8]) -> Reply {
-        let Backend {
-            value,
-            dispatch_guard,
-            ..
-        } = backend;
-        let value: &B = value;
+    fn answer_lock(&self, backend: &mut Backend<B>, subject: LockSubject, issued: Uuid) -> Reply {
+        let value = &backend.value;
         let ports = (self.ports)(value);
+        // Keep admission, acquisition and registration under the same mutex as stream_slot.
+        let needs_slot = match subject {
+            LockSubject::CooldownAppend => ports.coordination.may_hold_cooldown_append_lock(),
+            LockSubject::Run(_) | LockSubject::Dispatch => true,
+        };
+        if needs_slot
+            && self.streaming.load(Ordering::SeqCst)
+                > backend.stream_capacity(self.config.connections_max, Some(&subject))
+        {
+            return Reply::refusal(Status::Busy, "the last connection is reserved for a writer");
+        }
         let run_lock = self
             .run_lock
             .map(|hook| move |run_id: &str| hook(value, run_id));
         let locks = Locks {
             leases: &self.leases,
-            dispatch_guard,
+            dispatch_guard: &mut backend.dispatch_guard,
             run_lock: run_lock.as_ref().map(|hook| hook as lock::RunLockFn<'_>),
         };
-        let reply = lock::lock(ports, locks, op, body);
+        let reply = lock::lock(ports, locks, subject);
         if matches!(backend.dispatch_guard, DispatchGuard::Lost) {
             backend.invalidate_dispatch();
         }
-        reply
+        match reply {
+            Ok(LockAnswer::Held(held)) => Reply::Held(backend.insert_lock(issued, held)),
+            Ok(LockAnswer::Immediate(reply)) => reply,
+            Err(err) => dispatch::refused(err),
+        }
     }
 
     fn dispatch_work(
@@ -216,6 +243,24 @@ impl<B: Send> Server<B> {
     }
 }
 
+fn decode_request(op: Op, raw: &[u8]) -> Result<(RequestBody<&RawValue>, DecodedOp), Reply> {
+    // A raw inner value preserves duplicate keys for the operation's
+    // closed decoder. Re-encoding a JSON map would silently erase them.
+    let envelope = serde_json::from_slice::<RequestBody<&RawValue>>(raw).map_err(bad_body)?;
+    let body = envelope.body.get().as_bytes();
+    let decoded = DecodedOp::decode(op, body).map_err(bad_body)?;
+    if envelope.expected_log_id.is_some()
+        && matches!(decoded, DecodedOp::Projection(ProjectionOp::RebuildFrom))
+        && matches!(serde_json::from_slice(body), Ok(RebuildReq::Shipped { .. }))
+    {
+        return Err(Reply::refusal(
+            Status::BadRequest,
+            "a shipped projection rebuild may not carry expected_log_id",
+        ));
+    }
+    Ok((envelope, decoded))
+}
+
 fn bad_body(err: serde_json::Error) -> Reply {
     Reply::refusal(
         Status::BadRequest,
@@ -250,11 +295,11 @@ fn check_subjects(
 /// A lock operation owns its connection. Every other operation uses the
 /// ordinary request / reply dispatch path.
 impl TryFrom<DecodedOp> for WorkOp {
-    type Error = crate::op::LockOp;
+    type Error = LockSubject;
 
     fn try_from(decoded: DecodedOp) -> Result<Self, Self::Error> {
         Ok(match decoded {
-            DecodedOp::Lock(lock_op) => return Err(lock_op),
+            DecodedOp::Lock(subject) => return Err(subject),
             DecodedOp::Log(op) => WorkOp::Log(op),
             DecodedOp::Origin(op) => WorkOp::Origin(op),
             DecodedOp::Projection(op) => WorkOp::Projection(op),

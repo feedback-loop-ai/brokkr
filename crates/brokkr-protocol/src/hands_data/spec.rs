@@ -1,6 +1,7 @@
 //! What a site declares under `hands` (decision 0043), read once into its
 //! type and refused by name.
 
+use brokkr_core::egress::EgressPolicy;
 use serde_json::{json, Map, Value};
 
 use super::{BindRefusal, SpecRefusal};
@@ -51,11 +52,17 @@ pub struct Bind {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HandsSpec {
     pub network: bool,
+    pub egress: Option<EgressPolicy>,
     pub binds: Vec<Bind>,
     pub max_cpus: Option<usize>,
 }
 
 impl HandsSpec {
+    /// Whether a seat can contact an upstream, directly or through a proxy.
+    pub fn has_egress(&self) -> bool {
+        self.network || self.egress.is_some()
+    }
+
     /// Parse a site's `hands` value, refusing in its typed [`SpecRefusal`].
     /// Closed vocabulary: the kind is `workspace` and nothing else; unknown
     /// keys are refused, because a dropped key here would be a dropped boundary.
@@ -77,7 +84,7 @@ impl HandsSpec {
         if object.contains_key("boundary") {
             return Err(SpecRefusal::Boundary);
         }
-        let known = ["kind", "network", "binds", "max_cpus"];
+        let known = ["kind", "network", "binds", "max_cpus", "egress"];
         if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
             return Err(SpecRefusal::UnknownKey { key: key.clone() });
         }
@@ -113,8 +120,20 @@ impl HandsSpec {
                 }
             },
         };
+        let egress = object
+            .get("egress")
+            .map(|raw| {
+                if network {
+                    return Err(SpecRefusal::EgressNetwork);
+                }
+                EgressPolicy::from_value(raw.clone()).map_err(|error| SpecRefusal::Egress {
+                    cause: error.to_string(),
+                })
+            })
+            .transpose()?;
         Ok(HandsSpec {
             network,
+            egress,
             binds,
             max_cpus,
         })
@@ -138,6 +157,9 @@ impl HandsSpec {
                 }))
                 .collect::<Vec<_>>()),
         );
+        if let Some(policy) = &self.egress {
+            object.insert("egress".to_string(), json!(policy));
+        }
         if let Some(max_cpus) = self.max_cpus {
             object.insert("max_cpus".to_string(), json!(max_cpus));
         }

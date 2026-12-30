@@ -211,7 +211,7 @@ fn imported(ndjson: &str) -> (tempfile::TempDir, Store) {
     let mut dest = Store::open(&dir.path().join("dest.db")).unwrap();
     dest.import_run(
         ndjson,
-        &json!({}),
+        &Default::default(),
         std::path::Path::new("/exports/r.ndjson"),
     )
     .unwrap();

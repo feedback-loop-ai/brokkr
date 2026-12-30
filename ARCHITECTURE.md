@@ -32,10 +32,12 @@ flowchart TB
     store-http[("brokkr-store-http<br/>HTTP storage backend and its server")]
     protocol["brokkr-protocol<br/>forge-driver/v1 over stdio · the capability grammar"]
     hands["brokkr-hands<br/>the sandbox: the box · secrets · the broker's records"]
+    provider-io["brokkr-provider-io<br/>private OpenCode seat state · host-only Vibe OIDC refresh"]
     drivers["brokkr-drivers<br/>the built-in harness drivers"]
     view["brokkr-view — PURE<br/>one display derivation"]
     bridge["brokkr-bridge<br/>Looper dispatch over verified journals"]
-    cli --> runtime & view & bridge & core & store & store-pg & store-http & protocol & hands & drivers
+    cli --> runtime & view & bridge & core & store & store-pg & store-http & protocol & hands & drivers & provider-io
+    provider-io --> drivers & core
     runtime --> core & store & protocol & hands
     view --> core
     bridge --> core & store & runtime & protocol

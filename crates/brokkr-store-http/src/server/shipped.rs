@@ -65,6 +65,16 @@ impl EventLog for ShippedLog {
         refused()
     }
 
+    fn adopt_run_stream(
+        &self,
+        _run_id: &str,
+        _manifest: &brokkr_store::ports::AdoptionManifest,
+        _envelopes: &[EventEnvelope],
+        _arrival: &brokkr_store::Arrival,
+    ) -> Result<(), StoreError> {
+        refused()
+    }
+
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         Ok(self.run(run_id)?.events.last().map_or_else(
             || (0, ZERO_HASH.to_string()),

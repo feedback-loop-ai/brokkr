@@ -9,25 +9,26 @@ use brokkr_core::seat::GROK_TRANSCRIPT_KIND;
 use brokkr_protocol::{
     adapter_data::{AdapterKind, KEPT_SESSION_HOME},
     native_controls::{
-        SealedAssessment, SealedDialect, SealedFence, SealedIsolation, SealedServers,
-        SealedServing, SERVING_INPUTS,
+        SealedAssessment, SealedBoundary, SealedDialect, SealedFence, SealedIsolation,
+        SealedServers, SealedServing, ARTIFACT_ROOT, SERVING_INPUTS,
     },
 };
 use serde_json::{json, Value};
 
 use super::{
     super::{
-        boxed::ToolSurface,
+        boxed::{self, ToolSurface},
         fold::{self, Fold},
         kept::{self, IDENTITY_FILE, VERSION},
-        launch::{Error as LaunchError, Hands, Pin, Plan},
+        launch::{Error as LaunchError, Pin, Plan},
         session, GrokDriver,
     },
-    assistant_history_line, LaunchFixture, MODEL, SERVED,
+    assistant_history_line, record, LaunchFixture, MODEL, SERVED,
 };
 use crate::{
     adapters::{step::Step, tests::binding, LaunchTerminal},
     drivers::{
+        kept_rejoin::Decline,
         secret_mask::AttemptSecrets,
         tests::helpers::{keyed_seat_home, launch_ctx, strings},
         DriverError, DriverRun, HarnessDriver, LaunchContext, ProbeAnswer, SeatArgv,
@@ -43,31 +44,57 @@ fn write_exec(path: &Path, script: &str) {
 }
 
 fn sealed_kept_input(kept_home: Option<&Path>, offer: Option<(&str, &Path, &str)>) -> Value {
+    kept_input_for(kept_home, offer, false)
+}
+
+fn kept_input_for(
+    kept_home: Option<&Path>,
+    offer: Option<(&str, &Path, &str)>,
+    boxed: bool,
+) -> Value {
+    let (shape, boundary, hands, servers) = if boxed {
+        (
+            "print-work-site-boxed",
+            "namespace",
+            "boxed",
+            SealedServers::Hands,
+        )
+    } else {
+        (
+            "print-work-site",
+            "not applicable",
+            "none",
+            SealedServers::Empty,
+        )
+    };
     let isolation = SealedIsolation {
         measured_versions: vec![VERSION.into()],
         fence: SealedFence::Standing,
-        resume: BTreeMap::from([("print-work-site".into(), SealedAssessment::Measured)]),
+        resume: BTreeMap::from([(shape.into(), SealedAssessment::Measured)]),
         replacement: SealedAssessment::Measured,
         cold: SealedAssessment::Measured,
-        servers: SealedServers::Empty,
+        servers,
     };
     let serving = SealedServing {
         isolation,
-        spec: None,
+        spec: boxed.then(crate::hands::HandsSpec::default),
         pins: Vec::new(),
-        dialect: SealedDialect::default(),
+        dialect: SealedDialect {
+            stands: boxed.then_some(SealedBoundary::Namespace),
+            ..Default::default()
+        },
     }
     .value();
     let mut resume_context = json!({
         "declared_transcript_kind": GROK_TRANSCRIPT_KIND,
         "declared_root_session_kind": GROK_TRANSCRIPT_KIND,
         "assessment": {
-            "print-work-site": {
+            (shape): {
                 "status": "supported",
                 "identity": { "version": VERSION, "applies_to": VERSION },
                 "classes": ["work"],
-                "boundaries": ["not applicable"],
-                "hands": "none",
+                "boundaries": [boundary],
+                "hands": hands,
                 "evidence": { "accounting": "measured" }
             }
         }
@@ -82,8 +109,8 @@ fn sealed_kept_input(kept_home: Option<&Path>, offer: Option<(&str, &Path, &str)
     }
     let mut input = json!({
         "phase": "work",
-        "boundary": "not applicable",
-        "hands": "none",
+        "boundary": boundary,
+        "hands": hands,
         SERVING_INPUTS: serving,
         "resume_context": resume_context,
     });
@@ -93,7 +120,7 @@ fn sealed_kept_input(kept_home: Option<&Path>, offer: Option<(&str, &Path, &str)
     input
 }
 
-fn grok_kept_shim_script(served_for_m: &str) -> String {
+fn grok_kept_shim_script(gateway: &str) -> String {
     format!(
         r#"#!/bin/sh
 set -eu
@@ -109,7 +136,7 @@ while [ $# -gt 0 ]; do
     esac
 done
 [ -n "$sid" ]
-served="{served_for_m}"
+served="{SERVED}"
 if [ "$model" = "grok-4.6" ]; then served="grok-4.6-build"; fi
 dir="$HOME/.grok/sessions/ws/$sid"
 mkdir -p "$dir"
@@ -120,10 +147,11 @@ if [ -f "$dir/chat_history.jsonl" ] && [ "$mode" = "cold" ]; then
 fi
 printf '{{"type":"user","content":[{{"type":"text","text":"turn %s"}}],"prompt_index":0}}
 ' "$mode" >> "$dir/chat_history.jsonl"
-printf '{{"type":"assistant","content":"answer-%s","model_id":"%s","model_fingerprint":"fp","reasoning_effort":"high"}}
-' "$mode" "$served" >> "$dir/chat_history.jsonl"
 printf '{{"type":"system","subtype":"init","apiKeySource":"login","cwd":"/ws","session_id":"%s","model":"%s","permissionMode":"bypassPermissions"}}
 ' "$sid" "$model"
+{gateway}
+printf '{{"type":"assistant","content":"answer-%s","model_id":"%s","model_fingerprint":"fp","reasoning_effort":"high"}}
+' "$mode" "$served" >> "$dir/chat_history.jsonl"
 printf '{{"type":"assistant","message":{{"role":"assistant","content":[{{"type":"text","text":"answer-%s"}}]}},"session_id":"%s"}}
 ' "$mode" "$sid"
 printf '{{"type":"result","subtype":"success","duration_ms":10,"duration_api_ms":10,"is_error":false,"result":"answer-%s","session_id":"%s","request_id":"req-1","usage":{{"inputTokens":100,"outputTokens":20,"cacheReadTokens":10,"cacheWriteTokens":0,"reasoningTokens":5}}}}
@@ -156,17 +184,13 @@ fn stage_plan(
     operator_home: &Path,
     new_id: &str,
 ) -> Result<Plan, LaunchError> {
-    let edge = crate::adapters::mcp::Edge::new(ctx.input);
-    let isolated =
-        crate::adapters::mcp::isolated("grok", &edge, ctx.seat.raw(), ctx.session.is_some())
-            .expect("isolated");
+    let serving = Plan::isolate(ctx).expect("isolated");
     Plan::stage_for(
         ctx,
         probe,
-        &isolated,
+        serving,
         Some(operator_home.as_os_str()),
         Path::new("/engine/brokkr"),
-        Hands::Native,
         || new_id.to_owned(),
     )
 }
@@ -176,7 +200,7 @@ fn kept_fixture(tag: &str) -> (LaunchFixture, PathBuf, PathBuf, SeatArgv) {
     fs::set_permissions(fixture.root.path(), fs::Permissions::from_mode(0o700)).unwrap();
     let kept_home = keyed_seat_home(fixture.root.path(), tag);
     let shim = fixture.root.path().join("fake-grok");
-    write_exec(&shim, &grok_kept_shim_script(SERVED));
+    write_exec(&shim, &grok_kept_shim_script(""));
     let seat = SeatArgv::parse_for(
         AdapterKind::Grok,
         &strings(&["-m", MODEL, "--reasoning-effort", "high"]),
@@ -681,7 +705,7 @@ fn kept_store_lock_stage_guards_and_undeclared_transcript_behave_closed() {
     fs::write(&auth_path, "{}").unwrap();
     let store_dir = fs::File::open(&store_home).unwrap();
     assert!(matches!(
-        kept::stage_kept_home(&store_dir, &fixture.operator.join(".grok/auth.json"), ""),
+        kept::stage_kept_home(&store_dir, &fixture.operator.join(".grok/auth.json"), None),
         Err(kept::StoreError::AuthNotSymlink)
     ));
     let declined_plan = stage_plan(&ctx_warm, false, &fixture.operator, REPLACEMENT_ID).unwrap();
@@ -878,6 +902,9 @@ fn kept_stage_and_write_identity_edge_guards_bind() {
         history_bytes: 1,
         history_sha256: "0".repeat(64),
         turns: 1,
+        boxed: false,
+        events_bytes: None,
+        events_sha256: None,
     };
     assert!(matches!(
         cold.write_identity(&huge),
@@ -888,8 +915,8 @@ fn kept_stage_and_write_identity_edge_guards_bind() {
     fs::create_dir(&ro_parent).unwrap();
     let ro_dir = fs::File::open(&ro_parent).unwrap();
     fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o500)).unwrap();
-    let err =
-        kept::stage_kept_home(&ro_dir, &fixture.operator.join(".grok/auth.json"), "").unwrap_err();
+    let err = kept::stage_kept_home(&ro_dir, &fixture.operator.join(".grok/auth.json"), None)
+        .unwrap_err();
     fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o700)).unwrap();
     assert!(matches!(
         err,
@@ -907,7 +934,7 @@ fn kept_stage_and_write_identity_edge_guards_bind() {
     let err = kept::stage_kept_home(
         &unsearchable_dir,
         &fixture.operator.join(".grok/auth.json"),
-        "",
+        None,
     )
     .unwrap_err();
     fs::set_permissions(
@@ -1020,6 +1047,7 @@ fn confirmation_enforces_bidirectional_calls_newlines_and_unretained_streaming()
             &BTreeMap::new(),
             ToolSurface::Native,
             Some(session::PreTurn {
+                events: None,
                 bytes_len: bad_cut,
                 sha256: &bad_sha,
             }),
@@ -1035,6 +1063,7 @@ fn confirmation_enforces_bidirectional_calls_newlines_and_unretained_streaming()
             &BTreeMap::new(),
             ToolSurface::Native,
             Some(session::PreTurn {
+                events: None,
                 bytes_len: line.len(),
                 sha256: &wrong_sha,
             }),
@@ -1151,7 +1180,7 @@ fn warm_rejoin_scrubs_planted_home_files_and_refuses_unconfirmed_pre_session_err
     std::os::unix::fs::symlink(&outside, bad_sessions_home.join(".grok/sessions")).unwrap();
     let bad_dir = fs::File::open(&bad_sessions_home).unwrap();
     assert!(matches!(
-        kept::stage_kept_home(&bad_dir, &fixture.operator.join(".grok/auth.json"), ""),
+        kept::stage_kept_home(&bad_dir, &fixture.operator.join(".grok/auth.json"), None),
         Err(kept::StoreError::SessionsNotDir)
     ));
 
@@ -1231,5 +1260,404 @@ fn fold_session_error_edge_guards_bind() {
             ref first_line,
             ..
         } if first_line == "Session ID x failed"
+    ));
+}
+
+const REJOIN_EVENTS: &str = "session-store-l3-rejoin/events.jsonl";
+const REJOIN_TOOLS: &str = "session-store-l3-rejoin/tool_definitions.json";
+
+fn boxed_input(fixture: &LaunchFixture, kept_home: &Path, store: Option<(&str, &Path)>) -> Value {
+    let mut input = kept_input_for(
+        Some(kept_home),
+        store.map(|(id, home)| (id, home, VERSION)),
+        true,
+    );
+    let artifacts = fixture.root.path().join("artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    input[ARTIFACT_ROOT] = json!(artifacts);
+    input["scratch_dir"] = json!(fixture.root.path().join("scratch"));
+    input
+}
+
+fn assert_boxed(plan: &Plan, flag: &str, id: &str) -> PathBuf {
+    assert_eq!(plan.surface, ToolSurface::boxed_default());
+    assert!(!plan.home.join(".grok/config.toml").exists());
+    assert!(!plan.argv.iter().any(|arg| arg == "--always-approve"));
+    assert_eq!(
+        plan.argv
+            .iter()
+            .filter(|arg| matches!(arg.as_str(), "-r" | "-s"))
+            .count(),
+        1
+    );
+    for pair in [
+        [flag, id],
+        ["--tools", "search_tool,use_tool"],
+        ["--allow", "MCPTool(brokkr__*)"],
+    ] {
+        assert!(plan.argv.windows(2).any(|args| args == pair));
+    }
+    let agent = plan
+        .argv
+        .windows(2)
+        .find(|args| args[0] == "--agent")
+        .unwrap();
+    let path = PathBuf::from(&agent[1]);
+    assert!(path.ends_with("engine-agent.md"));
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains("\"hands\",\"serve\""));
+    path
+}
+
+fn session_dir(home: &Path) -> PathBuf {
+    home.join(".grok/sessions/ws").join(COLD_ID)
+}
+
+fn split_events() -> (String, String) {
+    let log = String::from_utf8(record(REJOIN_EVENTS)).unwrap();
+    let warm = log
+        .lines()
+        .filter(|line| line.contains("mcp_config_resolved"))
+        .nth(1)
+        .unwrap();
+    let (cold, tail) = log.split_at(log.find(warm).unwrap());
+    (cold.into(), tail.into())
+}
+
+fn warm_context<'a>(
+    fixture: &'a LaunchFixture,
+    shim: &'a Path,
+    seat: &'a SeatArgv,
+    input: &'a Value,
+) -> LaunchContext<'a> {
+    let mut ctx = launch_ctx(
+        shim.to_str().unwrap(),
+        seat,
+        fixture.workdir.to_str().unwrap(),
+        input,
+    );
+    ctx.session = Some(COLD_ID);
+    ctx
+}
+
+fn boxed_setup() -> (LaunchFixture, PathBuf, PathBuf, SeatArgv, PathBuf, PathBuf) {
+    let (fixture, home, shim, seat) = kept_fixture("kept-boxed-grok");
+    let cold = boxed_input(&fixture, &home, None);
+    let ctx = launch_ctx(
+        shim.to_str().unwrap(),
+        &seat,
+        fixture.workdir.to_str().unwrap(),
+        &cold,
+    );
+    let plan = stage_plan(&ctx, false, &fixture.operator, COLD_ID).unwrap();
+    let agent = assert_boxed(&plan, "-s", COLD_ID);
+    let store = plan.home.clone();
+    assert!(store.starts_with(&home));
+    let dir = session_dir(&store);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("events.jsonl"), split_events().0).unwrap();
+    fs::write(dir.join("tool_definitions.json"), record(REJOIN_TOOLS)).unwrap();
+    let (result, _) = run_plan(plan, &ctx, Some(VERSION));
+    assert_eq!(result.unwrap().launch, LaunchTerminal::Cold);
+    (fixture, home, shim, seat, store, agent)
+}
+
+fn warm_gateway() -> String {
+    let capture = String::from_utf8(record("l3-rejoin-warm.ndjson")).unwrap();
+    let mut stream = String::new();
+    let mut calls = Vec::new();
+    for line in capture.lines() {
+        let mut row: Value = serde_json::from_str(line).unwrap();
+        if row["type"] != "tool_call" {
+            continue;
+        }
+        row["session_id"] = json!(COLD_ID);
+        stream.push_str(&row.to_string());
+        stream.push('\n');
+        if row["subtype"] == "started" {
+            let function = &row["tool_call"]["function"];
+            calls.push(json!({
+                "id": row["call_id"], "name": function["name"], "arguments": function["arguments"]
+            }));
+        }
+    }
+    let mut assistant: Value = serde_json::from_str(&assistant_history_line(SERVED)).unwrap();
+    assistant["tool_calls"] = json!(calls);
+    format!(
+        r#"cat <<'STREAM'
+{stream}STREAM
+cat >> "$dir/chat_history.jsonl" <<'HISTORY'
+{assistant}
+HISTORY"#
+    )
+}
+
+#[test]
+fn boxed_rejoin_confirms_fresh_agent_and_atomically_advances_events() {
+    let (fixture, home, shim, seat, store, cold_agent) = boxed_setup();
+    write_exec(&shim, &grok_kept_shim_script(&warm_gateway()));
+    let input = boxed_input(&fixture, &home, Some((COLD_ID, &store)));
+    let ctx = warm_context(&fixture, &shim, &seat, &input);
+    let marker = store.join(IDENTITY_FILE);
+    let old_marker = fixture.root.path().join("first-marker");
+    fs::hard_link(&marker, &old_marker).unwrap();
+    let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+    assert_eq!(plan.home, store);
+    assert_ne!(assert_boxed(&plan, "-r", COLD_ID), cold_agent);
+    let log = record(REJOIN_EVENTS);
+    fs::write(session_dir(&store).join("events.jsonl"), &log).unwrap();
+    let (result, rows) = run_plan(plan, &ctx, Some(VERSION));
+    let invocation = result.unwrap();
+    assert_eq!(invocation.launch, LaunchTerminal::Resumed);
+    let completed: Vec<_> = rows
+        .iter()
+        .filter(|(step, _)| *step == Step::ItemCompleted)
+        .map(|(_, row)| row["tool"].as_str().unwrap())
+        .collect();
+    assert_eq!(completed, ["search_tool", "use_tool"]);
+    assert_eq!(invocation.session_meta["transcript"]["locator"], COLD_ID);
+    for (path, turns, bytes) in [
+        (old_marker, 1, split_events().0.into_bytes()),
+        (marker, 2, log),
+    ] {
+        let identity: kept::Identity = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(identity.turns, turns);
+        assert!(identity.boxed);
+        assert_eq!(identity.events_bytes, Some(bytes.len()));
+        assert_eq!(identity.events_sha256, Some(session::sha256_hex(&bytes)));
+    }
+}
+
+#[test]
+fn boxed_rejoin_declines_mismatched_or_unmeasured_standing() {
+    let (fixture, home, shim, seat, store, _) = boxed_setup();
+    let mut input = boxed_input(&fixture, &home, Some((COLD_ID, &store)));
+    let decline = |input: &Value| {
+        let ctx = warm_context(&fixture, &shim, &seat, input);
+        let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+        assert!(matches!(plan.turn.decline(), Some(Decline::Restrictions)));
+        assert!(!plan.turn.qualifies_rejoin());
+        assert_boxed(&plan, "-s", REPLACEMENT_ID);
+    };
+    for boundary in [SealedBoundary::Seatbelt, SealedBoundary::Container] {
+        let mut other = input.clone();
+        other[SERVING_INPUTS]["dialect"]["stands"]["kind"] = json!(boundary.word());
+        decline(&other);
+    }
+
+    // Force the opposite launch through the staging seam. The ordinary
+    // hands selector already refuses boxed markers on a native launch.
+    let native = sealed_kept_input(Some(&home), Some((COLD_ID, &store, VERSION)));
+    let mut reversed = input.clone();
+    reversed[SERVING_INPUTS] = native[SERVING_INPUTS].clone();
+    reversed[SERVING_INPUTS]["isolation"]["resume"] =
+        input[SERVING_INPUTS]["isolation"]["resume"].clone();
+    let ctx = warm_context(&fixture, &shim, &seat, &reversed);
+    let plan = Plan::stage(
+        &ctx,
+        Some(fixture.operator.as_os_str()),
+        Path::new("/engine/brokkr"),
+    )
+    .unwrap();
+    assert!(matches!(plan.turn.decline(), Some(Decline::Restrictions)));
+    assert!(!plan.turn.qualifies_rejoin());
+
+    // Both shapes are measured, but only one agrees with the sealed hands.
+    input[SERVING_INPUTS]["isolation"]["resume"][kept::REJOIN.standing.1] =
+        json!(SealedAssessment::Measured);
+    for key in ["boundary", "hands", "resume_context"] {
+        input[key] = native[key].clone();
+    }
+    decline(&input);
+}
+
+#[test]
+fn boxed_rejoin_declines_cross_standing_and_version_drift() {
+    let (fixture, home, shim, seat, store, _) = boxed_setup();
+    let workdir = fixture.workdir.to_str().unwrap();
+    let native = sealed_kept_input(Some(&home), Some((COLD_ID, &store, VERSION)));
+    let replacement =
+        assert_cold_decline(&fixture, &shim, &seat, workdir, &native, "instance-changed");
+    assert_eq!(replacement.surface, ToolSurface::Native);
+    let native_home = replacement.home.clone();
+    let ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &native);
+    run_plan(replacement, &ctx, Some(VERSION)).0.unwrap();
+    let input = boxed_input(&fixture, &home, Some((REPLACEMENT_ID, &native_home)));
+    let mut ctx = launch_ctx(shim.to_str().unwrap(), &seat, workdir, &input);
+    ctx.session = Some(REPLACEMENT_ID);
+    let declined = stage_plan(&ctx, false, &fixture.operator, COLD_ID).unwrap();
+    assert_eq!(declined.turn.decline().unwrap().token(), "instance-changed");
+    assert_boxed(&declined, "-s", COLD_ID);
+
+    let warm = boxed_input(&fixture, &home, Some((COLD_ID, &store)));
+    let ctx = warm_context(&fixture, &shim, &seat, &warm);
+    let mut plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+    let agent = assert_boxed(&plan, "-r", COLD_ID);
+    plan.observe_version(Some("1.0.107".into())).unwrap();
+    assert_eq!(plan.turn.decline().unwrap().token(), "unverified-harness");
+    assert_ne!(plan.home, store);
+    assert_eq!(plan.env["HOME"], plan.home.as_os_str());
+    assert_eq!(assert_boxed(&plan, "-s", REPLACEMENT_ID), agent);
+}
+
+#[test]
+fn boxed_rejoin_declines_invalid_event_markers_and_changed_files() {
+    let (fixture, home, shim, seat, store, _) = boxed_setup();
+    let input = boxed_input(&fixture, &home, Some((COLD_ID, &store)));
+    let decline = || {
+        let plan = assert_cold_decline(
+            &fixture,
+            &shim,
+            &seat,
+            fixture.workdir.to_str().unwrap(),
+            &input,
+            "instance-changed",
+        );
+        assert_boxed(&plan, "-s", REPLACEMENT_ID);
+    };
+    let marker = store.join(IDENTITY_FILE);
+    let saved = fs::read(&marker).unwrap();
+    for (field, invalid) in [
+        ("boxed", json!(false)),
+        ("events_bytes", Value::Null),
+        ("events_bytes", json!(0)),
+        ("events_sha256", Value::Null),
+    ] {
+        let mut row: Value = serde_json::from_slice(&saved).unwrap();
+        row[field] = invalid;
+        fs::write(&marker, row.to_string()).unwrap();
+        decline();
+    }
+    fs::write(&marker, saved).unwrap();
+    let events = session_dir(&store).join("events.jsonl");
+    let (cold, _) = split_events();
+    for invalid in [
+        String::new(),
+        cold.replace("brokkr", "pirate"),
+        format!("{cold}\n"),
+    ] {
+        fs::write(&events, invalid).unwrap();
+        decline();
+    }
+    fs::remove_file(&events).unwrap();
+    decline();
+    let outside = fixture.root.path().join("events");
+    fs::write(&outside, cold).unwrap();
+    std::os::unix::fs::symlink(outside, events).unwrap();
+    decline();
+}
+
+#[test]
+fn boxed_rejoin_requires_nonempty_events_prefix() {
+    let (_fixture, _, _, _, store, _) = boxed_setup();
+    let history = session_dir(&store).join("chat_history.jsonl");
+    let cold = fs::read_to_string(&history).unwrap();
+    fs::write(
+        &history,
+        format!("{cold}{}\n", assistant_history_line(SERVED)),
+    )
+    .unwrap();
+    // Only the old connection is present. Even a valid digest of zero bytes
+    // must not allow the verifier to count it again.
+    let empty = session::sha256_hex(b"");
+    for events in [
+        None,
+        Some(boxed::EventsPrefix {
+            bytes_len: 0,
+            sha256: &empty,
+        }),
+    ] {
+        let pre = session::PreTurn {
+            events,
+            bytes_len: cold.len(),
+            sha256: &session::sha256_hex(cold.as_bytes()),
+        };
+        let error = session::verify_turn(
+            &store,
+            COLD_ID,
+            SERVED,
+            &BTreeMap::new(),
+            ToolSurface::boxed_default(),
+            Some(pre),
+        )
+        .unwrap_err();
+        assert!(matches!(error, session::Error::MissingEventsPrefix));
+        assert_eq!(
+            error.to_string(),
+            "grok boxed warm rejoin requires a nonempty pre-turn events prefix"
+        );
+    }
+}
+
+#[test]
+fn boxed_rejoin_retracts_on_bad_tail_prefix_or_tools() {
+    let (fixture, home, shim, seat, store, _) = boxed_setup();
+    let input = boxed_input(&fixture, &home, Some((COLD_ID, &store)));
+    let ctx = warm_context(&fixture, &shim, &seat, &input);
+    let dir = session_dir(&store);
+    let history = dir.join("chat_history.jsonl");
+    let original = fs::read(&history).unwrap();
+    let marker = store.join(IDENTITY_FILE);
+    let saved = fs::read(&marker).unwrap();
+    let (cold, warm) = split_events();
+    let refuse = |log: String, tools: &[u8]| {
+        let events = dir.join("events.jsonl");
+        fs::write(&history, &original).unwrap();
+        fs::write(&events, &cold).unwrap();
+        let plan = stage_plan(&ctx, false, &fixture.operator, REPLACEMENT_ID).unwrap();
+        assert_eq!(plan.turn.rejoining(), Some(COLD_ID));
+        fs::write(events, log).unwrap();
+        fs::write(dir.join("tool_definitions.json"), tools).unwrap();
+        let error = session::verify_turn(
+            &store,
+            COLD_ID,
+            SERVED,
+            &BTreeMap::new(),
+            plan.surface,
+            plan.turn.pre_turn(),
+        )
+        .unwrap_err();
+        let session::Error::Boxed(cause) = error else {
+            panic!("expected boxed verification failure, got {error:?}");
+        };
+        let (outcome, rows) = run_plan(plan, &ctx, Some(VERSION));
+        assert!(matches!(outcome, Err(DriverError::MaskedGrok(_))));
+        assert!(rows.iter().any(
+            |(step, row)| *step == Step::RootRetracted && row["root_session"]["id"] == COLD_ID
+        ));
+        assert!(!rows.iter().any(|(step, _)| *step == Step::HarnessStarted));
+        assert_eq!(fs::read(&marker).unwrap(), saved);
+        cause
+    };
+    let tools = record(REJOIN_TOOLS);
+    let failed = String::from_utf8(record("l3-rejoin-bad-mcp.events-tail.jsonl")).unwrap();
+    assert!(matches!(
+        refuse(format!("{cold}{failed}"), &tools),
+        boxed::Error::McpServerFailed { server } if server == "brokkr"
+    ));
+    for tail in ["", "{\"type\":\"turn_started\"}\n"] {
+        assert!(matches!(
+            refuse(format!("{cold}{tail}"), &tools),
+            boxed::Error::McpNotConnected { expected: "brokkr" }
+        ));
+    }
+    for log in [
+        format!("{}{warm}", cold.replace("brokkr", "pirate")),
+        String::new(),
+    ] {
+        let boxed::Error::Events(error) = refuse(log, &tools) else {
+            panic!("expected altered event prefix");
+        };
+        assert_eq!(error.kind(), std::io::ErrorKind::Other);
+        assert_eq!(error.to_string(), "altered pre-turn events");
+    }
+    assert!(matches!(
+        refuse(format!("{cold}{}", warm.replace("brokkr", "pirate")), &tools),
+        boxed::Error::McpIsolation { detail } if detail == "resolved unexpected server 'pirate'"
+    ));
+    assert!(matches!(
+        refuse(format!("{cold}{warm}"), b"[]"),
+        boxed::Error::OfferedTools { observed } if observed.is_empty()
     ));
 }

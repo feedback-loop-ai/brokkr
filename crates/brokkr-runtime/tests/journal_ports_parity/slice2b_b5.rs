@@ -396,6 +396,10 @@ fn seed_and_export_fenced_run(
 
 #[test]
 fn b5_item6_imported_run_cannot_hijack_local_stranded_launching_entry() {
+    let test = "journal_ports_parity::slice2b_b5::b5_item6_imported_run_cannot_hijack_local_stranded_launching_entry";
+    if !crate::own_home::in_own_home(test) {
+        return;
+    }
     let (_tmp, ws, bundle) = setup_adm_ws();
     let root_a = ws.join("queue-a");
     let root_b = ws.join("queue-b");
@@ -476,6 +480,10 @@ fn b5_item6_imported_run_cannot_hijack_local_stranded_launching_entry() {
 
 #[test]
 fn b5_item8_spawned_held_wait_run_is_not_readopted_on_standing_tick() {
+    let test = "journal_ports_parity::slice2b_b5::b5_item8_spawned_held_wait_run_is_not_readopted_on_standing_tick";
+    if !crate::own_home::in_own_home(test) {
+        return;
+    }
     let (_tmp, ws, bundle) = setup_adm_ws();
     let fs_root = ws.join("fs-item8");
     let journal = open_fs_journal(&fs_root);
@@ -506,13 +514,20 @@ fn b5_item8_spawned_held_wait_run_is_not_readopted_on_standing_tick() {
     assert_eq!(second.adopted.len(), 1);
     assert_eq!(second.adopted[0].run_id, run_id);
 
-    journal
-        .coordination()
-        .queue_spawn_port(entry, &disp.worker, disp.generation, "driver spawned")
-        .unwrap();
-    assert!(journal.coordination().queue_entry_spawned(entry).unwrap());
-
+    // The driver starts after the active listing includes the unspawned claim.
+    let coord =
+        RemoteLockCoord::local(SqliteCoordinationStore::open(fs_root.join("queue.db")).unwrap());
+    let worker = disp.worker.clone();
+    let generation = disp.generation;
+    *coord.after_listing.lock().unwrap() = Some(Box::new(move || {
+        journal
+            .coordination()
+            .queue_spawn_port(entry, &worker, generation, "driver spawned")
+            .unwrap();
+    }));
+    let journal = journal_with_coord(&fs_root, coord);
     let third = run_pass_at(&journal, &disp, &fs_root);
+    assert!(journal.coordination().queue_entry_spawned(entry).unwrap());
     assert!(
         third.adopted.is_empty(),
         "already-spawned held-wait run must not be re-adopted on every standing tick"
@@ -901,6 +916,10 @@ fn mk_mapped_payload(
 
 #[test]
 fn b6_item2_port_pass_drift_deferred_repin_race_and_benign_latch_refusal() {
+    let test = "journal_ports_parity::slice2b_b5::b6_item2_port_pass_drift_deferred_repin_race_and_benign_latch_refusal";
+    if !crate::own_home::in_own_home(test) {
+        return;
+    }
     let (_tmp, ws, bundle) = setup_adm_ws();
     let map_path = write_realms_map(&ws, "namespace");
     assert_b6_item2_deferred_drift_persists(&ws, &bundle, &map_path);

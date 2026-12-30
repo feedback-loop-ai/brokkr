@@ -75,7 +75,7 @@ pub(super) enum GateReadDispatchRefusal {
 }
 
 /// Active opt-in gate-read state for the currently dispatched attempt, spent
-/// by its terminal event or abandoned span alongside [`super::Engine::covering`].
+/// by its terminal event or abandoned span alongside [`super::AttemptState::covering`].
 #[derive(Debug, Clone)]
 pub(super) struct ActiveGateRead {
     /// Planned delta HEAD to verify against armed effect/step spans (`None` on `Full`).

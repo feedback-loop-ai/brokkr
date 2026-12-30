@@ -80,6 +80,8 @@ reach_record! {
         /// beside the HOME; never read from the artifact root.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run_state: Option<StateKey> => [serde(default)],
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        egress: Option<EgressMount> => [serde(default, deserialize_with = "object::optional")],
         /// The staged private Git common directory and read-only control files
         /// for a boxed seat in a linked worktree (decision 0138 ruling 7).
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -137,6 +139,24 @@ pub struct Store {
     spelling: PathBuf,
 }
 
+/// Per-launch host socket and opaque credential placeholders. Never authored
+/// by the bundle, and never included in the manifest or durable seat input.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct EgressMount {
+    #[serde(deserialize_with = "object::one")]
+    pub socket: Source,
+    pub placeholders: std::collections::BTreeMap<String, String>,
+}
+
+impl std::fmt::Debug for EgressMount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EgressMount")
+            .field("socket", &self.socket)
+            .finish_non_exhaustive()
+    }
+}
+
 impl Sealed {
     /// The reach of these parts, held exactly as handed: nothing is
     /// observed or resolved here.
@@ -155,7 +175,17 @@ impl Sealed {
             store,
             run_state: None,
             private_common: None,
+            egress: None,
         }
+    }
+
+    pub fn with_egress(mut self, mount: EgressMount) -> Self {
+        self.egress = Some(mount);
+        self
+    }
+
+    pub fn egress(&self) -> Option<&EgressMount> {
+        self.egress.as_ref()
     }
 
     /// Seal the staged private Git common directory beside this reach

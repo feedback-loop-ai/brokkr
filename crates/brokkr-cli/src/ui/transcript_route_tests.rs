@@ -166,8 +166,7 @@ fn an_unfoldable_journal_refuses_every_participant_route_as_the_command_does() {
             seat: key.clone(),
             turn: None,
             json: true,
-            realms: None,
-            db: Some(db.clone()),
+            target: crate::tests::at(&db.clone()).into(),
         }),
     });
     let refusal = format!("{:#}", command.expect_err("the command refuses the run"));

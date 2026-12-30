@@ -1,0 +1,10 @@
+# produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
+pub mod brokkr_provider_io
+pub struct brokkr_provider_io::OpenCodeSqlite
+impl brokkr_drivers::services::OpenCodeSeatState for brokkr_provider_io::OpenCodeSqlite
+pub fn brokkr_provider_io::OpenCodeSqlite::complete(&self, &std::path::Path) -> brokkr_drivers::drivers::secret_mask::StagedRead
+pub fn brokkr_provider_io::OpenCodeSqlite::prepare(&self, &std::path::Path, &std::path::Path, brokkr_drivers::services::OpenCodeDatabase, &dyn core::ops::function::Fn() -> core::io::error::Result<std::path::PathBuf>) -> core::result::Result<alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>, brokkr_drivers::drivers::opencode::auth::StageError>
+pub struct brokkr_provider_io::VibeOidc
+impl brokkr_drivers::services::VibeTurnCoordinator for brokkr_provider_io::VibeOidc
+pub fn brokkr_provider_io::VibeOidc::prepare(&self, &std::path::Path, &std::path::Path, &dyn core::ops::function::Fn(&str, alloc::vec::Vec<u8>)) -> core::result::Result<alloc::boxed::Box<dyn brokkr_drivers::services::VibeTurn>, brokkr_drivers::drivers::vibe::stage::Error>
+pub fn brokkr_provider_io::VibeOidc::preview(&self, &std::path::Path) -> core::result::Result<brokkr_drivers::drivers::vibe::stage::OidcPreview, brokkr_drivers::drivers::vibe::stage::Error>

@@ -280,6 +280,41 @@ fn a_fenced_append_is_written_when_its_routes_are_clear_and_held_when_not() {
 }
 
 #[test]
+fn fenced_wait_with_projection_lag_keeps_the_committed_head_and_reconciles_once() {
+    use brokkr_store::ports::Journal;
+
+    let served = Served::split();
+    let writer = served.client(Scope::Worker);
+    let reader = served.client(Scope::Read);
+    let first = start(&journal(&writer), "lag");
+    let wait = wait_after(&first);
+    // Only the projection write is refused. No route is required to
+    // record the wait itself, which carries its own pending marker.
+    let j = Journal::new(&writer, &reader, &writer).unwrap();
+    let lag = j
+        .append_clear_fenced("lag", &[], now(), &mut || {
+            j.append_envelopes_if_head("lag", (1, &first.event_hash), std::slice::from_ref(&wait))?;
+            Ok(wait.clone())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&lag, StoreError::ProjectionLag { run_id, committed_head: Some(head), source }
+        if run_id == "lag" && head.0 == 2 && head.1 == wait.event_hash && matches!(http_refusal(source), Some(HttpStoreError::Forbidden(_)))),
+        "{lag:?}"
+    );
+    assert_eq!(j.head("lag").unwrap(), (2, wait.event_hash));
+    assert!(j.list_runs().unwrap().is_empty());
+    assert_eq!(
+        writer.pending_cooldown_runs().unwrap(),
+        vec![("lag".into(), 2)]
+    );
+    assert_eq!(j.sync_pending_cooldowns().unwrap(), 1);
+    assert_eq!(writer.pending_cooldown_runs().unwrap(), Vec::new());
+    assert_eq!(j.sync_pending_cooldowns().unwrap(), 0);
+    assert_eq!(j.load_verified("lag").unwrap().len(), 2);
+}
+
+#[test]
 fn a_fenced_append_that_bypasses_the_store_is_refused() {
     over_http(|j: &Dyn<'_>| {
         let first = start(j, "run-b");
@@ -338,6 +373,126 @@ fn cooling_split() -> (Served, HttpStore, EventEnvelope) {
     http.apply_cooldowns("run-cd", std::slice::from_ref(&wait))
         .unwrap();
     (served, http, wait)
+}
+
+#[test]
+fn checked_fence_stays_unused_after_a_caught_server_refusal() {
+    use brokkr_store::ports::CooldownLockCheck;
+    let (_served, http, _) = cooling_split();
+    let run = "refused";
+    let first = start(&journal(&http), run);
+    let second = next(&first, EventType::PhaseEntered, json!({"phase": "never"}));
+    for batch in [std::slice::from_ref(&second), &[]] {
+        let err = http
+            .append_fenced_checked(
+                &http,
+                (run, &[("openai", "responses")], now()),
+                &mut |_, _| unreachable!(),
+                CooldownLockCheck::Available,
+                &mut || {
+                    let refused = http
+                        .append_envelopes(run, (1, &first.event_hash), batch)
+                        .unwrap_err();
+                    if batch.is_empty() {
+                        assert!(
+                            matches!(http_refusal(&refused), Some(HttpStoreError::Remote { .. })),
+                            "{refused:?}"
+                        );
+                    } else {
+                        assert!(
+                            matches!(refused, StoreError::Queue(QueueRefusal::StartHeld(_))),
+                            "{refused:?}"
+                        );
+                    }
+                    Ok(first.clone())
+                },
+            )
+            .unwrap_err();
+        assert!(
+            matches!(http_refusal(&err), Some(HttpStoreError::FenceUnused(id)) if id == run),
+            "{err:?}"
+        );
+    }
+    assert_eq!(http.head(run).unwrap(), (1, first.event_hash));
+}
+
+fn assert_mixed_log_refused(
+    served: &Served,
+    coord: &HttpStore,
+    log: &dyn EventLog,
+    switch_in_callback: bool,
+) {
+    use brokkr_store::ports::CooldownLockCheck;
+    use brokkr_store::TopologyRefusal;
+
+    let run = "mixed";
+    let manifest = super::manifest("mixed");
+    let first = super::started(run, &manifest);
+    log.create_run_with_events(run, &manifest, std::slice::from_ref(&first))
+        .unwrap();
+    let second = next(&first, EventType::PhaseEntered, json!({"phase": "never"}));
+    let active = coord.active_cooldowns("2026-12-10T00:00:00Z").unwrap();
+    assert_eq!(active.len(), 1);
+    let mut called = false;
+    let result = coord.append_fenced_checked(
+        if switch_in_callback { coord } else { log },
+        (run, &[("openai", "responses")], now()),
+        &mut |_, _| unreachable!(),
+        CooldownLockCheck::Available,
+        &mut || {
+            called = true;
+            let before = served.requests();
+            let result =
+                log.append_envelopes(run, (1, &first.event_hash), std::slice::from_ref(&second));
+            assert_eq!(served.requests(), before);
+            result?;
+            Ok(second.clone())
+        },
+    );
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::UnsupportedTopology(
+                TopologyRefusal::MixedStoreHandles
+            ))
+        ),
+        "{result:?}"
+    );
+    assert_eq!(called, switch_in_callback);
+    assert_eq!(log.head(run).unwrap(), (1, first.event_hash));
+    assert!(log.read_stream(run, 2).unwrap().is_empty());
+    assert_eq!(
+        coord.active_cooldowns("2026-12-10T00:00:00Z").unwrap(),
+        active
+    );
+}
+
+#[test]
+fn checked_fence_refuses_a_filesystem_log_before_append() {
+    let (served, http, _) = cooling_split();
+    let dir = tempfile::tempdir().unwrap();
+    let log = brokkr_store::ports::FsEventLog::open(dir.path().join("runs")).unwrap();
+    assert_mixed_log_refused(&served, &http, &log, false);
+}
+
+#[test]
+fn checked_fence_refuses_a_second_client_of_the_same_server() {
+    let (served, http, _) = cooling_split();
+    assert_mixed_log_refused(&served, &http, &served.client(Scope::Worker), false);
+    let clone = http.clone();
+    let shared = Dyn::new(&clone, &http, &http).unwrap();
+    let held = fenced_append(&shared, "mixed");
+    assert!(matches!(
+        held,
+        Err(StoreError::Queue(QueueRefusal::StartHeld(_)))
+    ));
+    assert_eq!(http.head("mixed").unwrap().0, 1);
+}
+
+#[test]
+fn checked_fence_refuses_switching_clients_inside_the_callback() {
+    let (served, http, _) = cooling_split();
+    assert_mixed_log_refused(&served, &http, &served.client(Scope::Worker), true);
 }
 
 #[test]

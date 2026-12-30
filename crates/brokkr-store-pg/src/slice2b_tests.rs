@@ -1252,7 +1252,7 @@ fn assert_pg_claim_lease_provenance_and_spawn(store: &PgStore, id: EntryId, gen:
         .unwrap();
     assert_eq!(
         store.run_claim_lease("pg-local-run").unwrap(),
-        Some(expected_lease)
+        Some(expected_lease.clone())
     );
     let e_imp = NewEvent {
         event_type: EventType::RunStarted,
@@ -1266,6 +1266,10 @@ fn assert_pg_claim_lease_provenance_and_spawn(store: &PgStore, id: EntryId, gen:
         .import_run_stream("pg-imported-run", &manifest, &[e_imp])
         .unwrap();
     assert_eq!(store.run_claim_lease("pg-imported-run").unwrap(), None);
+    assert_eq!(
+        store.find_run_by_claim_lease(&expected_lease).unwrap(),
+        ["pg-local-run"]
+    );
     assert!(matches!(
         store.run_claim_lease("pg-missing-run"),
         Err(StoreError::RunNotFound(_))
@@ -1280,10 +1284,15 @@ fn assert_pg_claim_lease_provenance_and_spawn(store: &PgStore, id: EntryId, gen:
         .queue_link_port(id, "dispatch-42-uuid", gen, "pg-local-run", "linked")
         .unwrap();
     assert!(!store.queue_entry_spawned(id).unwrap());
+    assert_eq!(
+        store.list_active_queue().unwrap(),
+        store.list_queue().unwrap()
+    );
     store
         .queue_spawn_port(id, "dispatch-42-uuid", gen, "spawned")
         .unwrap();
     assert!(store.queue_entry_spawned(id).unwrap());
+    assert_eq!(store.list_active_queue().unwrap(), []);
     store
         .queue_spawn_port(id, "dispatch-42-uuid", gen, "spawned-again")
         .unwrap();
@@ -1308,6 +1317,53 @@ fn pg_entry_fixture(payload: &str, priority: i64) -> (MockPgServer, PgStore, Ent
     let store = PgStore::connect(&server.config()).unwrap();
     let id = enqueue_parity_entry(&store, payload, priority, "2026-12-06T00:00:00Z");
     (server, store, id)
+}
+
+#[test]
+fn pg_queue_refuses_empty_run_links_and_spawn_marks() {
+    use brokkr_store::ports::EntryPin;
+
+    let (srv, store, id) = pg_entry_fixture("{}", 1);
+    let generation = store.dispatch_hold(101).unwrap();
+    let worker = "w-live";
+    let claim = claim_admitting(&store, worker, "2026-12-06T00:00:01Z").unwrap();
+    assert!(matches!(claim, ClaimOutcome::Claimed(entry) if entry.id == id));
+    for result in [
+        store.queue_link_port(id, worker, generation, "", "link"),
+        store.queue_reconcile_link(id, worker, generation, "", "reconcile"),
+    ] {
+        assert!(matches!(result, Err(StoreError::RunIdUnnameable(run)) if run.is_empty()));
+    }
+    assert_eq!(store.queue_entry(id).unwrap().state, EntryState::Launching);
+
+    // A legacy claimed row with an empty link still represents a launch.
+    {
+        let mut db = srv.db.lock().unwrap();
+        let row = db.queue_entries.get_mut(&id.0).unwrap();
+        row.2 = "claimed".into();
+        row.5 = Some(String::new());
+    }
+    let pin = EntryPin::Claimed(String::new());
+    for pin in [None, Some(&pin)] {
+        assert!(matches!(
+            store.queue_spawn_port_pinned(id, worker, generation, "spawn", pin),
+            Err(StoreError::Queue(QueueRefusal::Superseded(g))) if g == generation
+        ));
+    }
+    assert!(!store.queue_entry_spawned(id).unwrap());
+
+    let old_lease = brokkr_store::ports::lease_text(worker, generation);
+    let next = store.dispatch_hold(102).unwrap();
+    for pin in [None, Some(&pin)] {
+        assert!(matches!(
+            store.queue_adopt_port_pinned(id, "w-next", next, &old_lease, "adopt", pin),
+            Err(StoreError::Queue(QueueRefusal::Superseded(g))) if g == next
+        ));
+    }
+    assert_eq!(
+        store.queue_entry_claim_lease(id).unwrap(),
+        Some((old_lease, generation))
+    );
 }
 
 #[test]
@@ -1710,7 +1766,6 @@ fn pg_fenced_append_checked_never_checks_cooldown_append_lock() {
         &store as &dyn CoordinationStore,
         dyn_journal.coordination().as_ref(),
     ] {
-        assert!(backend.fenced_append_handles_cooldown_lock());
         let passed = backend
             .append_clear_fenced_checked(
                 "run-pg-fence",

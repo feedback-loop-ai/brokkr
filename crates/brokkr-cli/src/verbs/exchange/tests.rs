@@ -36,7 +36,8 @@ fn import_prints_the_adoption_in_these_bytes() {
 #[test]
 fn verify_run_prints_the_chain_and_the_state_in_these_bytes() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let db_path = dir.path().join("verify-run.db");
+    let mut store = Store::open(&db_path).unwrap();
     store
         .create_run(
             "run",
@@ -45,18 +46,28 @@ fn verify_run_prints_the_chain_and_the_state_in_these_bytes() {
             &json!({"bundle_name": "bundle"}),
         )
         .unwrap();
-    for (event_type, payload) in [
-        (EventType::RunStarted, json!({"feature": "feature"})),
-        (EventType::PhaseEntered, json!({"phase": "work"})),
-    ] {
-        store
-            .append_next("run", event_type, payload, None, None)
-            .unwrap();
-    }
+    store
+        .append_next(
+            "run",
+            EventType::RunStarted,
+            json!({"feature": "feature"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            "run",
+            EventType::PhaseEntered,
+            json!({"phase": "work"}),
+            None,
+            None,
+        )
+        .unwrap();
     let events = store.load("run").unwrap();
     let state = fold(&events).unwrap();
     assert_eq!(
-        serde_json::to_string_pretty(&verified(&state, &events)).unwrap(),
+        serde_json::to_string_pretty(&verified(&state, &events, None)).unwrap(),
         r#"{
   "chain": "verified",
   "state": {
@@ -77,9 +88,30 @@ fn verify_run_prints_the_chain_and_the_state_in_these_bytes() {
     "status_word": "running",
     "strategy": null,
     "wants": null
-  }
+  },
+  "verification": "integrity-only"
 }"#
     );
+}
+
+#[test]
+fn direct_verification_refuses_incompatible_trust_and_source_arguments() {
+    for (file, db, key, pin) in [
+        (true, false, false, true),
+        (false, true, true, false),
+        (false, true, false, true),
+        (true, true, false, false),
+        (false, false, false, false),
+    ] {
+        let error = verify_run(VerifyRunArgs {
+            file: file.then(|| "journal".into()),
+            db: db.then(|| "db".into()),
+            verify_key: key.then(|| "key".into()),
+            key_id: pin.then(|| "pin".into()),
+        })
+        .unwrap_err();
+        assert!(error.is::<InvalidVerification>());
+    }
 }
 
 #[test]
@@ -112,4 +144,24 @@ fn a_bridge_round_prints_one_compact_line_in_these_bytes() {
         serde_json::to_string(&round("run-1", &report)).unwrap(),
         r#"{"commands":2,"last_forge_sequence":7,"registered":true,"replayed":1,"run_id":"run-1","submitted":4}"#
     );
+}
+
+#[test]
+fn import_refuses_unsupported_store_scheme() {
+    let dir = tempfile::tempdir().unwrap();
+    let error = import(
+        dir.path(),
+        ImportArgs {
+            from: dir.path().join("run.ndjson"),
+            target: crate::TargetArgs {
+                store: Some("mysql://bad".into()),
+                ..Default::default()
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<crate::store_target::StoreTargetError>(),
+        Some(crate::store_target::StoreTargetError::UnsupportedScheme)
+    ));
 }

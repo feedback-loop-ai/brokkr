@@ -27,6 +27,8 @@ mod env_guard;
 mod hired_office;
 #[path = "support/office.rs"]
 mod office;
+#[path = "support/own_home.rs"]
+mod own_home;
 #[path = "../../../tests/support/synthetic_mcp.rs"]
 mod synthetic_mcp;
 
@@ -142,6 +144,9 @@ fn drive_run(bundle: Bundle, db: &Path, repo: &Path) -> Status {
 /// every failed or indeterminate effect and park, which name the cause the
 /// park reason only classes.
 fn drive_run_explained(bundle: Bundle, db: &Path, repo: &Path) -> (Status, String) {
+    if std::env::var_os(CHILD_ENV_FLAG).is_none() {
+        own_home::required();
+    }
     let store = Store::open(db).unwrap();
     let mut engine = Engine::start(store, bundle, "env-test", Some(repo.to_path_buf())).unwrap();
     engine.drive().unwrap();
@@ -162,6 +167,9 @@ fn drive_run_explained(bundle: Bundle, db: &Path, repo: &Path) -> (Status, Strin
 
 #[test]
 fn opted_in_snapshot_reads_head_and_ships_under_dubious_ownership() {
+    if !own_home::in_own_home("opted_in_snapshot_reads_head_and_ships_under_dubious_ownership") {
+        return;
+    }
     let mut env = EnvGuard::lock();
     let (dir, repo, base_head, bundle) = seed_deliverable("ship-me\n");
     let empty_cfg = dir.path().join("empty.gitconfig");
@@ -212,6 +220,9 @@ fn opted_in_snapshot_reads_head_and_ships_under_dubious_ownership() {
 
 #[test]
 fn snapshot_ignores_ambient_git_index_file() {
+    if !own_home::in_own_home("snapshot_ignores_ambient_git_index_file") {
+        return;
+    }
     let mut env = EnvGuard::lock();
     let (dir, repo, base_head, bundle) = seed_deliverable("clean-index\n");
     let ambient_idx = dir.path().join("nonexistent-dir/ambient.idx");
@@ -239,6 +250,8 @@ fn run_test_in_subprocess(test_name: &str, dir: &Path, envs: &[(&str, &OsStr)]) 
     // sibling test's guarded PATH or Git config write must not leak into the
     // child's inherited environment.
     let _env = EnvGuard::lock();
+    let home = dir.join("home");
+    std::fs::create_dir(&home).unwrap();
     let mut cmd = Command::new(std::env::current_exe().unwrap());
     cmd.args(["--exact", test_name, "--nocapture"])
         .env_remove("GIT_TEST_ASSUME_DIFFERENT_OWNER")
@@ -247,6 +260,8 @@ fn run_test_in_subprocess(test_name: &str, dir: &Path, envs: &[(&str, &OsStr)]) 
         .env_remove("GIT_CONFIG_SYSTEM")
         .env("GIT_CONFIG_NOSYSTEM", "1")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("HOME", &home)
+        .env("XDG_CONFIG_HOME", home.join(".config"))
         .env(CHILD_ENV_FLAG, "1")
         .env(CHILD_ENV_DIR, dir);
     for (key, value) in envs {

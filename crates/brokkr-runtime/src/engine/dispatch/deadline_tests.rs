@@ -754,11 +754,31 @@ fn slow_attempt(dir: &Path, seat: u64, floor: Option<u64>) -> Words {
     terminal(&engine, EventType::EffectIndeterminate, "reason")
 }
 
-fn execute_requested(engine: &mut Engine, provision: Box<super::Provision<'_>>) {
+fn execute_requested(
+    engine: &mut Engine,
+    began: Instant,
+    approved: Option<crate::engine::approval::ApprovedTarget>,
+    provision: Box<super::Provision<'_>>,
+) {
+    engine.attempt.approved = approved;
+    execute_requested_at(engine, began, provision);
+}
+
+pub(super) fn execute_requested_at(
+    engine: &mut Engine,
+    began: Instant,
+    provision: Box<super::Provision<'_>>,
+) {
+    // Preserve any pre-populated approved target across the two setup turns:
+    // in production `run_gated_attempt` populates `attempt.approved` on the
+    // execution turn itself, while `drive_once` clears `AttemptState` after
+    // each setup turn (#1818).
+    let approved = engine.attempt.approved.take();
     // The start turn enters the phase; the next requests the effect. The
     // turn after that would execute it, so stop at the request.
     engine.drive_once().unwrap();
     engine.drive_once().unwrap();
+    engine.attempt.approved = approved;
     let run_id = engine.run_id.clone();
     let state = engine.replay.caught_up(&mut engine.store, &run_id).unwrap();
     let events = engine.replay.events.clone();
@@ -769,15 +789,41 @@ fn execute_requested(engine: &mut Engine, provision: Box<super::Provision<'_>>) 
         .expect("the turn requested the effect")
         .to_string();
     engine
-        .execute_with(
-            &events,
-            &state,
-            &effect_id,
-            "work",
-            Instant::now(),
-            provision,
-        )
+        .execute_with(&events, &state, &effect_id, "work", began, provision)
         .unwrap();
+}
+
+#[test]
+fn provisioning_receives_the_started_attempt_and_selected_site_budget() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path();
+    let mut engine = attempt(
+        path,
+        Some(host(path, Some(PATIENT_FLOOR))),
+        failed_driver(path),
+        PATIENT,
+    );
+    let mut provisioned = false;
+    let started_at = Instant::now() - Duration::from_secs(5);
+    execute_requested(
+        &mut engine,
+        started_at,
+        None,
+        Box::new(|engine, ids, selection, began, bound, _| {
+            let events = engine.store.load(&engine.run_id).unwrap();
+            let started = events.last().unwrap();
+            assert_eq!(started.event_type, EventType::EffectStarted);
+            assert_eq!(started.payload["effect_id"], ids.effect);
+            assert_eq!(started.attempt_id.as_deref(), Some(ids.attempt));
+            assert_eq!(ids.site, "work");
+            assert_eq!(selection.get(&None).unwrap().model, "glm-flash");
+            assert_eq!(began, started_at);
+            assert_eq!(*bound, Duration::from_secs(PATIENT_FLOOR));
+            provisioned = true;
+            Ok(true)
+        }),
+    );
+    assert!(provisioned);
 }
 
 /// A slow-driver attempt whose provisioning spends some of its budget.
@@ -785,7 +831,9 @@ fn spent_attempt(dir: &Path, timeout: u64, spent: u64) -> Words {
     let mut engine = attempt(dir, None, silent_driver(dir), timeout);
     execute_requested(
         &mut engine,
-        Box::new(|_, _, _, (_, bound), _| {
+        Instant::now(),
+        None,
+        Box::new(|_, _, _, _, bound, _| {
             *bound = bound.saturating_sub(Duration::from_secs(spent));
             Ok(true)
         }),
@@ -793,12 +841,9 @@ fn spent_attempt(dir: &Path, timeout: u64, spent: u64) -> Words {
     terminal(&engine, EventType::EffectIndeterminate, "reason")
 }
 
-#[test]
-fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
-    use brokkr_core::approval::{ApprovalAction, ApprovalGateProblemCode, ApprovalScope, RiskTier};
+pub(super) fn approve_work(engine: &mut Engine) -> (String, String) {
+    use brokkr_core::approval::{ApprovalAction, ApprovalScope, RiskTier};
 
-    let dir = tempfile::tempdir().unwrap();
-    let mut engine = attempt(dir.path(), None, failed_driver(dir.path()), PATIENT);
     std::fs::write(engine.repo.join(".gitignore"), "/.forge/\n").unwrap();
     crate::engine::tests::git_commit(&engine.repo, "approved");
     let crate::engine::worktree::GitCandidate::Present { head: commit, tree } =
@@ -806,7 +851,7 @@ fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
     else {
         panic!("expected committed git candidate");
     };
-    engine.approvals.target = Some(crate::engine::approval::ApprovedTarget {
+    engine.attempt.approved = Some(crate::engine::approval::ApprovedTarget {
         phase: "work".into(),
         scope: ApprovalScope {
             run_id: engine.run_id.clone(),
@@ -818,10 +863,20 @@ fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
             policy_digest: "0".repeat(64),
         },
     });
+    (commit, tree)
+}
 
-    execute_requested(
+#[test]
+fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
+    use brokkr_core::approval::ApprovalGateProblemCode;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = attempt(dir.path(), None, failed_driver(dir.path()), PATIENT);
+    let (commit, tree) = approve_work(&mut engine);
+    execute_requested_at(
         &mut engine,
-        Box::new(|engine, _, _, _, _| {
+        Instant::now(),
+        Box::new(|engine, _, _, _, _, _| {
             std::fs::write(engine.repo.join("approved.txt"), "edited during provision").unwrap();
             Ok(true)
         }),
@@ -840,26 +895,19 @@ fn approval_handoff_refuses_a_dirty_edit_during_provisioning() {
     // Matching commit with mismatched tree OID also refuses before driver launch.
     let dir2 = tempfile::tempdir().unwrap();
     let mut engine2 = attempt(dir2.path(), None, failed_driver(dir2.path()), PATIENT);
-    std::fs::write(engine2.repo.join(".gitignore"), "/.forge/\n").unwrap();
-    crate::engine::tests::git_commit(&engine2.repo, "approved-tree-mismatch");
-    let crate::engine::worktree::GitCandidate::Present { head: commit2, .. } =
-        git_candidate(&engine2.repo)
-    else {
-        panic!("expected committed git candidate");
-    };
-    engine2.approvals.target = Some(crate::engine::approval::ApprovedTarget {
-        phase: "work".into(),
-        scope: ApprovalScope {
-            run_id: engine2.run_id.clone(),
-            action: ApprovalAction::GateClearance,
-            risk_tier: RiskTier::High,
-            candidate_commit: commit2,
-            candidate_tree: "0".repeat(40),
-            bundle_digest: engine2.bundle.manifest_digest(),
-            policy_digest: "0".repeat(64),
-        },
-    });
-    execute_requested(&mut engine2, Box::new(|_, _, _, _, _| Ok(true)));
+    approve_work(&mut engine2);
+    engine2
+        .attempt
+        .approved
+        .as_mut()
+        .unwrap()
+        .scope
+        .candidate_tree = "0".repeat(40);
+    execute_requested_at(
+        &mut engine2,
+        Instant::now(),
+        Box::new(|_, _, _, _, _, _| Ok(true)),
+    );
     assert!(!dir2.path().join("failed-driver.sh.log").exists());
 }
 
@@ -974,6 +1022,23 @@ fn an_invalid_host_names_itself_after_a_normal_failure() {
         error.contains("is not a valid host configuration file"),
         "{error}"
     );
+}
+
+#[test]
+fn dispatch_propagates_store_failure_when_admission_refuses() {
+    let (dir, mut engine) =
+        crate::engine::tests::engine(crate::engine::tests::single_body(vec!["true".into()]));
+    let artifacts = crate::engine::artifacts::artifact_root(&engine.run_local());
+    std::fs::create_dir_all(artifacts.parent().unwrap()).unwrap();
+    std::fs::write(&artifacts, b"not a directory").unwrap();
+    crate::engine::tests::fail_event(&dir.path().join("forge.db"), "effect/failed");
+    let err = engine.drive().unwrap_err();
+    assert!(
+        matches!(err, crate::engine::EngineError::Store(_)),
+        "{err:?}"
+    );
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(events.last().unwrap().event_type, EventType::EffectStarted);
 }
 
 mod words_tests;

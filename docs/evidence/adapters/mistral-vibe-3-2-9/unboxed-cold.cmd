@@ -1,0 +1,1 @@
+vibe --workdir /lab/vibe/ws --model devstral-2 --thinking high --session-id 11111111-2222-4333-8444-555555555557 --output streaming --output-dir /lab/vibe/ou1 --prompt-file /lab/vibe/p1.txt --auto-approve

@@ -331,64 +331,309 @@ fn the_panel_facts_and_exact_tags_are_asked_at_the_command() {
     assert_eq!(commanded_args(&runtime), json!({"members":["p:x"]}));
 }
 
+fn admitted(runtime: &mut Engine) -> RetryRead {
+    Engine::read_member_retry(&mut runtime.store, &runtime.run_id)
+        .unwrap()
+        .unwrap()
+}
+
+/// Keep the post-command race proof for the two-step disposition. The
+/// member journal now seals both events together, closing this window.
 #[test]
-fn a_peer_retry_before_or_after_the_member_command_loses_the_original_fence() {
-    for after in [false, true] {
-        let (_dir, mut runtime) = parked(body(), false);
-        let read = Engine::read_member_retry(&mut runtime.store, &runtime.run_id)
-            .unwrap()
-            .unwrap();
-        let run = runtime.run_id.clone();
-        let mut peer = |store: &mut Store| {
-            let outcome = super::super::super::operator_command(
-                store,
-                &run,
-                OperatorCommand::Retry,
-                "peer",
-                "again",
-            )
-            .unwrap();
-            assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
-        };
-        let outcome = if after {
-            let mut once = false;
-            disposed(
-                &mut runtime.store,
-                &runtime.run_id,
-                Commanded {
-                    command: OperatorCommand::Retry,
-                    operator: "member",
-                    reason: "again",
-                    args: json!({"members":["b"]}),
-                },
-                read.deciding,
-                |store| {
-                    if !once {
-                        once = true;
-                        peer(store);
-                    }
-                },
-            )
-            .unwrap()
-            .outcome()
-        } else {
-            match runtime
-                .retry_members_racing(read, &["b".into()], "member", "again", &mut peer)
-                .unwrap()
-            {
-                MemberRetryOutcome::Disposed(outcome) => outcome,
-                other => panic!("{other:?}"),
+fn a_peer_retry_after_the_command_loses_the_original_fence() {
+    let (_dir, mut runtime) = parked(body(), false);
+    let run = runtime.run_id.clone();
+    let read = admitted(&mut runtime);
+    let mut once = false;
+    let outcome = super::super::disposed(
+        &mut runtime.store,
+        &run,
+        Commanded {
+            command: OperatorCommand::Retry,
+            operator: "member",
+            reason: "again",
+            args: json!({"members":["b"]}),
+        },
+        read.deciding,
+        |store| {
+            if !once {
+                once = true;
+                let peer = crate::engine::operator_command(
+                    store,
+                    &run,
+                    OperatorCommand::Retry,
+                    "peer",
+                    "again",
+                )
+                .unwrap();
+                assert!(matches!(peer, FencedCommandOutcome::Accepted { .. }));
             }
+        },
+    )
+    .unwrap()
+    .outcome();
+    assert!(
+        matches!(outcome, FencedCommandOutcome::Rejected { reason, .. } if reason == "lost_fence")
+    );
+    let journal = events(&runtime);
+    let accepted: Vec<_> = journal
+        .iter()
+        .filter(|e| e.event_type == EventType::OperatorAccepted)
+        .collect();
+    assert_eq!(accepted.len(), 1);
+    assert_eq!(accepted[0].payload["operator"], "peer");
+}
+
+fn with_journals(mut check: impl FnMut(&mut Engine, &mut EngineStore)) {
+    use crate::engine::tests::fs_journal;
+    for split in [false, true] {
+        let (dir, mut runtime) = parked(body(), false);
+        let mut peer = if split {
+            let root = dir.path().join("split");
+            let journal = fs_journal(&root);
+            let run = &runtime.run_id;
+            let manifest = runtime.store.manifest(run).unwrap();
+            journal
+                .import_ndjson(run, &manifest, &runtime.store.export_ndjson(run).unwrap())
+                .unwrap();
+            runtime.store = EngineStore::ports(journal, Some(root.clone()));
+            EngineStore::ports(fs_journal(&root), Some(root))
+        } else {
+            EngineStore::sqlite(brokkr_store::Store::open(runtime.store.path()).unwrap())
         };
-        assert!(
-            matches!(outcome, FencedCommandOutcome::Rejected { reason, .. } if reason == "lost_fence")
-        );
-        let journal = events(&runtime);
-        let accepted: Vec<_> = journal
-            .iter()
-            .filter(|e| e.event_type == EventType::OperatorAccepted)
-            .collect();
-        assert_eq!(accepted.len(), 1);
-        assert_eq!(accepted[0].payload["operator"], "peer");
+        peer.carry(brokkr_core::summary::Account::whole(
+            &runtime.run_id,
+            &events(&runtime),
+        ));
+        check(&mut runtime, &mut peer);
     }
+}
+
+fn peer_append(peer: &mut EngineStore, run: &str, event_type: EventType, payload: Value) {
+    peer.append_checked(crate::engine::journal::AppendAsk {
+        run_id: run,
+        expected_head: None,
+        event_type,
+        payload,
+        causation_id: None,
+        attempt_id: None,
+    })
+    .unwrap();
+}
+
+fn peer_request(peer: &mut EngineStore, run: &str, command: OperatorCommand) {
+    let ask = json!({"command_id":"peer","command":command.as_str(),"operator":"peer","args":{}});
+    peer_append(peer, run, EventType::OperatorCommanded, ask);
+}
+
+fn peer_command(peer: &mut EngineStore, run: &str, command: OperatorCommand) {
+    peer_request(peer, run, command);
+    let accepted = json!({"command_id":"peer","operator":"peer","reason":"again"});
+    peer_append(peer, run, EventType::OperatorAccepted, accepted);
+}
+
+#[test]
+fn member_retry_records_one_linked_disposition_even_when_a_peer_retries_first() {
+    for race in [false, true] {
+        with_journals(|runtime, peer| {
+            let run = runtime.run_id.clone();
+            let read = admitted(runtime);
+            let start = read.events.len();
+            let mut ids = Vec::new();
+            let outcome = runtime
+                .retry_members_racing(read, &["b".into()], "member", "again", |id| {
+                    ids.push(id.to_owned());
+                    if race && ids.len() == 1 {
+                        peer_command(peer, &run, OperatorCommand::Retry);
+                    }
+                })
+                .unwrap();
+            let journal = peer.load(&run).unwrap();
+            let added = if race { 4 } else { 2 };
+            assert_eq!(journal.len(), start + added);
+            let [cause, command, disposition] = &journal[journal.len() - 3..] else {
+                panic!()
+            };
+            let id = Uuid::parse_str(&ids[0]).unwrap().to_string();
+            assert_eq!(ids, vec![id.clone(); added / 2]);
+            assert_eq!(command.event_type, EventType::OperatorCommanded);
+            assert_eq!(command.causation_id.as_ref(), Some(&cause.event_id));
+            assert_eq!(
+                command.payload,
+                json!({"command":"retry","operator":"member","command_id":id,"args":{"members":["b"]}})
+            );
+            assert_eq!(disposition.causation_id.as_ref(), Some(&command.event_id));
+            let (kind, reason) = if race {
+                (EventType::OperatorRejected, "lost_fence")
+            } else {
+                (EventType::OperatorAccepted, "again")
+            };
+            assert_eq!(disposition.event_type, kind);
+            assert_eq!(
+                disposition.payload,
+                json!({"command_id":id,"operator":"member","reason":reason})
+            );
+            let head_seq = disposition.seq;
+            let head_hash = disposition.event_hash.clone();
+            let expected = if race {
+                FencedCommandOutcome::Rejected {
+                    reason: reason.into(),
+                    head_seq,
+                    head_hash,
+                }
+            } else {
+                FencedCommandOutcome::Accepted {
+                    head_seq,
+                    head_hash,
+                }
+            };
+            assert!(matches!(outcome, MemberRetryOutcome::Disposed(actual) if actual == expected));
+        });
+    }
+}
+
+#[test]
+fn member_retry_loses_its_fence_even_when_the_new_head_still_allows_retry() {
+    with_journals(|runtime, peer| {
+        let run = runtime.run_id.clone();
+        let read = admitted(runtime);
+        let start = read.events.len();
+        let mut attempts = 0;
+        let outcome = runtime
+            .retry_members_racing(read, &["b".into()], "member", "again", |_| {
+                attempts += 1;
+                if attempts == 1 {
+                    peer_request(peer, &run, OperatorCommand::Retry);
+                    let fresh = Engine::read_member_retry(peer, &run).unwrap().unwrap();
+                    assert_eq!(
+                        fresh.deciding.0.run.status(),
+                        brokkr_core::fold::Status::AwaitingOperator
+                    );
+                }
+            })
+            .unwrap();
+        assert_eq!(attempts, 2);
+        let journal = peer.load(&run).unwrap();
+        assert_eq!(journal.len(), start + 3);
+        let disposition = &journal[start + 2];
+        assert_eq!(disposition.event_type, EventType::OperatorRejected);
+        assert_eq!(disposition.payload["reason"], "lost_fence");
+        assert!(
+            matches!(outcome, MemberRetryOutcome::Disposed(FencedCommandOutcome::Rejected { reason, head_seq, head_hash })
+            if reason == "lost_fence" && head_seq == disposition.seq && head_hash == disposition.event_hash)
+        );
+    });
+}
+
+#[test]
+fn terminal_before_the_member_command_or_before_admission_writes_nothing() {
+    with_journals(|runtime, peer| {
+        let run = runtime.run_id.clone();
+        let read = admitted(runtime);
+        let start = read.events.len();
+        let outcome = runtime
+            .retry_members_racing(read, &["b".into()], "member", "again", |_| {
+                peer_command(peer, &run, OperatorCommand::Stop);
+                peer_append(
+                    peer,
+                    &run,
+                    EventType::RunStopped,
+                    json!({"reason":"enough"}),
+                );
+            })
+            .unwrap();
+        assert!(matches!(
+            outcome,
+            MemberRetryOutcome::FoldRefused(FoldRefusal::AfterTerminal)
+        ));
+        assert_eq!(fold_refusal(runtime), FoldRefusal::AfterTerminal);
+        let journal = peer.load(&run).unwrap();
+        assert_eq!(journal.len(), start + 3);
+        assert_eq!(journal[start + 2].event_type, EventType::RunStopped);
+    });
+}
+
+#[test]
+fn a_moving_head_exhausts_the_member_fence_without_an_orphan_command() {
+    with_journals(|runtime, peer| {
+        let run = runtime.run_id.clone();
+        let read = admitted(runtime);
+        let start = read.deciding.1.seq;
+        let err = runtime
+            .retry_members_racing(read, &["b".into()], "member", "again", |_| {
+                peer_append(
+                    peer,
+                    &run,
+                    EventType::OperatorRejected,
+                    json!({"command_id":"peer","operator":"peer","reason":"lost_fence"}),
+                );
+            })
+            .unwrap_err();
+        assert!(
+            matches!(err, EngineError::JournalMoved {run_id, expected_seq, found_seq}
+            if run_id == run && expected_seq == start+3 && found_seq == start+4)
+        );
+        assert_eq!(peer.load(&run).unwrap().len() as u64, start + 4);
+    });
+}
+
+#[test]
+fn member_retry_rolls_back_the_pair_and_summary_on_an_ignored_insert() {
+    for offset in [2, 1] {
+        let (_dir, mut runtime) = parked(body(), false);
+        let run = runtime.run_id.clone();
+        let before = runtime.store.head(&run).unwrap();
+        let db = rusqlite::Connection::open(runtime.store.path()).unwrap();
+        let folded = || {
+            db.query_row(
+                "SELECT folded_seq, folded_hash FROM run_summary WHERE run_id = ?1",
+                [&run],
+                |row| Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(folded(), before);
+        let ignored = before.0 + offset;
+        db.execute_batch(&format!(
+            "CREATE TRIGGER ignore_retry BEFORE INSERT ON events WHEN NEW.seq = {ignored}
+             BEGIN SELECT RAISE(IGNORE); END;"
+        ))
+        .unwrap();
+        let read = admitted(&mut runtime);
+        let result = runtime.retry_members(read, &["b".into()], "member", "again");
+        assert!(
+            matches!(result, Err(EngineError::Store(StoreError::AppendConflict { seq })) if seq == ignored),
+            "{result:?}"
+        );
+        assert_eq!(runtime.store.head(&run).unwrap(), before);
+        assert_eq!(folded(), before);
+    }
+}
+
+#[test]
+fn member_preflight_and_a_failed_summary_leave_the_original_head() {
+    let (dir, mut runtime) = parked(body(), false);
+    let run = runtime.run_id.clone();
+    let before = runtime.store.head(&run).unwrap();
+    let mut attempt = |reason| {
+        let read = admitted(&mut runtime);
+        runtime.retry_members(read, &["b".into()], "member", reason)
+    };
+    let outcome = attempt(" ").unwrap();
+    assert!(
+        matches!(outcome, MemberRetryOutcome::Disposed(FencedCommandOutcome::Rejected {reason,head_seq,head_hash})
+        if reason == "empty_reason" && head_seq == before.0 && head_hash == before.1)
+    );
+    rusqlite::Connection::open(dir.path().join("forge.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER refuse_retry BEFORE UPDATE OF folded_seq ON run_summary
+         BEGIN SELECT RAISE(ABORT, 'summary refused'); END;",
+        )
+        .unwrap();
+    assert!(matches!(
+        attempt("again"),
+        Err(EngineError::Store(StoreError::Sqlite(_)))
+    ));
+    assert_eq!(runtime.store.head(&run).unwrap(), before);
 }

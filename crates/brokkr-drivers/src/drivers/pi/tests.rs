@@ -63,7 +63,7 @@ impl Replay<'_> {
         )
         .unwrap();
         let mut rows = Vec::new();
-        let shape = expected_tools.map_or(fold::Shape::Unchecked, fold::Shape::boxed);
+        let shape = expected_tools.map_or(fold::Shape::default(), fold::Shape::boxed);
         let mut fold = fold::Fold::new(pin, effort, shape, &secrets);
         let turn = streamed_lines(
             child,
@@ -228,7 +228,7 @@ fn tool_events_require_wire_fields_and_valid_tool_names_or_refuse_the_stream() {
             format!("{session}\n{row}\n{rest}\n")
         };
         let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
-        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked, &secrets);
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::default(), &secrets);
         let mut unsettled = false;
         for line in stdout.lines() {
             if matches!(
@@ -682,7 +682,7 @@ fn incomplete_pipes_or_a_failed_prompt_cannot_answer() {
             captured: CapturedStderr::for_test(end),
         };
         let secrets = crate::drivers::secret_mask::AttemptSecrets::new(Vec::new());
-        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::Unchecked, &secrets);
+        let mut fold = fold::Fold::new(FLASH, "high", fold::Shape::default(), &secrets);
         for line in ready().lines() {
             fold.read(line.as_bytes(), &mut |_, _| {});
         }
@@ -797,7 +797,7 @@ fn allow_gate_checks_all_literal_command_prefixes() {
 
 fn kept_turn(plan: &PiPlan) -> &KeptTurn {
     let TurnPlan::Kept(kept) = &plan.turn else {
-        panic!("expected an unboxed turn");
+        panic!("expected a retained turn");
     };
     kept
 }
@@ -872,8 +872,12 @@ set -eu
 if [ "$1" = --version ]; then
   [ "$(pwd -P)" = "$(cd "$(dirname "$0")" && pwd -P)" ] || exit 51
   [ "$6" = --agent-dir ] && [ "$7" = "$PI_CODING_AGENT_DIR" ] || exit 52
-  case " $* " in *" --no-approve --no-extensions --no-mcp "*) ;; *) exit 53 ;; esac
-  [ -r "$PI_CODING_AGENT_DIR/allow-gate.js" ]
+  if [ -r "$PI_CODING_AGENT_DIR/mcp.json" ]; then
+    case " $* " in *" --no-approve --no-extensions -e builtin:mcp --no-builtin-tools "*) ;; *) exit 53 ;; esac
+  else
+    case " $* " in *" --no-approve --no-extensions --no-mcp "*) ;; *) exit 53 ;; esac
+    [ -r "$PI_CODING_AGENT_DIR/allow-gate.js" ]
+  fi
   printf 'version\n' >> version-calls
   exec cat "$(dirname "$0")/version"
 fi
@@ -893,7 +897,7 @@ exit "$(cat status)"
         let example =
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/adapters/pi.json");
         let data: Value = serde_json::from_slice(&std::fs::read(example).unwrap()).unwrap();
-        std::fs::write(dir.path().join("version"), recording!("version", "ndjson")).unwrap();
+        std::fs::write(dir.path().join("version"), format!("{VERSION}\n")).unwrap();
         let input = json!({
             KEPT_SESSION_HOME: keyed_pi_home(dir.path()),
             crate::native_controls::SERVING_INPUTS: sealed_pi_resume().value(),
@@ -935,6 +939,7 @@ exit "$(cat status)"
         let path = self.dir.path().canonicalize().unwrap();
         let path = path.to_str().unwrap();
         [
+            "/lab/pi/ws",
             "/var/tmp/probe-pi/work/resume-ws",
             "/var/tmp/probe-pi/work/killed-ws",
         ]
@@ -1008,7 +1013,7 @@ exit "$(cat status)"
         assert_eq!(
             row["root_session"],
             json!({
-                "kind": "pi-session", "id": id, "harness_version": "1.9.0", "persistent": true,
+                "kind": "pi-session", "id": id, "harness_version": VERSION, "persistent": true,
             })
         );
         let address = &row["transcript"];
@@ -1353,10 +1358,14 @@ fn a_rejoin_refuses_creation_unknown_session_or_unserved_controls() {
 }
 
 fn assert_retraction(rows: &[Value]) {
+    assert_retracted_id(rows, RESUME_ID);
+}
+
+fn assert_retracted_id(rows: &[Value], id: &str) {
     assert_eq!(
         rows,
         [json!({"step":"root-retracted","root_session":{
-            "id":RESUME_ID,"kind":"pi-session","harness_version":"1.9.0","persistent":false
+            "id":id,"kind":"pi-session","harness_version":VERSION,"persistent":false
         }})]
     );
 }
@@ -1663,7 +1672,7 @@ fn an_unqualified_cold_visit_keeps_only_the_declared_unmasked_transcript() {
     let (only_transcript, _) = fake.drive(
         &LaunchContext {
             secrets: with_bindings,
-            ..ctx
+            ..ctx.clone()
         },
         RESUME_ID,
     );
@@ -1686,7 +1695,13 @@ fn assert_unqualified_inputs(fake: &SessionReplay, argv: &SeatArgv) {
     use crate::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
     let ctx = fake.context(argv, None);
     let probe = plan_with(&ctx, true, || RESUME_ID.into()).unwrap();
-    assert!(matches!(probe.turn, TurnPlan::Unretained { decline: None }));
+    assert!(matches!(
+        probe.turn,
+        TurnPlan::Unretained {
+            decline: None,
+            boxed: false
+        }
+    ));
 
     let mut sealed = SealedServing::default();
     sealed.isolation.cold = SealedAssessment::Measured;
@@ -1782,7 +1797,10 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
     let plan = PiDriver.plan_launch(&ctx, false).unwrap();
     assert!(matches!(
         plan.turn,
-        TurnPlan::Boxed(tools) if tools == ["mcp__brokkr__workspace"]
+        TurnPlan::Unretained {
+            boxed: true,
+            decline: None
+        }
     ));
     let agent_dir = plan._engine_dir.path();
     assert_eq!(
@@ -1841,31 +1859,7 @@ fn boxed_argv_and_direct_hands_document_are_engine_owned() {
     );
 }
 
-#[test]
-fn boxed_pi_refuses_a_confirmed_unboxed_root_before_staging() {
-    use crate::native_controls::{SealedAssessment, ARTIFACT_ROOT, SERVING_INPUTS};
-
-    let mut fake = SessionReplay::recorded_cold();
-    let seat = SeatArgv::parse_for(AdapterKind::Pi, &fake.argv);
-    let (cold, rows) = fake.drive(&fake.context(&seat, None), RESUME_ID);
-    assert_eq!(answer(&cold.unwrap()), "NOTED");
-    let kept = fake.offer_from(&rows, RESUME_ID);
-    let mut sealed = boxed_serving();
-    sealed.isolation.replacement = SealedAssessment::Measured;
-    let scratch = fake.dir.path().join("boxed");
-    fake.input[ARTIFACT_ROOT] = json!(fake.dir.path());
-    fake.input[SERVING_INPUTS] = sealed.value();
-    fake.input["scratch_dir"] = json!(scratch);
-    fake.input["hands"] = json!("boxed");
-    fake.input["boundary"] = json!("namespace");
-    let ctx = fake.context(&seat, Some(RESUME_ID));
-    assert!(matches!(
-        PiDriver.plan_launch(&ctx, false),
-        Err(DriverError::PiLaunch(LaunchError::BoxedResume))
-    ));
-    assert!(!scratch.exists());
-    assert!(kept.is_file());
-}
+mod boxed_rejoin;
 
 const SENTINEL_WORKSPACE: &str = "mcp__engine_hands__workspace_exec";
 const SENTINEL_PING: &str = "mcp__engine_hands__engine_ping";
@@ -2055,19 +2049,31 @@ fn boxed_pi_refuses_undeclared_tool_events_after_confirmation() {
 }
 
 #[test]
-fn settled_boxed_pi_refuses_before_any_tool_declaration() {
+fn boxed_pi_refuses_tools_and_settlement_before_any_tool_declaration() {
     let line = ready().lines().next().unwrap();
-    let stdout = format!("{line}\n{{\"type\":\"agent_settled\",\"aborted\":false}}\n");
-    let (result, rows) = synthetic(&stdout).drive_with_tools(
-        (FLASH, "high"),
-        Vec::new(),
-        Some(&[SENTINEL_WORKSPACE]),
-    );
-    assert_eq!(
-        words(&result.unwrap()),
-        format!("hands_unconfirmed: pi declared tools [], expected [{SENTINEL_WORKSPACE}]")
-    );
-    assert_eq!(rows.len(), 0);
+    let replay = replay!("iso-20-l3-engine-mcp-proxy");
+    for event in [
+        "agent_settled",
+        "tool_execution_start",
+        "tool_execution_end",
+    ] {
+        let row = replay
+            .stdout
+            .lines()
+            .find(|row| row.starts_with(&format!(r#"{{"type":"{event}""#)))
+            .unwrap();
+        let stdout = format!("{line}\n{row}\n");
+        let (result, rows) = synthetic(&stdout).drive_with_tools(
+            (FLASH, "high"),
+            Vec::new(),
+            Some(&[SENTINEL_WORKSPACE]),
+        );
+        assert_eq!(
+            words(&result.unwrap()),
+            format!("hands_unconfirmed: pi declared tools [], expected [{SENTINEL_WORKSPACE}]")
+        );
+        assert!(rows.is_empty());
+    }
 }
 
 #[test]

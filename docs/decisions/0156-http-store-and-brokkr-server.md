@@ -4,7 +4,7 @@ Status: accepted — operator ruled in chat 2026-12-16
 Date: 2026-12-10
 
 Built: built — Slice 2 (`--store https://…` and `brokkr serve`) is built, completing the HTTP store and server.
-Amended by: 0183
+Amended by: 0089, 0183, 0193, 0199
 
 ## Context
 
@@ -223,6 +223,65 @@ cooling routes refused `StartHeld` as directly, a bypassing closure
 refused, a fence not leaking to another thread), and the lock tests
 (contention, release on drop, busy).
 
+### Addendum to ruling 4 — Checked fenced append (#1811, 2026-12-28)
+
+Status: proposed
+
+The journal and the HTTP server enter the route fence through
+`CoordinationStore::append_fenced_checked`. This replaces the public
+`fenced_append_handles_cooldown_lock` query. The default refuses a lost
+cooldown append proof before a forwarding adapter can run the closure.
+PostgreSQL uses route locks alone. The checked operation verifies the
+event log and coordination owners before acquiring any route epoch. It
+refuses mixed handles even when called directly outside a journal. Each
+backend prepares the event log inside the fence before invoking the writer.
+HTTP clones share the identity of the client that holds the fence. The
+thread records that identity and the run until the callback exits. A second
+client cannot append to the fenced run, even on the same server. The client
+refuses the write before sending a request. Only a successful append reply
+counts as use of the HTTP fence. If the callback catches a refusal and
+returns success without such a reply, the fence reports `FenceUnused`.
+Separate HTTP clients remain valid for reads and projections. The log and
+coordination ports must share a client when entering a checked fence.
+
+The checked operation invalidates a shared transaction on callback failure.
+PostgreSQL also marks the transaction for rollback at the failing projection
+write, including validation failures and sequence gaps, so a callback cannot
+catch the error and commit. This applies from fence entry, before the first
+write. An envelope for the fenced run also counts when the caller supplies
+a different run ID for an append or projection. A PostgreSQL session
+lock belongs to one connection. An unrelated run uses its own connection
+and lock checks. The fence refuses that run on its locked connection
+with `MixedStoreHandles`. Session projection reads, writes and rebuilds
+reuse the transaction holding their connection.
+
+Projections colocated with coordination use its open transaction through
+run-lock session ports even when the log is separate. Projections on a
+separate database wait for the shared transaction to commit. This includes
+callbacks that only project earlier events or append an empty batch.
+If that projection fails,
+`ProjectionLag` carries the cause and no new committed head.
+A shared journal returns the original gap as
+the rollback cause. Only a durable append can catch up a missing projection
+suffix.
+
+On a split PostgreSQL log the event commits independently. A caller that
+catches a projection failure can retry through the committed tip inside the
+fence. If the failure remains unresolved, closing the fence reports the
+landed event. A callback's `ProjectionLag` suffices only when its run,
+sequence and hash match the durable tip. Otherwise `FencedAppendLanded`
+preserves the tip and the callback error. Deferred projection errors
+identify the actual log batch even if the callback returns an earlier event
+or one from a different run.
+
+When a projection lags a durable append, `ProjectionLag` carries the
+sequence and hash of the batch's final envelope. A peer can advance the
+log before recovery. The caller verifies the committed stream and reconciles
+pending waits without repeating the append. The v1 request and refusal forms
+stay unchanged. The HTTP append client recovers the head from its sealed
+request. A v1 refusal without a matching batch has no head to report.
+A retry after a lost reply still carries its original head.
+
 ### Ruling 5 — Scoped bearer tokens and a bounded, fail-closed server
 
 Each configured token carries a scope: `read` (queries), `worker` (a
@@ -249,6 +308,15 @@ again on a stale plan.
 Enforcement: the HTTP tests (each refusal by its status, each scope by
 what it reaches), and the test that a chain is refused before a backend
 that would refuse any write is reached.
+
+### Addendum to ruling 5 — Journal subscriptions (#775, 2026-12-29)
+
+Status: proposed
+
+[Decision 0198](0198-durable-journal-subscriptions.md) adds a read-scope
+SSE response to a single authenticated POST. Each stream has its own
+reader, a page bound and a write deadline. At most half the connection
+slots may stream. The other routes retain their existing formats.
 
 ### Ruling 6 — Transport security and the token's hygiene
 
@@ -298,3 +366,8 @@ a change after the last check can still race the write.
 - A lock the server holds by name does not contend with a local process
   taking the same journal's file lock; ruling 7's `brokkr serve` closes
   that by holding the journal while it serves.
+
+## Proposed addendum, 2026-12-29
+
+Decision 0199 extends store selection to the remaining run readers and
+single-run exchange through the existing authenticated operations.

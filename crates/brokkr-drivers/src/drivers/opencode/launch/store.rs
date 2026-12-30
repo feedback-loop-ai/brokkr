@@ -11,7 +11,34 @@ use serde::Deserialize;
 use super::{LaunchContext, LaunchError};
 use crate::drivers::durable_home::{self, DurableHome, StoreOpenError};
 
-const PREFIX: &str = "brokkr-opencode-store-";
+/// The protected directory name binds the hands used to open this store.
+/// Keep Ultra credentials out of API-key launches even within a boxed site.
+#[derive(Clone, Copy)]
+pub(super) enum Kind {
+    Native,
+    Boxed,
+    Ultra,
+}
+
+impl Kind {
+    pub(super) fn for_launch(boxed: bool, pin: &super::Pin) -> Result<Self, LaunchError> {
+        match (boxed, &pin.auth) {
+            (false, super::PinAuth::GoogleAiPlan) => Err(LaunchError::UltraUnboxed),
+            (true, super::PinAuth::GoogleAiPlan) => Ok(Self::Ultra),
+            (true, super::PinAuth::ApiKey { .. }) => Ok(Self::Boxed),
+            (false, super::PinAuth::ApiKey { .. }) => Ok(Self::Native),
+        }
+    }
+
+    fn prefix(self) -> &'static str {
+        match self {
+            Self::Native => "brokkr-opencode-store-",
+            Self::Boxed => "brokkr-opencode-boxed-",
+            Self::Ultra => "brokkr-opencode-ultra-",
+        }
+    }
+}
+
 const DATABASE: &str = "sessions.db";
 
 /// The retained database and adjacent export share one engine-owned directory.
@@ -19,6 +46,7 @@ const DATABASE: &str = "sessions.db";
 pub(crate) struct Store {
     pub(crate) home: PathBuf,
     lease: File,
+    pub(super) kind: Kind,
 }
 
 impl Drop for Store {
@@ -38,13 +66,23 @@ struct OwnedTarget {
 }
 
 impl Store {
-    pub(crate) fn cold(durable: Option<&DurableHome>, engine: &Path) -> Result<Self, LaunchError> {
+    pub(super) fn cold(
+        durable: Option<&DurableHome>,
+        engine: &Path,
+        kind: Kind,
+    ) -> Result<Self, LaunchError> {
         if let Some(durable) = durable {
             let (home, held) = durable
-                .create_store(PREFIX)
+                .create_store(kind.prefix())
                 .map_err(LaunchError::KeptStore)?;
             let lease = lock(&held, ".").map_err(LaunchError::KeptStore)?;
-            return Ok(Self { home, lease });
+            let store = Self { home, lease, kind };
+            // SQLite would otherwise create a kept API-key store with the
+            // process umask. Ultra allocates only after reading the operator DB.
+            if !matches!(kind, Kind::Ultra) {
+                store.create_database().map_err(LaunchError::KeptStore)?;
+            }
+            return Ok(store);
         }
         let home = engine.join("store");
         DirBuilder::new()
@@ -52,13 +90,14 @@ impl Store {
             .create(&home)
             .map_err(LaunchError::Stage)?;
         let lease = lock(CWD, &home).map_err(LaunchError::Stage)?;
-        Ok(Self { home, lease })
+        Ok(Self { home, lease, kind })
     }
 
     pub(super) fn rejoin(
         ctx: &LaunchContext<'_>,
         id: &str,
         durable: &DurableHome,
+        kind: Kind,
     ) -> Result<Self, LaunchError> {
         let value = ctx
             .input
@@ -72,15 +111,19 @@ impl Store {
             return Err(LaunchError::Target);
         }
         let home = target.persistence_home;
-        let lease = Self::reopen(durable, &home)?;
-        let store = Self { home, lease };
-        store.require_database()?;
+        let lease = Self::reopen(durable, &home, kind)?;
+        let store = Self { home, lease, kind };
+        // Ultra checks at staging so a damaged credential store refuses the
+        // launch instead of being treated as an ordinary declined offer.
+        if !matches!(kind, Kind::Ultra) {
+            store.require_database()?;
+        }
         Ok(store)
     }
 
-    fn reopen(durable: &DurableHome, home: &Path) -> Result<File, LaunchError> {
+    fn reopen(durable: &DurableHome, home: &Path, kind: Kind) -> Result<File, LaunchError> {
         let dir = durable
-            .open_store(home, PREFIX)
+            .open_store(home, kind.prefix())
             .map_err(|error| match error {
                 StoreOpenError::Address => LaunchError::Target,
                 StoreOpenError::Io(error) => LaunchError::KeptStore(error),
@@ -91,7 +134,10 @@ impl Store {
     pub(crate) fn require_database(&self) -> Result<(), LaunchError> {
         let stat = statat(&self.lease, DATABASE, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(|error| LaunchError::KeptStore(error.into()))?;
-        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile {
+        if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile
+            || stat.st_size <= 0
+            || stat.st_mode & 0o7777 != 0o600
+        {
             return Err(LaunchError::Target);
         }
         Ok(())

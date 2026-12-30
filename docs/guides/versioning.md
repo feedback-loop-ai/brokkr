@@ -4,10 +4,10 @@ This document states what you can build against, what may still move,
 and how a change to a frozen thing is made when it has to happen.
 
 **Where the tree is right now:** the workspace version in `Cargo.toml`
-is **0.21.0**. This is pre-1.0 software. The contracts under
+is **0.22.0**. This is pre-1.0 software. The contracts under
 `contracts/` are nonetheless already frozen and have been since the
 first implementation — the freeze is older than the version number and
-does not wait for it. See the [v0.21.0 release notes](../releases/v0.21.0.md)
+does not wait for it. See the [v0.22.0 release notes](../releases/v0.22.0.md)
 for what changed and current platform limitations, and the
 [v0.10.0 notes](../releases/v0.10.0.md) for the boundary migration.
 
@@ -28,7 +28,7 @@ other is not yet.
 | | Frozen contracts | The CLI surface |
 |---|---|---|
 | **Promise** | A version's bytes never change. A change is a new numbered version file beside the old one. | Semver from 1.0: breaking changes to subcommands and flags need a major bump. |
-| **In force** | **Now**, and since the first implementation. Independent of the crate version. | **From 1.0.** Today, at 0.21.0, flags may still move. |
+| **In force** | **Now**, and since the first implementation. Independent of the crate version. | **From 1.0.** Today, at 0.22.0, flags may still move. |
 | **Enforced by** | CI compiles the frozen and additive contracts; the fixtures corpus differential-tests the evaluator; manifest schemas pin `{"const": 1}` on `event_schema`. | Convention today; release process from 1.0. |
 
 The contracts freeze is the load-bearing one, because it is what a
@@ -47,7 +47,7 @@ the README's contributing section:
 Three things follow, and all three are enforced rather than trusted:
 
 1. **New version files sit beside the old ones.** `contracts/` today
-   contains separately numbered `run-manifest.v1` through `.v15` files.
+   contains separately numbered `run-manifest.v1` through `.v16` files.
    A later version does not replace or edit the earlier versions.
 2. **A version cannot quietly widen.** Schemas set
    `additionalProperties: false` and the loaders refuse unknown fields.
@@ -86,7 +86,7 @@ at `event_schema: 1` is listed in the lifecycle table below.
 There are **two** manifest lineages, not one line, and conflating them
 is the mistake to avoid.
 
-**The local lineage: `run-manifest.v1` → `v3` → `v4` → `v5` → `v6` → `v7` → `v8` → `v9` → `v10` → `v11` → `v12` → `v13` → `v14` → `v15`.**
+**The local lineage: `run-manifest.v1` → `v3` → `v4` → `v5` → `v6` → `v7` → `v8` → `v9` → `v10` → `v11` → `v12` → `v13` → `v14` → `v15` → `v16`.**
 
 - `v3` is `v1`'s bytes plus one optional `agents` property (decision
   0016), absent when no seat references an agent — so every
@@ -105,7 +105,7 @@ is the mistake to avoid.
   hands; `v7` records strategy-selected cases; `v8` records per-step
   result vocabularies; `v9` pins the selected boundary per hands site.
   These are bundle identity. The compiler wrote v9 until decision 0065
-  and writes v14 now; older contract files remain available for their
+  and writes v16 now; older contract files remain available for their
   readers.
 - `v10` is `v9` plus one optional `crossings` property (decision 0057):
   per publishing realm, per crossing name, the resolved path and the
@@ -127,7 +127,7 @@ is the mistake to avoid.
   and one record per provider candidate. It is written even where nothing
   is granted and nothing is asked, so the compiler moved to v11 on the
   day it landed (every bundle's digest moved once; the compiler writes
-  v14 today). Unlike `realms`
+  v16 today). Unlike `realms`
   and `crossings` it is BUNDLE identity: the resume comparison keeps it,
   so a changed grant, scope, tool subset, restriction, definition or
   dialect byte is refused with `capabilities` named. A run started
@@ -135,16 +135,20 @@ is the mistake to avoid.
   bundle that does, and the comparison refuses the difference rather
   than restoring a harness's old default. Historical runs are not
   rewritten.
-- Realm maps now reach `forge.realms/v9`: v3 added house and dialect
+- Realm maps now reach `forge.realms/v10`: v3 added house and dialect
   declarations, v4 adds the realm's boundary, v5 adds the crossings a
   realm publishes and the ones it consumes, each pinned by a sha256 over
   the published file's raw bytes (decision 0057), and v6 adds the
   capabilities a realm grants (decision 0065), v7 adds the provisional
   tier (decision 0075), and v8 adds the retention veto (decision 0065
   slice two). v9 lets a grant name a tool dialect for each provider under
-  `dialects` (decision 0126). House content and its digest are pinned in
-  the run's realms record. Every older version keeps loading. Maps before
-  v6 grant nothing.
+  `dialects` (decision 0126). v10 adds `microvm` (decision 0191). House
+  content and its digest are pinned in the run's realms record. Every
+  older version keeps loading. Maps before v6 grant nothing.
+- `v16` adds optional `approvals` (decision 0147 ruling 3). The policy digest
+  and per-phase gate rules bind the operator's approval. Bundles without
+  gates omit the section and retain their v15 bytes.
+- `v17` adds optional `turn_executor` and `microvm` boundary (decision 0191).
 
 **The Looper-bound lineage: `run-manifest.v2`, unchanged.** Its
 round-trip reconstructs a bundle manifest from six named keys and drops
@@ -185,16 +189,18 @@ ruling 3).
 | `run-manifest/v12` | `contracts/run-manifest.v12.schema.json` | journal | 0065 | none | none | record | | |
 | `run-manifest/v13` | `contracts/run-manifest.v13.schema.json` | journal | operator ruling 2026-10-10 (#430, PR #621), enacted, pending acceptance | none | none | record | | |
 | `run-manifest/v14` | `contracts/run-manifest.v14.schema.json` | journal | 0095 | none | none | record | | |
-| `run-manifest/v15` | `contracts/run-manifest.v15.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/start.rs | load brokkr_core::dispatch::bundle_manifest_from_run | current | | |
+| `run-manifest/v15` | `contracts/run-manifest.v15.schema.json` | journal | 0006 (2026-10-11 addendum) | none | none | record | | |
+| `run-manifest/v16` | `contracts/run-manifest.v16.schema.json` | journal | 0147 | none | none | record | | |
+| `run-manifest/v17` | `contracts/run-manifest.v17.schema.json` | journal | 0191 | engine crates/brokkr-runtime/src/engine/start.rs | load brokkr_core::dispatch::bundle_manifest_from_run | current | | |
 | `forge-run-manifest/v2` | `contracts/run-manifest.v2.schema.json` | journal | no decision (PR #28), enacted, pending acceptance | Looper | label brokkr_core::dispatch::RUN_MANIFEST_SCHEMA_V2 | current | | |
-| `seat-record/v1` | `contracts/seat-record.v1.schema.json` | journal | 0034 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.7 | 0.21 (decision 0174) |
-| `seat-record/v2` | `contracts/seat-record.v2.schema.json` | journal | 0035 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.21 (decision 0174) |
-| `seat-record/v3` | `contracts/seat-record.v3.schema.json` | journal | 0034 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.8 | 0.21 (decision 0174) |
-| `seat-record/v4` | `contracts/seat-record.v4.schema.json` | journal | 0046 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.9 | 0.21 (decision 0174) |
-| `seat-record/v5` | `contracts/seat-record.v5.schema.json` | journal | 0056, enacted, pending acceptance | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.11 | 0.21 (decision 0174) |
-| `seat-record/v6` | `contracts/seat-record.v6.schema.json` | journal | 0065 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.13 | 0.21 (decision 0174) |
-| `seat-record/v7` | `contracts/seat-record.v7.schema.json` | journal | 0109 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.21 (decision 0174) |
-| `seat-record/v8` | `contracts/seat-record.v8.schema.json` | journal | 0075 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.16 | 0.21 (decision 0174) |
+| `seat-record/v1` | `contracts/seat-record.v1.schema.json` | journal | 0034 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.7 | 0.23 (decision 0200) |
+| `seat-record/v2` | `contracts/seat-record.v2.schema.json` | journal | 0035 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.23 (decision 0200) |
+| `seat-record/v3` | `contracts/seat-record.v3.schema.json` | journal | 0034 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.8 | 0.23 (decision 0200) |
+| `seat-record/v4` | `contracts/seat-record.v4.schema.json` | journal | 0046 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.9 | 0.23 (decision 0200) |
+| `seat-record/v5` | `contracts/seat-record.v5.schema.json` | journal | 0056, enacted, pending acceptance | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.11 | 0.23 (decision 0200) |
+| `seat-record/v6` | `contracts/seat-record.v6.schema.json` | journal | 0065 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.13 | 0.23 (decision 0200) |
+| `seat-record/v7` | `contracts/seat-record.v7.schema.json` | journal | 0109 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | never | 0.23 (decision 0200) |
+| `seat-record/v8` | `contracts/seat-record.v8.schema.json` | journal | 0075 | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.16 | 0.23 (decision 0200) |
 | `seat-record/v9` | `contracts/seat-record.v9.schema.json` | journal | 0035 (2026-12-05 addendum) | drivers | dispatch brokkr_store::SeatRecordVersion | reader | 0.19 | 0.22 |
 | `seat-record/v10` | `contracts/seat-record.v10.schema.json` | journal | 0179 | drivers | dispatch brokkr_store::SeatRecordVersion | current | | |
 | `forge.realms/v1` | `contracts/realms.v1.schema.json` | input | 0023 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
@@ -205,9 +211,10 @@ ruling 3).
 | `forge.realms/v6` | `contracts/realms.v6.schema.json` | input | 0065 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
 | `forge.realms/v7` | `contracts/realms.v7.schema.json` | input | 0075 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
 | `forge.realms/v8` | `contracts/realms.v8.schema.json` | input | 0065 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
-| `forge.realms/v9` | `contracts/realms.v9.schema.json` | input | 0126 | operator | set brokkr_core::realms::SCHEMAS | current | | decision |
-| `brokkr.dialect/v1` | `contracts/dialect.v1.schema.json` | journal | 0042 | none | set brokkr_runtime::dialect::SCHEMAS | reader | 0.8 | 0.21 (decision 0174) |
-| `brokkr.dialect/v2` | `contracts/dialect.v2.schema.json` | journal | 0042 (2026-09-04 addendum) | none | set brokkr_runtime::dialect::SCHEMAS | reader | 0.10 | 0.21 (decision 0174) |
+| `forge.realms/v9` | `contracts/realms.v9.schema.json` | input | 0126 | operator | set brokkr_core::realms::SCHEMAS | reader | | decision |
+| `forge.realms/v10` | `contracts/realms.v10.schema.json` | input | 0191 | operator | set brokkr_core::realms::SCHEMAS | current | | decision |
+| `brokkr.dialect/v1` | `contracts/dialect.v1.schema.json` | journal | 0042 | none | set brokkr_runtime::dialect::SCHEMAS | reader | 0.8 | 0.23 (decision 0200) |
+| `brokkr.dialect/v2` | `contracts/dialect.v2.schema.json` | journal | 0042 (2026-09-04 addendum) | none | set brokkr_runtime::dialect::SCHEMAS | reader | 0.10 | 0.23 (decision 0200) |
 | `brokkr.dialect/v3` | `contracts/dialect.v3.schema.json` | journal | 0042 (2026-09-06 addendum) | shipped dialects/openspec.json | set brokkr_runtime::dialect::SCHEMAS | current | | |
 | `forge.phase-machine/v1` | `none (decision 0082 ruling 5)` | input | 0002 | none | load brokkr_core::policy::Machine::from_table | reader | | decision |
 | `forge.phase-machine/v2` | `contracts/phase-machine.v2.schema.json` | input | 0022 | shipped recipes/fast/policy.json | label brokkr_core::policy::TABLE_SCHEMA_V2 | current | | decision |
@@ -218,10 +225,11 @@ ruling 3).
 | `forge-dispatch/v2` | `contracts/dispatch-envelope.v2.schema.json` | input | no decision (PR #28), enacted, pending acceptance | Looper | label brokkr_core::dispatch::DISPATCH_SCHEMA_V2 | current | | decision |
 | `effect-provenance/v1` | `contracts/effect-provenance.v1.schema.json` | journal | 0016 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::row::Seats::note | current | | |
 | `effect-refused-after-start/v1` | `contracts/effect-refused-after-start.v1.schema.json` | journal | 0170 | engine crates/brokkr-runtime/src/engine/refusal_after_start.rs | load brokkr_runtime::engine::refusal_after_start::read | current | | |
-| `effect-boundary/v1` | `contracts/effect-boundary.v1.schema.json` | journal | 0046 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::boundary_entries | current | | |
+| `effect-boundary/v1` | `contracts/effect-boundary.v1.schema.json` | journal | 0046 | none | load brokkr_core::seat::boundary_entries | reader | 0.20 | 0.23 |
+| `effect-boundary/v2` | `contracts/effect-boundary.v2.schema.json` | journal | 0191 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::seat::boundary_entries | current | | |
 | `effect-cleanup/v1` | `contracts/effect-cleanup.v1.schema.json` | journal | 0006 (2026-09-27 addendum), enacted, pending acceptance | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
 | `effect-replay/v1` | `contracts/effect-replay.v1.schema.json` | journal | 0006 (2026-10-11 addendum) | engine crates/brokkr-runtime/src/engine/effect_replay.rs | load brokkr_core::replay::ReplayBasis::read | current | | |
-| `gate-read/v1` | `contracts/gate-read.v1.schema.json` | journal | 0109 | none | load brokkr_core::gate_read::GateReadRecord::read | reader | 0.18 | 0.21 |
+| `gate-read/v1` | `contracts/gate-read.v1.schema.json` | journal | 0109 | none | load brokkr_core::gate_read::GateReadRecord::read | reader | 0.18 | 0.23 (decision 0200) |
 | `gate-read/v2` | `contracts/gate-read.v2.schema.json` | journal | 0109 | engine crates/brokkr-runtime/src/engine/gate_read.rs | load brokkr_core::gate_read::GateReadRecord::read | current | | |
 | `phase-entered-head/v1` | `contracts/phase-entered-head.v1.schema.json` | journal | 0039 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::payload::PhaseEntered::read | current | | |
 | `phase-entered-case/v1` | `contracts/phase-entered-case.v1.schema.json` | journal | 0041 | engine crates/brokkr-runtime/src/engine.rs | none | current | | |
@@ -237,7 +245,7 @@ ruling 3).
 | `forge.host/v5` | `contracts/host.v5.schema.json` | input | 0125 | operator | load brokkr_runtime::admission::host::read | reader | | decision |
 | `forge.host/v6` | `contracts/host.v6.schema.json` | input | 0138 | operator | load brokkr_runtime::admission::host::read | current | | decision |
 | `panel-carry/v1` | `contracts/panel-carry.v1.schema.json` | journal | 0093 | engine crates/brokkr-runtime/src/engine/dispatch.rs | load brokkr_runtime::engine::carry::facts::terminal_record | current | | |
-| `provider-wait/v1` | `contracts/provider-wait.v1.schema.json` | journal | 0103 | engine crates/brokkr-runtime/src/engine/cooldown.rs | load brokkr_core::provider_waits | reader | 0.16 | 0.21 (decision 0174) |
+| `provider-wait/v1` | `contracts/provider-wait.v1.schema.json` | journal | 0103 | engine crates/brokkr-runtime/src/engine/cooldown.rs | load brokkr_core::provider_waits | reader | 0.16 | 0.23 (decision 0200) |
 | `provider-wait/v2` | `contracts/provider-wait.v2.schema.json` | journal | 0106 | engine crates/brokkr-runtime/src/engine/cooldown.rs | load brokkr_core::provider_waits | current | | |
 | `park-cause/v1` | `contracts/park-cause.v1.schema.json` | journal | 0106 | engine crates/brokkr-runtime/src/engine.rs | load brokkr_core::ParkCause::read | current | | |
 | `effect-usage/v1` | `contracts/effect-usage.v1.schema.json` | journal | 0112 | engine crates/brokkr-runtime/src/engine/usage.rs | load brokkr_view::recipe_usage | current | | |
@@ -247,7 +255,7 @@ ruling 3).
 Tagged `v0.17.0` and `v0.18.0` both wrote `seat-record/v8` records. Under
 the operator's `2026-12-06` ruling, the engine-line dispatch table lists
 `0.16` as `seat-record/v8`'s last whole writer line (`Last written: 0.16`),
-keeps its reader through `0.21` (decision 0174), and dispatches the `0.17` through `0.19` lines to `seat-record/v9`.
+keeps its reader through `0.23` (decision 0200), and dispatches the `0.17` through `0.19` lines to `seat-record/v9`.
 Integer-encoded `v8` records from the tagged built-in drivers remain valid.
 Strict `u64` decoding on `0.17`+ refuses JSON float-encoded integer counts,
 such as `output_tokens: 5.0` from a custom `exec` script. Pre-`0.17` lines
@@ -283,7 +291,7 @@ The binary reports the versions it was built against:
 ```console
 $ brokkr doctor
 …
-ok       contracts: engine 0.21.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.22.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 ```
 
@@ -350,7 +358,7 @@ Stated plainly, because this is a 0.x tree:
 - **What does *not* break, even pre-1.0:** the frozen contracts. Every
   decision that has touched them so far — 0016, 0022, 0023 — added a new
   numbered version beside the old one and left the old bytes alone. That
-  is the one guarantee that is already load-bearing at 0.21.0, and it is
+  is the one guarantee that is already load-bearing at 0.22.0, and it is
   the one to build against.
 
 ## The closed deprecation window

@@ -7,7 +7,6 @@ use super::*;
 use crate::adapters::tests::{
     assert_seat_bound_word_outcome, bound_words, drive_seat, executable, BoundWordCheck, Driven,
 };
-use crate::drivers::{LaunchContext, SeatArgv};
 
 fn opencode_bound_fixtures() -> (String, String) {
     let rows = [
@@ -43,37 +42,27 @@ fn drive_opencode(
     rows_tpl: &str,
     secrets: &[(&str, &str)],
 ) -> (Driven, Vec<crate::secret::BoundSecret>) {
-    let extra = ["-m", QWEN, "--variant", "high"].map(str::to_string);
-    let seat = SeatArgv::parse_for(AdapterKind::Opencode, &extra);
-    let input = json!({"scratch_dir": root.join("scratch")});
     drive_seat(
         AdapterKind::Opencode,
         root,
         secrets,
         |prompt, secrets, emit| {
-            let ctx = LaunchContext {
-                bin: bin.to_str().unwrap(),
-                seat: &seat,
-                prompt,
-                workdir: root.to_str().unwrap(),
-                input: &input,
-                session: None,
-                secrets: secrets.clone(),
-                idempotency_key: None,
-            };
-            let plan =
-                Plan::build(&ctx, &root.join("managed")).map_err(|error| error.to_string())?;
-            fs::write(
-                root.join("stream.ndjson"),
-                rows_tpl.replace(SESSION, &plan.session),
-            )
-            .unwrap();
-            fs::write(
-                root.join("export.json"),
-                exported().replace(SESSION, &plan.session),
-            )
-            .unwrap();
-            invoke(plan, &ctx, None, None, emit).map_err(|error| error.to_string())
+            invocation::with_context(root, bin, prompt, |mut ctx| {
+                ctx.secrets = secrets.clone();
+                let plan =
+                    Plan::build(&ctx, &root.join("managed")).map_err(|error| error.to_string())?;
+                fs::write(
+                    root.join("stream.ndjson"),
+                    rows_tpl.replace(SESSION, &plan.session),
+                )
+                .unwrap();
+                fs::write(
+                    root.join("export.json"),
+                    exported().replace(SESSION, &plan.session),
+                )
+                .unwrap();
+                invoke(plan, &ctx, None, None, emit).map_err(|error| error.to_string())
+            })
         },
     )
 }

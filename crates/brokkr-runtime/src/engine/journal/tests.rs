@@ -7,7 +7,9 @@ use crate::engine::EngineError;
 use crate::run_lock::RunLockError;
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::summary::Account;
-use brokkr_store::ports::{DynJournal, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
+use brokkr_store::ports::{
+    DynJournal, FsEventLog, ProbeHolds, SqliteCoordinationStore, SqliteProjectionStore,
+};
 use brokkr_store::{
     CooldownAggregate, CooldownRound, Cooling, Landed, ProbeHold, QueueRefusal, RoundAppend, Rows,
     SeatRecordError, Store, StoreError,
@@ -271,7 +273,10 @@ fn ports_engine_store_persists_cooldown_rounds_and_probe_holds() {
     );
     assert_eq!(store.cooldown_rounds(run_id, e3.seq, "").unwrap().len(), 2);
     store.end_probe(Some(held_probe), false, probe_now).unwrap();
-    store.settle_probe_holds(run_id, &[], now).unwrap();
+    store
+        .probe_holds()
+        .settle_probe_holds(run_id, &[], now)
+        .unwrap();
     assert!(store.into_sqlite().is_none());
 }
 

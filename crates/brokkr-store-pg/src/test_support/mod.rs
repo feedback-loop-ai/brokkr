@@ -21,7 +21,9 @@ pub mod fixtures;
 pub use fence_sql::MultiTargetProxy;
 mod kept_sql;
 pub use kept_sql::LatchDbRow;
+mod lock_sql;
 mod lock_table;
+use lock_sql::exec_lock_sql;
 mod realm_sql;
 pub(crate) mod schema_sql;
 mod store_sql;
@@ -33,11 +35,7 @@ mod tests;
 
 use crate::PgConfig;
 use connection::{accept_loop, bind_alias_with};
-use lock_table::{
-    acquire_advisory_lock, bump_fence_epoch, check_fence_share, parse_fence_read,
-    release_conn_locks, release_session_lock, try_acquire_session_lock, wait_lock_table_until,
-    LockTable, MOCK_LOCK_TIMEOUT,
-};
+use lock_table::{release_conn_locks, wait_lock_table_until, LockTable, MOCK_LOCK_TIMEOUT};
 use schema_sql::{exec_ddl_or_lock, exec_emptiness_probe, exec_schema};
 use store_sql::exec_event_log;
 
@@ -143,9 +141,19 @@ impl MockSearchPath {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+/// Run ID ordering returned by the mock database.
+pub enum RunCollation {
+    #[default]
+    ByteOrder,
+    ReverseByteOrder,
+}
+
 #[derive(Clone, Default)]
 pub struct MockDb {
+    pub(crate) arrivals: BTreeMap<String, String>,
     pub run_next_order: i64,
+    pub run_collation: RunCollation,
     pub run_orders: BTreeMap<String, i64>,
     pub runs: BTreeMap<String, (String, String, String)>,
     pub runs_jsonb: BTreeMap<String, Option<String>>,
@@ -199,6 +207,7 @@ pub struct MockDb {
     pub queries: Vec<String>,
     pub conn_queries: Vec<(u64, String)>,
     pub advisory_xact_locks: Vec<(u64, i64)>,
+    pub(crate) force_notify_error: Option<(String, String)>,
     pub force_next_error: Option<(String, String)>,
     pub close_after_next_commit: usize,
     pub force_insert_event_error: Option<(String, String)>,
@@ -692,80 +701,6 @@ fn norm_eq(norm: &str, target: &str) -> bool {
 
 type SessionAction = fn(&(Mutex<LockTable>, Condvar), u64, i64) -> bool;
 
-fn lock_result(ok: bool) -> SqlRes {
-    Ok((
-        vec![vec![Some(if ok { "t" } else { "f" }.into())]],
-        "SELECT 1".into(),
-    ))
-}
-
-fn exec_lock_sql<'a>(
-    mut db: std::sync::MutexGuard<'a, MockDb>,
-    locks: &(Mutex<LockTable>, Condvar),
-    conn_id: u64,
-    tx: &mut ConnTx,
-    norm: &str,
-    params: &[Option<String>],
-) -> Result<SqlRes, std::sync::MutexGuard<'a, MockDb>> {
-    if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
-        capture_rr_snapshot(&db, tx, false);
-        let key = pi64(params, 0);
-        db.advisory_xact_locks.push((conn_id, key));
-        drop(db);
-        acquire_advisory_lock(locks, conn_id, key);
-        return Ok(Ok((vec![vec![Some(String::new())]], "SELECT 1".into())));
-    }
-    if let Some(action) = match norm {
-        "SELECT pg_try_advisory_lock($1::bigint)" => {
-            Some(try_acquire_session_lock as SessionAction)
-        }
-        "SELECT pg_advisory_unlock($1::bigint)" => Some(release_session_lock as SessionAction),
-        _ => None,
-    } {
-        drop(db);
-        return Ok(lock_result(action(locks, conn_id, pi64(params, 0))));
-    }
-    if norm_eq(norm, crate::locks::BUMP_LOCK_FENCE_SQL) {
-        if db.force_empty_returning {
-            db.force_empty_returning = false;
-            return Ok(Ok((vec![], "INSERT 0 0".into())));
-        }
-        drop(db);
-        let epoch = bump_fence_epoch(locks, conn_id, pi64(params, 0));
-        return Ok(Ok((
-            vec![vec![Some(epoch.to_string())]],
-            "INSERT 0 1".into(),
-        )));
-    }
-    if let Some(take_share) = parse_fence_read(norm) {
-        drop(db);
-        let rows = check_fence_share(locks, conn_id, pi64(params, 0), take_share)
-            .map(|epoch| vec![vec![Some(epoch.to_string())]])
-            .unwrap_or_default();
-        return Ok(Ok((rows, "SELECT 1".into())));
-    }
-    let self_check = norm_eq(norm, crate::locks::CHECK_ADVISORY_LOCK_SQL);
-    let peer_check = norm_eq(norm, crate::locks::CHECK_PEER_LOCK_SQL);
-    if self_check || peer_check {
-        let pid = if peer_check {
-            pi64(params, 1) as u64
-        } else {
-            conn_id
-        };
-        let key = pi64(params, 0);
-        drop(db);
-        let ok = locks
-            .0
-            .lock()
-            .unwrap()
-            .session_held
-            .get(&key)
-            .is_some_and(|&(owner, _)| owner == pid);
-        return Ok(lock_result(ok));
-    }
-    Err(db)
-}
-
 fn before_commit(locks: &(Mutex<LockTable>, Condvar), norm: &str) {
     if norm == "COMMIT" {
         let pause = locks.0.lock().unwrap().pause_next_commit.take();
@@ -786,8 +721,16 @@ fn exec_sql(
     let norm: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
     before_commit(locks, &norm);
     let mut db = db_arc.lock().unwrap();
-    db.queries.push(norm.clone());
     db.conn_queries.push((conn_id, norm.clone()));
+    // Keep out-of-band delivery in the connection trace, separate from
+    // the foreground query count and its one-shot fault injections.
+    if norm == crate::subscription::NOTIFY {
+        return db
+            .force_notify_error
+            .take()
+            .map_or_else(|| Ok((vec![], "SELECT 1".into())), Err);
+    }
+    db.queries.push(norm.clone());
 
     if let Some((res, release_locks)) = exec_tx_control(&mut db, tx, &norm) {
         drop(db);
@@ -808,7 +751,7 @@ fn exec_sql(
     if norm == "SELECT pg_try_advisory_xact_lock($1::bigint)" {
         return fence_sql::exec_try_advisory_xact(&mut db, locks, conn_id, pi64(params, 0));
     }
-    let mut db = match exec_lock_sql(db, locks, conn_id, tx, &norm, params) {
+    let db = match exec_lock_sql(db, locks, conn_id, tx, &norm, params) {
         Ok(res) => return res,
         Err(db) => db,
     };
@@ -820,9 +763,21 @@ fn exec_sql(
             db_arc, locks, conn_id, tx, &schema, &norm, params,
         );
     }
+    exec_body_sql(db_arc, db, &locks.0, conn_id, tx, (&norm, params))
+}
+
+fn exec_body_sql<'a>(
+    db_arc: &'a Arc<Mutex<MockDb>>,
+    mut db: std::sync::MutexGuard<'a, MockDb>,
+    locks: &Mutex<LockTable>,
+    conn_id: u64,
+    tx: &mut ConnTx,
+    (norm, params): (&str, &[Option<String>]),
+) -> SqlRes {
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     capture_rollback_base(&mut db, tx, is_read_only);
-    if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, &norm) {
+    run_on_query_hook(&mut db, norm);
+    if let Some(res) = fence_sql::check_role_acl(&db, &tx.user, norm) {
         return res;
     }
     if norm
@@ -830,20 +785,19 @@ fn exec_sql(
     {
         return fence_sql::select_wait_events(&db);
     }
-    if let Some(res) = exec_binding_or_ddl(&mut db, tx.schema_override.as_deref(), &norm, params) {
+    if let Some(res) = exec_binding_or_ddl(&mut db, tx.schema_override.as_deref(), norm, params) {
         return res;
     }
     if tx.active {
         capture_rr_snapshot(&db, tx, true);
     }
-    run_on_query_hook(&mut db, &norm);
-    let unlocked_hook = take_unlocked_hook(&mut db, &norm);
+    let unlocked_hook = take_unlocked_hook(&mut db, norm);
     if let Some(hook) = unlocked_hook {
         drop(db);
         hook();
         db = db_arc.lock().unwrap();
     }
-    exec_statement(&mut db, &locks.0, conn_id, tx, &norm, params, is_read_only)
+    exec_statement(&mut db, locks, conn_id, tx, norm, params, is_read_only)
 }
 
 fn exec_statement(

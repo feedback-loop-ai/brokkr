@@ -289,21 +289,31 @@ const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     lock_deadline_key: None,
 };
 
+const PRINT_WORK_STANDINGS: &[((&str, &str), &str)] = &[
+    (
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "print-work-site",
+    ),
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "print-work-site-boxed",
+    ),
+];
+
+const WORK_SITE_STANDINGS: &[((&str, &str), &str)] = &[
+    ((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site"),
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "work-site-boxed",
+    ),
+];
+
 static QODER: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Qoder,
     command_name: "qoder",
     driver_names: driver_names!("qoder-cli"),
     serving_shape: Some(ServingShape::Qoder),
-    kept_rejoin_standings: &[
-        (
-            (brokkr_core::realms::NOT_APPLICABLE, "none"),
-            "print-work-site",
-        ),
-        (
-            (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
-            "print-work-site-boxed",
-        ),
-    ],
+    kept_rejoin_standings: PRINT_WORK_STANDINGS,
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     boxed_launch: BoxedLaunch::DriverComposed,
     ..OPAQUE_BASE
@@ -314,7 +324,7 @@ static OPENCODE: HarnessDescriptor = HarnessDescriptor {
     command_name: "opencode",
     driver_names: driver_names!("opencode-cli"),
     serving_shape: Some(ServingShape::Opencode),
-    kept_rejoin_standings: &[((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site")],
+    kept_rejoin_standings: WORK_SITE_STANDINGS,
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     known_powers: &["web-fetch", "web-search"],
     ..OPAQUE_BASE
@@ -349,10 +359,7 @@ static PI: HarnessDescriptor = HarnessDescriptor {
     command_name: "pi",
     driver_names: driver_names!("pi"),
     serving_shape: Some(ServingShape::Pi),
-    kept_rejoin_standings: &[(
-        (brokkr_core::realms::NOT_APPLICABLE, "none"),
-        "print-work-site",
-    )],
+    kept_rejoin_standings: PRINT_WORK_STANDINGS,
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     ..OPAQUE_BASE
 };
@@ -363,10 +370,7 @@ static GROK: HarnessDescriptor = HarnessDescriptor {
     driver_names: driver_names!("grok-cli"),
     requires_provisional_office: true,
     serving_shape: Some(ServingShape::Grok),
-    kept_rejoin_standings: &[(
-        (brokkr_core::realms::NOT_APPLICABLE, "none"),
-        "print-work-site",
-    )],
+    kept_rejoin_standings: PRINT_WORK_STANDINGS,
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     ..OPAQUE_BASE
 };
@@ -377,6 +381,10 @@ static MUSE: HarnessDescriptor = HarnessDescriptor {
     driver_names: driver_names!("muse-code"),
     serving_shape: Some(ServingShape::Muse),
     requires_provisional_office: true,
+    boxed_launch: BoxedLaunch::DriverComposed,
+    kept_rejoin_standings: WORK_SITE_STANDINGS,
+    declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
+    transcript_kind: Some(TranscriptKind::MuseSession),
     binary_flag: Some(MUSE_BINARY_FLAG),
     lock_deadline_key: Some(MUSE_LOCK_DEADLINE),
     ..OPAQUE_BASE
@@ -387,10 +395,16 @@ static VIBE: HarnessDescriptor = HarnessDescriptor {
     command_name: "vibe",
     driver_names: driver_names!("vibe-cli"),
     serving_shape: Some(ServingShape::Vibe),
-    kept_rejoin_standings: &[(
-        (brokkr_core::realms::NOT_APPLICABLE, "none"),
-        "vibe-work-site",
-    )],
+    kept_rejoin_standings: &[
+        (
+            (brokkr_core::realms::NOT_APPLICABLE, "none"),
+            "vibe-work-site",
+        ),
+        (
+            (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+            "vibe-work-site-boxed",
+        ),
+    ],
     declared_root_rejoin: DeclaredRootRejoin::KeptStandingOnly,
     transcript_kind: Some(TranscriptKind::VibeSession),
     ..OPAQUE_BASE

@@ -107,6 +107,12 @@ run_dep() {
   wait
 }
 if [ "$1" = metadata ]; then cat "$dir/metadata.json"; exit 0; fi
+if [ "$1" = run ]; then
+  printf 'retry %s\n' "$*" >> "$dir/events"
+  printf '%s\n' "$*" >> "$dir/retries"
+  echo 'flake #41 m::one passed alone on rerun 1/2 (load)'
+  exit 0
+fi
 if [[ " $* " == *" --message-format=json "* ]]; then
   for heap in heap_claude heap_codex heap_dsh heap_agy; do
     printf '{"reason":"compiler-artifact","profile":{"test":true},"target":{"name":"%s"},"executable":"%s/%s-0123abcd"}\n' \
@@ -209,6 +215,7 @@ sleep 0.2
 status=0
 if names "${STUB_FAIL:-}" "$@"; then
   summary FAILED 0 1; status=101
+  if [ "${STUB_FLAKE:-}" = yes ]; then echo 'error: test failed, to rerun pass `-p a --lib`'; fi
 elif names "${STUB_PLANT:-}" "$@"; then
   printf '%s' "$STUB_LINES"
 elif names "${STUB_EMPTY:-}" "$@"; then
@@ -507,7 +514,7 @@ const SHARDS: [&str; 20] = [
     "--bin brokkr --test driver_conformance --test transcript_surfaces --test hands_exits \
      --test secret_drop --test capability_launch --test operated_repo --test queued_launch --test snapshot_env \
      --test seatbelt_lifetime_probe --test summary_heap --test heap_open --test heap_costs \
-     --test heap_pi --test heap_opencode",
+     --test heap_pi --test heap_opencode --test heap_muse",
     "--test heap_fleet",
     RUN_VIEW_FIRST,
     RUN_VIEW_REST,
@@ -840,6 +847,34 @@ fn a_failed_shard_or_an_empty_filter_fails_the_run_after_every_shard() {
         String::from_utf8_lossy(&run.stderr),
         "test shards: the coverage toolchain 'nightly' is not nightly-YYYY-MM-DD\n"
     );
+}
+
+#[test]
+fn the_ci_machine_consults_quarantine_only_after_its_shards_settle() {
+    let scratch = Scratch::new(&metadata(), &script());
+    let run = scratch.run(
+        &["test"],
+        &[
+            ("BROKKR_TEST_MACHINE", "macos/1"),
+            ("STUB_FAIL", FIRST),
+            ("STUB_FLAKE", "yes"),
+        ],
+    );
+    assert_eq!(run.status.code(), Some(0), "{run:?}");
+    let events = scratch.lines("events");
+    let (retry, shards) = events.split_last().unwrap();
+    assert_eq!(
+        shards,
+        one_after_another(MODES[0].1, &[SHARDS[0], SHARDS[7], SHARDS[13], SHARDS[18]])
+    );
+    assert!(retry.starts_with("retry run "));
+    let retries = scratch.lines("retries");
+    assert_eq!(retries.len(), 1);
+    assert!(
+        retries[0].starts_with("run --quiet --locked -p brokkr-cli --example quarantine -- ci ")
+    );
+    assert!(String::from_utf8_lossy(&run.stdout)
+        .contains("flake #41 m::one passed alone on rerun 1/2 (load)"));
 }
 
 /// A readable summary showing a test executed.

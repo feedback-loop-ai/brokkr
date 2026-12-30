@@ -8,19 +8,19 @@ use std::time::Instant;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::page::Kept;
 use brokkr_store::ports::{
-    read_verified_log_checked, CallbackCheckUnsupported, ClaimCheck, ClaimLease, ClaimOutcome,
-    ClaimRequest, EventLog, Judge, Judgement, KeptAsk, ListedRun, PortLockOutcome, ProjectionStore,
-    RebuildCheck, RunMetadata, RunStarter,
+    read_verified_log_checked, AdoptionManifest, CallbackCheckUnsupported, ClaimCheck, ClaimLease,
+    ClaimOutcome, ClaimRequest, EventLog, Judge, Judgement, KeptAsk, ListedRun, PortLockOutcome,
+    PortStoreIdentity, ProjectionStore, RebuildCheck, RunMetadata, RunStarter,
 };
-use brokkr_store::{Attribution, EntryId, Generation, Seen, StoreError};
+use brokkr_store::{Arrival, Attribution, EntryId, Generation, Seen, StoreError};
 use serde::Serialize;
 use serde_json::Value;
 
 use super::{http_store_error, HttpStore, Locked};
 use crate::body::{
-    AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, Empty, EntryReq, FencedCreateReq,
-    FromReq, LeaseReq, LinkReq, LockSubject, ManifestReq, PendingReadReq, ReadReq, RebuildReq,
-    RunReq, ShippedRun, StepReq, StreamReq,
+    AppendReq, ApplyReq, AskReq, BesideReq, ClaimLeaseLookup, ClaimReply, ClaimReq, Empty,
+    EntryReq, FencedCreateReq, FromReq, LeaseReq, LinkReq, LockSubject, ManifestReq,
+    PendingReadReq, ReadReq, RebuildReq, RunReq, ShippedRun, StepReq, StreamReq,
 };
 use crate::op::{ClaimOp, LogOp, Op, OriginOp, ProjectionOp};
 use crate::wire::{OwnedCandidate, PortRefusal, Text, WireCandidate, WireJudgement};
@@ -35,6 +35,22 @@ pub(crate) fn unknown_to_server(refused: &StoreError) -> bool {
     )
 }
 
+impl HttpStore {
+    /// Only an absent route permits a pre-#1792 server's original reads.
+    pub(super) fn dispatch_read<R>(
+        read: Result<R, StoreError>,
+        legacy: impl FnOnce() -> Result<R, StoreError>,
+    ) -> Result<R, StoreError> {
+        read.or_else(|err| {
+            if unknown_to_server(&err) {
+                legacy()
+            } else {
+                Err(err)
+            }
+        })
+    }
+}
+
 /// How many times a judged claim is offered a queue that moved before it
 /// ends as contended.
 const CLAIM_ROUNDS: u32 = 8;
@@ -43,7 +59,7 @@ const CLAIM_ROUNDS: u32 = 8;
 /// identity moves before ending as contended.
 const REBUILD_ROUNDS: u32 = 8;
 
-fn stream(run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> StreamReq {
+fn stream<M: Clone>(run_id: &str, manifest: &M, envelopes: &[EventEnvelope]) -> StreamReq<M> {
     StreamReq {
         run_id: run_id.to_string(),
         manifest: manifest.clone(),
@@ -123,6 +139,10 @@ impl HttpStore {
 }
 
 impl EventLog for HttpStore {
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Http(self.inner.id)
+    }
+
     fn remote_log_id(&self) -> Result<Option<uuid::Uuid>, StoreError> {
         let id: Text<uuid::Uuid> = self.call(Op::Log(LogOp::Identity), &Empty {})?;
         Ok(Some(id.0))
@@ -211,9 +231,31 @@ impl EventLog for HttpStore {
             head_seq: expected_head.0,
             head_hash: expected_head.1.to_string(),
             envelopes: envelopes.to_vec(),
-            fence: self.fence_for(run_id),
+            fence: self.fence_for(run_id)?,
         };
-        self.call(Op::Log(LogOp::AppendEnvelopes), &req)
+        let mut result = self.call(Op::Log(LogOp::AppendEnvelopes), &req);
+        if req.fence.is_some() && result.is_ok() {
+            super::ACTIVE_HTTP_FENCE.with_borrow_mut(|active| {
+                active
+                    .as_mut()
+                    .expect("the fence attached to this append")
+                    .used = true;
+            });
+        }
+        // The v1 lag reply carries only run and cause. The sealed request
+        // identifies the committed batch even if a peer has since appended.
+        if let Err(StoreError::ProjectionLag {
+            run_id: lagged,
+            committed_head,
+            ..
+        }) = &mut result
+        {
+            *committed_head = envelopes
+                .last()
+                .filter(|e| e.run_id == *lagged)
+                .map(|e| Box::new((e.seq, e.event_hash.clone())));
+        }
+        result
     }
 
     fn import_run_stream(
@@ -226,6 +268,26 @@ impl EventLog for HttpStore {
             Op::Log(LogOp::ImportRunStream),
             &stream(run_id, manifest, envelopes),
         )
+    }
+
+    fn adopt_run_stream(
+        &self,
+        run_id: &str,
+        manifest: &AdoptionManifest,
+        envelopes: &[EventEnvelope],
+        arrival: &Arrival,
+    ) -> Result<(), StoreError> {
+        self.call(
+            Op::Log(LogOp::AdoptRunStream),
+            &crate::body::AdoptionReq {
+                stream: stream(run_id, manifest, envelopes),
+                arrival: arrival.clone(),
+            },
+        )
+    }
+
+    fn arrival(&self, run_id: &str) -> Result<Option<Arrival>, StoreError> {
+        self.call(Op::Log(LogOp::Arrival), &run(run_id))
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
@@ -264,12 +326,46 @@ impl EventLog for HttpStore {
         self.call(Op::Log(LogOp::RunClaimLease), &run(run_id))
     }
 
+    fn run_ids_after(
+        &self,
+        after: &str,
+        limit: std::num::NonZeroU32,
+    ) -> Result<(Vec<String>, u64), StoreError> {
+        self.call(
+            Op::Log(LogOp::ListRunIds),
+            &crate::body::RunIdsReq::After {
+                after: after.into(),
+                limit,
+            },
+        )
+    }
+
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.call(Op::Log(LogOp::ListRunIds), &Empty {})
+        self.call(Op::Log(LogOp::ListRunIds), &crate::body::RunIdsReq::All {})
+    }
+
+    fn list_active_run_ids(&self) -> Result<Vec<String>, StoreError> {
+        Self::dispatch_read(
+            self.call(Op::Log(LogOp::ListActiveRunIds), &Empty {}),
+            || brokkr_store::ports::scan_active_runs(self),
+        )
+    }
+
+    fn find_run_by_claim_lease(&self, lease: &str) -> Result<Vec<String>, StoreError> {
+        let req = ClaimLeaseLookup {
+            lease: lease.to_owned(),
+        };
+        Self::dispatch_read(self.call(Op::Log(LogOp::FindRunByClaimLease), &req), || {
+            brokkr_store::ports::scan_claim_lease(self, lease)
+        })
     }
 }
 
 impl ProjectionStore for HttpStore {
+    fn store_identity(&self) -> PortStoreIdentity {
+        PortStoreIdentity::Http(self.inner.id)
+    }
+
     fn apply_envelopes(
         &self,
         run_id: &str,

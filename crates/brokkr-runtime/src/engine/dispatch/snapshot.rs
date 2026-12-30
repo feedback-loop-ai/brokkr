@@ -2,15 +2,12 @@
 //! permit, resyncing the private store, re-arming and checking the delta
 //! head before the body runs (design DD11, Q130).
 
-use std::time::Instant;
-
 use serde_json::Value;
 
 use super::super::broker::Observed;
-use super::super::heads::Span;
-use super::super::{Engine, EngineError, Selection};
-use super::deadline;
-use super::{Dispatch, DispatchLaunch, Provision};
+use super::super::heads::{ArmedSpan, Span};
+use super::super::{Engine, EngineError};
+use super::{AttemptPlan, Dispatch, Observation, Provision};
 
 /// Why a verify snapshot could not ready its attempt before the driver
 /// started: the snapshot itself, or the private store's resync to it. Both
@@ -26,45 +23,45 @@ enum SnapshotSetup {
 impl Engine {
     pub(super) fn run_with_snapshot<'a>(
         &mut self,
-        (snapshot_cfg, at): (Option<&crate::snapshot::SnapshotConfig>, &Dispatch<'a>),
-        launch: DispatchLaunch<'a>,
+        plan: AttemptPlan<'a>,
+        effect: ArmedSpan<Dispatch<'a>>,
         input: Value,
-        timed: (Instant, deadline::Deadline),
-        (observed, selection): (Observed, Selection),
+        observed: Observed,
         provision: Box<Provision<'_>>,
     ) -> Result<(), EngineError> {
-        let DispatchLaunch {
-            gate,
+        let Observation {
+            gate_effect,
             protected,
-            guard,
-            effect,
-        } = launch;
-        if let Some(cfg) = snapshot_cfg {
+            container_ro,
+        } = plan.observation;
+        if let Some(cfg) = &plan.snapshot {
             effect.consume();
             if let Err(err) = self.snapshot_and_resync(cfg) {
-                return self.record_attempt_setup_failure(at, &err.to_string());
+                return self.record_attempt_setup_failure(&plan.at, &err);
             }
-            let fresh = match self.arm_observation(&at.body, gate, protected, guard) {
-                Ok(fresh) => fresh,
-                Err(refused) => {
-                    let error = refused.into_error();
-                    self.settle_refused_arm(at.effect_id, Some(at.attempt_id.to_string()), &error)?;
-                    return Ok(());
-                }
-            };
+            let fresh =
+                match self.arm_observation(&plan.at.body, gate_effect, protected, container_ro) {
+                    Ok(fresh) => fresh,
+                    Err(refused) => {
+                        let error = refused.into_error();
+                        self.settle_refused_arm(
+                            plan.at.effect_id,
+                            Some(plan.at.attempt_id.to_string()),
+                            &error,
+                        )?;
+                        return Ok(());
+                    }
+                };
             if let Err(refusal) = self.verify_armed_delta_head(Span::Effect) {
-                return self.abort_gate_read_ids(at.effect_id, at.attempt_id, &refusal.to_string());
+                return self.abort_gate_read_ids(
+                    plan.at.effect_id,
+                    plan.at.attempt_id,
+                    &refusal.to_string(),
+                );
             }
-            return self.provisioned_body(
-                at,
-                input,
-                timed,
-                (observed, selection),
-                provision,
-                fresh,
-            );
+            return self.provisioned_body(plan, input, observed, provision, fresh);
         }
-        self.provisioned_body(at, input, timed, (observed, selection), provision, effect)
+        self.provisioned_body(plan, input, observed, provision, effect)
     }
 
     /// Commit the verify snapshot, then bring a staged private store up to
@@ -75,7 +72,7 @@ impl Engine {
         cfg: &crate::snapshot::SnapshotConfig,
     ) -> Result<(), SnapshotSetup> {
         crate::snapshot::run(&self.repo, cfg)?;
-        let Some((scope, store)) = self.private_git.as_mut() else {
+        let Some((scope, store)) = self.attempt.private_git.as_mut() else {
             return Ok(());
         };
         Ok(store.resync_from_host(scope)?)

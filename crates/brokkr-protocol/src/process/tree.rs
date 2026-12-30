@@ -246,6 +246,8 @@ pub enum Unsettled {
     Subreaper(i32),
     #[error("it had descendants, and this kernel gives the engine no pidfd: {}", std::io::Error::from_raw_os_error(*.0))]
     Pidfd(i32),
+    #[error("its private Vibe launch directory could not be removed: {0}")]
+    Stage(std::io::ErrorKind),
     #[error("a process outside its tree still held the driver's stdout")]
     Stdout,
     #[error("a process outside its tree still held the driver's stderr")]

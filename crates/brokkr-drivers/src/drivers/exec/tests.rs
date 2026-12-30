@@ -137,6 +137,7 @@ fn exec_shipped_recipe_launch_argv_is_byte_identical() {
     let seat = SeatArgv::parse_for(AdapterKind::Exec, &fast_template);
     let input = Value::Object(Default::default());
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: "exec",
         seat: &seat,
         prompt: "verify prompt",
@@ -226,6 +227,7 @@ fn exec_staging_failure_emits_transcript_and_exec_started_before_failing() {
     let seat = SeatArgv::parse_for(AdapterKind::Exec, &template);
     let input = json!({});
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: "exec",
         seat: &seat,
         prompt: "verify prompt",

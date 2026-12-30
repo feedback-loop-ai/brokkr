@@ -36,6 +36,8 @@ pub(crate) enum WireError {
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub(crate) enum WireCoreRefusal {
     RunNotFound(String),
+    Json(String),
+    UnattestedFeature,
     Log(WireLogRefusal),
     Entry(WireEntryRefusal),
     Claim(WireClaimRefusal),
@@ -82,6 +84,10 @@ pub(crate) enum WireJournalRefusal {
     },
     UnsupportedTopology(WireTopologyRefusal),
     JournalIdentityChanged(Vec<u8>),
+    Damaged {
+        journal: Vec<u8>,
+        damage: brokkr_store::Damage,
+    },
 }
 
 /// HTTP-layer refusals serialized flat as top-level [`WireError`] tags.
@@ -278,6 +284,10 @@ pub(crate) enum WireLogRefusal {
     UnknownHead {
         seq: u64,
     },
+    Unparsed {
+        run_id: String,
+        seq: i64,
+    },
     RowBeforeChain {
         run_id: String,
         seq: i64,
@@ -346,12 +356,22 @@ pub(crate) enum WireManifestRefusal {
     EngineNotString,
     FeatureNotString,
     BundleNameNotString,
+    Unattested,
 }
 
 impl From<StoreError> for WireError {
     fn from(err: StoreError) -> Self {
         match err {
             StoreError::RunNotFound(run_id) => Self::Core(WireCoreRefusal::RunNotFound(run_id)),
+            StoreError::Json(error) => Self::Core(WireCoreRefusal::Json(error.to_string())),
+            StoreError::Import(error)
+                if matches!(
+                    *error,
+                    brokkr_store::ImportError::Unattested { field: "feature" }
+                ) =>
+            {
+                Self::Core(WireCoreRefusal::UnattestedFeature)
+            }
             StoreError::Queue(refusal) => queue::wire_of(refusal),
             StoreError::LockLost => Self::lock_lost(),
             StoreError::SplitSessionUnsupported => {
@@ -388,7 +408,7 @@ fn journal_of(err: StoreError) -> WireError {
         },
         StoreError::Contended { waited_ms, .. } => WireJournalRefusal::Contended { waited_ms },
         StoreError::Clock { now } => WireJournalRefusal::Clock { now },
-        StoreError::ProjectionLag { run_id, source } => WireJournalRefusal::ProjectionLag {
+        StoreError::ProjectionLag { run_id, source, .. } => WireJournalRefusal::ProjectionLag {
             run_id,
             source: Box::new(WireError::from(*source)),
         },
@@ -407,6 +427,10 @@ fn journal_of(err: StoreError) -> WireError {
         StoreError::UnsupportedTopology(reason) => {
             WireJournalRefusal::UnsupportedTopology(reason.into())
         }
+        StoreError::Damaged { journal, damage } => WireJournalRefusal::Damaged {
+            journal: journal.into_os_string().into_vec(),
+            damage,
+        },
         StoreError::JournalIdentityChanged(path) => {
             WireJournalRefusal::JournalIdentityChanged(path.as_os_str().as_bytes().to_vec())
         }
@@ -430,6 +454,7 @@ fn log_of(err: StoreError) -> WireError {
             reason: reason.into(),
         },
         StoreError::UnknownHead { seq } => WireLogRefusal::UnknownHead { seq },
+        StoreError::Unparsed { run_id, seq } => WireLogRefusal::Unparsed { run_id, seq },
         StoreError::RowBeforeChain { run_id, seq } => {
             WireLogRefusal::RowBeforeChain { run_id, seq }
         }
@@ -513,6 +538,12 @@ impl WireCoreRefusal {
     fn into_store(self, op: &'static str) -> StoreError {
         match self {
             Self::RunNotFound(run_id) => StoreError::RunNotFound(run_id),
+            Self::Json(message) => StoreError::Json(serde::de::Error::custom(message)),
+            Self::UnattestedFeature => {
+                StoreError::Import(Box::new(brokkr_store::ImportError::Unattested {
+                    field: "feature",
+                }))
+            }
             Self::Log(refusal) => refusal.into(),
             Self::Entry(refusal) => StoreError::Queue(refusal.into()),
             Self::Claim(refusal) => StoreError::Queue(refusal.into()),
@@ -554,6 +585,7 @@ impl WireJournalRefusal {
             Self::Clock { now } => StoreError::Clock { now },
             Self::ProjectionLag { run_id, source } => StoreError::ProjectionLag {
                 run_id,
+                committed_head: None,
                 source: Box::new(source.into_store(op)),
             },
             Self::FencedAppendRolledBack { run_id, source } => StoreError::FencedAppendRolledBack {
@@ -565,6 +597,10 @@ impl WireJournalRefusal {
                 source: Box::new(source.into_store(op)),
             },
             Self::UnsupportedTopology(refusal) => StoreError::UnsupportedTopology(refusal.into()),
+            Self::Damaged { journal, damage } => StoreError::Damaged {
+                journal: std::ffi::OsString::from_vec(journal).into(),
+                damage,
+            },
             Self::JournalIdentityChanged(path) => {
                 StoreError::JournalIdentityChanged(std::ffi::OsString::from_vec(path).into())
             }
@@ -611,6 +647,7 @@ impl From<WireLogRefusal> for StoreError {
                 reason: reason.into(),
             },
             WireLogRefusal::UnknownHead { seq } => StoreError::UnknownHead { seq },
+            WireLogRefusal::Unparsed { run_id, seq } => StoreError::Unparsed { run_id, seq },
             WireLogRefusal::RowBeforeChain { run_id, seq } => {
                 StoreError::RowBeforeChain { run_id, seq }
             }
@@ -686,6 +723,7 @@ impl From<ManifestRefusal> for WireManifestRefusal {
             ManifestRefusal::EngineNotString => Self::EngineNotString,
             ManifestRefusal::FeatureNotString => Self::FeatureNotString,
             ManifestRefusal::BundleNameNotString => Self::BundleNameNotString,
+            ManifestRefusal::Unattested => Self::Unattested,
         }
     }
 }
@@ -697,6 +735,7 @@ impl From<WireManifestRefusal> for ManifestRefusal {
             WireManifestRefusal::EngineNotString => Self::EngineNotString,
             WireManifestRefusal::FeatureNotString => Self::FeatureNotString,
             WireManifestRefusal::BundleNameNotString => Self::BundleNameNotString,
+            WireManifestRefusal::Unattested => Self::Unattested,
         }
     }
 }

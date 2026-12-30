@@ -425,3 +425,32 @@ fn sending_a_result_on_a_closed_stream_reports_false() {
     );
     assert!(!sent);
 }
+
+#[test]
+fn notify_listeners_skips_disconnected_listener_sessions() {
+    let srv = MockPgServer::start();
+    let mut listener = crate::PgClient::connect(&srv.config()).unwrap();
+    listener.listen().unwrap();
+    drop(listener);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !srv.conns.lock().unwrap().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "disconnected listener session was not removed"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+
+    let mut notifier = crate::PgClient::connect(&srv.config()).unwrap();
+    notifier.query(crate::subscription::NOTIFY, &[]).unwrap();
+    let db = srv.db.lock().unwrap();
+    assert!(db
+        .conn_queries
+        .iter()
+        .any(|(_, sql)| sql == crate::subscription::LISTEN));
+    assert!(db
+        .conn_queries
+        .iter()
+        .any(|(_, sql)| sql == crate::subscription::NOTIFY));
+}

@@ -32,6 +32,7 @@ use crate::bundle::{CharterPin, HandsState, SeatClass, SiteFacts};
 pub struct SiteSpawn {
     pub argv: Vec<String>,
     pub env: SpawnEnv,
+    pub(crate) egress: Option<super::egress::Launch>,
     pub rewalk: Option<PathBuf>,
     pub refusal: Option<String>,
     /// Who supplied each token of `argv`, in order (decision 0065 slice
@@ -77,10 +78,11 @@ impl SiteSpawn {
     }
 
     /// A spawn of exactly these segments, their concatenation its argv.
-    pub(super) fn of(segments: Vec<Segment>) -> SiteSpawn {
+    pub(crate) fn of(segments: Vec<Segment>) -> SiteSpawn {
         SiteSpawn {
             argv: flatten(&segments),
             env: SpawnEnv::Inherit,
+            egress: None,
             rewalk: None,
             refusal: None,
             segments,

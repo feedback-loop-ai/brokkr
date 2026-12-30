@@ -1,0 +1,2 @@
+Warning: /lab/vibe/ws is not trusted; project configuration (.vibe/) will be ignored. Re-run with --trust to trust this folder temporarily.
+Tool call denied: file_system.bash (Tool execution denied by approval policy)

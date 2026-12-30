@@ -198,6 +198,7 @@ fn pi_boxed_served(bundle: &mut crate::bundle::Bundle, label: &str, link: &Candi
         network: false,
         binds: Vec::new(),
         max_cpus: None,
+        egress: None,
     };
     bundle.hands.insert(label.into(), spec.clone());
     crate::engine::effect_replay::tests::pin_worktree_reach(&mut bundle.manifest, &[label]);
@@ -256,6 +257,7 @@ fn setup_pi_ultra_engine(
         network: false,
         binds: Vec::new(),
         max_cpus: None,
+        egress: None,
     };
     if let Lowering::Composed(ref mut composition) = link.lowering {
         composition.mcp = crate::bundle::McpIntent::Hands;

@@ -139,3 +139,28 @@ fn the_projection_scan_names_a_planted_reader_and_passes_a_test() {
         ["carry", "page", "bare"]
     );
 }
+
+/// Operator decisions must never recover a backend from the engine journal.
+#[test]
+fn operator_code_never_downcasts_the_engine_store() {
+    let engine = workspace().join("crates/brokkr-runtime/src/engine");
+    let mut files = vec![engine.join("operator.rs")];
+    sources(&engine.join("operator"), &mut files);
+    let mut found = Vec::new();
+    for file in files.iter().filter(|path| !test_source(path)) {
+        let source = std::fs::read_to_string(file).unwrap();
+        for (line, word) in super::scan::lex_with_literals(&source).0 {
+            if matches!(
+                word.as_str(),
+                "as_sqlite"
+                    | "as_sqlite_mut"
+                    | "into_sqlite"
+                    | "ports_journal"
+                    | "OwnedSqlitePorts"
+            ) {
+                found.push(format!("{}:{line}: {word}", file.display()));
+            }
+        }
+    }
+    assert_eq!(found, Vec::<String>::new());
+}

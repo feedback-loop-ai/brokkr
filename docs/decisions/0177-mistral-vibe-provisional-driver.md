@@ -89,3 +89,129 @@ The adapter example remains provisional and outside the default adapter
 library. Unboxed seats need `MISTRAL_API_KEY`; OIDC-backed seats run boxed
 hands only. Boxed rejoin and macOS remain unmeasured and are recorded as
 limitations.
+
+## 2026-12-28 addendum — host-only OIDC refresh (#1821)
+
+Status: proposed
+
+A boxed seat gets a private access credential. Brokkr removes the refresh
+token from the flat object or the JSON string at `cli-oidc:v1:tokens` and
+leaves unrelated store entries on the host. A nonblank access token is
+required. Before discarding other entries, Brokkr collects the refresh
+tokens from all entries and nested objects. If the entries map or any of
+its JSON strings cannot be decoded, staging fails. Brokkr refuses a
+projection if the serialized file, a decoded key or a string value contains
+any such token, including inside a longer string. An API-key launch reads
+an incidental OIDC file only to mask its contents and does not open the
+writable refresh lock. The [3.2.7 evidence](../evidence/adapters/mistral-vibe-3-2.md)
+documents the envelope. Acceptance of an absent refresh field by the live
+CLI still needs confirmation. No placeholder is supplied.
+
+All lanes use Vibe's host refresh lock. The access expiry alone opens the
+five-minute window. A missing or invalid access expiry disables proactive
+exchange. After an exchange the window covers at most the last fifth of
+the observed lifetime, with at least 60 seconds between redemption attempts.
+Brokkr samples the clock after taking the host lock. A discovery failure
+or invalid HTTPS endpoint starts the shared cooldown without reserving
+the token. A discovery failure updates only the cooldown time (`at`).
+Immediately before the POST, Brokkr atomically records the token digest,
+attempt time and lifetime start (`issued_at`) in the private host file
+`.oidc_tokens.json.brokkr-refresh`. It retains the latest 4,096 reservations
+across restarts, including any digest from the previous single-token
+format. An uncertain outcome keeps the reservation because replay could
+revoke the family. A lost rotation can require `vibe --setup`. If the
+endpoint responds with HTTP 200 and either omits the refresh token or
+echoes it unchanged, Brokkr releases that reservation only after committing
+the updated host file. The cooldown still applies.
+
+Before replacing the host credential, Brokkr checks the seat projection
+against both the old and new refresh tokens and rechecks the host digest
+under the lock. Each seat checks its staged digest before publishing
+the stripped update. The watcher registers masks before publication and
+the stream reader absorbs them before each row and after watcher shutdown.
+The watcher and verifier share the published digest and the first integrity
+failure under one mutex. Equivalent JSON formatting changes are harmless.
+A substitution, rollback or unreadable staged file refuses the turn and
+stops publication even if the child restores the current bytes. Brokkr
+checks for these failures after turn preparation and before spawning. Values
+observed in child edits contribute only to redaction.
+
+## Addendum 2026-12-28 — Scoped OIDC turns (#1815)
+
+Status: proposed
+
+The CLI supplies `brokkr-provider-io`'s `VibeOidc` through `DriverServices`.
+Hosts that omit the service can still launch API-key seats. A selected
+OIDC credential requires the service before preview or launch.
+
+The driver owns the private home, the credential checks and the attempt
+mask. Preview reads the credential without opening or creating a lock.
+Preparation takes the host refresh lock, reads the credential again,
+publishes the access-only projection and returns a turn handle. The
+handle starts preflight and the watcher before spawn. Preflight waits
+for the host lock. A background poll skips a busy lock so a sibling
+cannot prevent shutdown.
+
+On normal completion, error, an unstarted plan or a signal that terminates
+only the Vibe child, `ScopedTurn::drop` calls `Turn::finalize` once. After
+the watcher joins, the verifier drains the last masks and preserves the
+first violation. Only then does `StageDir` make the private launch tree
+writable for `UltraStageDir` to remove with `remove_dir_all`.
+
+A watchdog or engine shutdown that sends `SIGKILL` to the driver process
+group skips all three destructors. The kernel releases the host `flock`
+on `.oidc_tokens.json.refresh.lock` when the last descriptor closes.
+The lock file can remain without blocking the next turn. Host updates
+use atomic rename, so interruption leaves a complete credential file.
+No exit path copies child edits back to the host. The refresh token stays
+on the host.
+
+The engine selects Vibe staging from the built-in adapter kind in the
+launch command (decision 0071 rulings 2, 3 and 10). A capability label
+such as an exec driver's `BROKKR_EXEC_NAME` cannot request staging.
+Before sending `start` to a Vibe driver, the engine creates a fresh
+mode-0700 parent under host `/tmp`. It keeps the open descriptor in the
+live attempt registry and supplies the path as `vibe_stage_root`.
+The driver verifies the launch directory against that parent and the
+seat's mounts. It refuses an unusable bound root without falling back
+to scratch. Kept sessions remain separate. A standalone driver without
+this engine binding still owns its own cleanup.
+
+After ending the process tree, both the attempt finish path and the
+engine's handled stop signals wait for the same removal outside the
+driver group. The engine checks the parent's device and inode against
+its descriptor and removes entries relative to open directories without
+following links. The walk retains names and directory identities across
+descent so the number of open descriptors stays bounded. The engine
+rechecks the parent identity before removing the empty directory
+non-recursively. A settled attempt leaves no staged
+access credential, even when the watchdog kills the group after
+publication. A failed removal leaves cleanup unresolved. Killing the
+engine itself with `SIGKILL` is outside this guarantee.
+
+The driver and publisher share one digest history (decision 0071 rulings
+2, 5 and 9). The overlap and ordering tests cover shutdown in the driver.
+The CLI tests exercise sibling rotation and refusal of a forgery on child
+termination. The subprocess test kills preparation under the host lock
+and checks host bytes, lock release and the next turn. The CLI watchdog
+test waits for the fake harness to read the access-only credential,
+then checks that the group kill leaves neither home nor parent behind.
+
+## 2026-12-29 addendum — Boxed work sessions (#1826)
+
+Status: proposed
+
+The [Linux 3.2.9 controls](../evidence/adapters/mistral-vibe-3-2.md#vibe-329-boxed-rejoin)
+extend ruling 5 to namespace work seats with boxed hands. Both standings
+require the exact measured version for rejoin. A cold export may use a
+later release of the same major with schema 1. Every launch omits `--trust`
+to keep project MCP servers out. Only a new session takes `--model` and
+`--thinking`. A resume checks both pins, boxed status, UUID and working
+directory against the kept identity. A mismatch starts a new session
+under the current restrictions. The export must still confirm the model.
+
+Each boxed turn rewrites the hands command and stages the current
+credential. After the verifier drains, the driver unlinks the staged OIDC
+files and keeps the journal. An `integrations_unavailable` warning or
+a failed connection to the brokkr MCP server refuses even a finished turn.
+The boxed driver tests cover both launches, refusal and cold fallback.

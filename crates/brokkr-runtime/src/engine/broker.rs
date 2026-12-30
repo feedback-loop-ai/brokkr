@@ -234,11 +234,22 @@ struct Seal<'a> {
     secrets: &'a [String],
 }
 
-/// The attempt a plan is provisioned for, by the engine's own ids.
+/// The attempt admitted and provisioned for a site, by the engine's own ids.
 pub(super) struct Attempt<'a> {
     pub(super) effect: &'a str,
     pub(super) attempt: &'a str,
     pub(super) site: &'a str,
+}
+
+#[cfg(test)]
+impl<'a> Attempt<'a> {
+    pub(super) fn work(attempt: &'a str) -> Self {
+        Self {
+            effect: "effect",
+            attempt,
+            site: "work",
+        }
+    }
 }
 
 /// What one attempt's provisioning made: its directory, and the brokers
@@ -274,13 +285,14 @@ impl Engine {
     /// from `began`, when its admission began (U8a2a; M8).
     pub(super) fn provision(
         &mut self,
-        ids: [&str; 3],
+        attempt: &Attempt<'_>,
         selection: &mut Selection,
-        (began, bound): (Instant, &mut Duration),
+        began: Instant,
+        bound: &mut Duration,
         observed: Observed,
     ) -> Result<bool, EngineError> {
         let (host, survey) = (observed.host, observed.survey);
-        self.provision_with(ids, selection, (began, bound), host, survey)
+        self.provision_with(attempt, selection, began, bound, host, survey)
     }
 
     /// [`Engine::provision`] on `host`, each box surveyed by `survey`
@@ -293,21 +305,17 @@ impl Engine {
     /// site, none where nothing was provisioned.
     pub(super) fn provision_with(
         &mut self,
-        [effect, attempt, site]: [&str; 3],
+        attempt: &Attempt<'_>,
         selection: &mut Selection,
-        (began, bound): (Instant, &mut Duration),
+        began: Instant,
+        bound: &mut Duration,
         host: Result<Host, Unprovisioned>,
         survey: Surveyor<'_>,
     ) -> Result<bool, EngineError> {
-        let attempt = &Attempt {
-            effect,
-            attempt,
-            site,
-        };
         let (surveyor, commits) = ((survey, startup(began, *bound)), Cell::new(Commit::Synced));
         let provisioned = self.provisioned(attempt, selection, host, surveyor, &commits);
         // Kept whatever provisioning returns, once a seal committed (L1).
-        if let Some(held) = &mut self.held {
+        if let Some(held) = &mut self.attempt.held {
             held.unsynced |= commits.get() == Commit::Unsynced;
         }
         let remaining = provisioned.and_then(|made| {
@@ -360,7 +368,8 @@ impl Engine {
             self.shared_context((&host, survey, deadline), workdir, &repo, &below, attempt)?;
         // The lease holds every fixed input and launch before any survey
         // spawns, the program trees once the surveys answer (U8a2b).
-        let extend = |serves| sources::held_extended(self.held.as_ref(), serves, deadline, commits);
+        let extend =
+            |serves| sources::held_extended(self.attempt.held.as_ref(), serves, deadline, commits);
         let fixed = sources::fixed(&host.bootstrap);
         let launches = sources::launches(seals.iter().map(|seal| seal.argv));
         extend([fixed.clone(), launches].concat())?;
@@ -401,7 +410,7 @@ impl Engine {
     }
 
     fn open_run_root(&self, host: &Host, below: &[&str; 2]) -> Result<OwnedFd, Unprovisioned> {
-        match &self.held {
+        match &self.attempt.held {
             Some(held) => (held.coordination.below(below)).or(Err(Unprovisioned::Root)),
             None => protected(&host.home, below),
         }

@@ -81,7 +81,8 @@ pub(super) struct MockUpstream {
 }
 
 impl MockUpstream {
-    pub(super) fn start(expected_requests: usize, response: &'static [u8]) -> Self {
+    pub(super) fn start(expected_requests: usize, response: &[u8]) -> Self {
+        let response = response.to_vec();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let hits = Arc::new(AtomicUsize::new(0));
@@ -97,7 +98,7 @@ impl MockUpstream {
                 h_hits.fetch_add(1, Ordering::SeqCst);
                 let req = read_http_request(&mut stream);
                 h_cap.lock().unwrap().push(req);
-                let _ = stream.write_all(response);
+                let _ = stream.write_all(&response);
                 let _ = stream.flush();
             }
         });
@@ -311,7 +312,10 @@ fn assert_loopback_seat_config(proxy: &EgressProxy) -> (SocketAddr, String) {
     let debug_str = format!("{proxy:?}");
     assert!(!debug_str.contains(REAL_SECRET));
     let seat = proxy.seat_config();
-    let placeholder = seat.placeholder_for("OPENAI_API_KEY").unwrap().to_string();
+    let placeholder = seat
+        .placeholder_for("UPSTREAM_API_KEY")
+        .unwrap()
+        .to_string();
     assert!(placeholder.starts_with("brokkr-egress-tok-"));
     assert_ne!(placeholder, REAL_SECRET);
     assert!(seat.env.iter().all(|(_, v)| !v.contains(REAL_SECRET)));
@@ -319,7 +323,7 @@ fn assert_loopback_seat_config(proxy: &EgressProxy) -> (SocketAddr, String) {
     let proxy_addr = loopback_addr(proxy);
     assert_eq!(
         seat.substitute_placeholders(
-            "proxy={{egress:HTTP_PROXY}} tok={{egress_placeholder:OPENAI_API_KEY}}"
+            "proxy={{egress:HTTP_PROXY}} tok={{egress_placeholder:UPSTREAM_API_KEY}}"
         ),
         format!("proxy=http://{proxy_addr} tok={placeholder}")
     );
@@ -341,7 +345,7 @@ fn assert_loopback_seat_config(proxy: &EgressProxy) -> (SocketAddr, String) {
             ("http_proxy".to_string(), proxy_url),
             ("NO_PROXY".to_string(), String::new()),
             ("no_proxy".to_string(), String::new()),
-            ("OPENAI_API_KEY".to_string(), placeholder.clone()),
+            ("UPSTREAM_API_KEY".to_string(), placeholder.clone()),
         ]
     );
 
@@ -365,7 +369,7 @@ fn allowed_request_injects_real_secret_strips_hop_by_hop_and_hides_secret_from_s
                     "credential": {
                         "header_name": "Authorization",
                         "scheme": "Bearer",
-                        "secret_name": "OPENAI_API_KEY"
+                        "secret_name": "UPSTREAM_API_KEY"
                     }
                 }
             ]
@@ -378,7 +382,7 @@ fn allowed_request_injects_real_secret_strips_hop_by_hop_and_hides_secret_from_s
 
     let proxy = EgressProxy::start_for_test(
         policy,
-        vec![bound_for_test("OPENAI_API_KEY", REAL_SECRET.as_bytes())],
+        vec![bound_for_test("UPSTREAM_API_KEY", REAL_SECRET.as_bytes())],
         ProxyListen::Loopback,
         ProxyConfig::default(),
         routes,
@@ -1001,6 +1005,10 @@ fn startup_validation_concurrency_limit_and_decision_log_bounds() {
     assert_eq!(summary.decisions.len(), 1);
     assert_eq!(summary.dropped_decisions, 2);
     assert_eq!(
+        summary.denials,
+        BTreeMap::from([(EgressDenyReason::ConcurrencyLimitReached, 3)])
+    );
+    assert_eq!(
         summary.decisions[0],
         EgressDecision::Denied {
             target: None,
@@ -1373,7 +1381,17 @@ fn zero_timeouts_and_reserved_proxy_env_names_are_rejected_at_startup() {
         );
     }
 
-    for reserved in ["HTTP_PROXY", "EGRESS_PROXY_SOCKET"] {
+    for reserved in [
+        "HTTP_PROXY",
+        "EGRESS_PROXY_SOCKET",
+        "PATH",
+        "LD_PRELOAD",
+        "DYLD_INSERT_LIBRARIES",
+        "BROKKR_HOME",
+        "TMPDIR",
+        "HOME",
+        "GIT_CONFIG_PARAMETERS",
+    ] {
         let policy = EgressPolicy {
             rules: vec![crate::hands_data::egress::EgressRule {
                 host: "api.example.test".to_string(),
@@ -1766,7 +1784,8 @@ fn idle_accept_after_fd_exhaustion_shuts_down_without_a_wake_socket() {
             proxy.shutdown(),
             ProxySummary {
                 decisions: vec![],
-                dropped_decisions: 0
+                dropped_decisions: 0,
+                denials: BTreeMap::new(),
             }
         );
     }
@@ -1900,4 +1919,123 @@ fn apply_read_timeout_tolerates_peer_closed_errors_and_propagates_others() {
     })
     .unwrap();
     assert_nonblocking_would_block(&tcp_sock, "TCP fallback for InvalidInput");
+}
+
+#[test]
+fn egress_rejects_reflected_credentials_before_releasing_response_bytes() {
+    let reflected = EgressDenyReason::RawCredentialRejected;
+    let padded = format!(
+        "HTTP/1.1 204 No Content\r\nX-Key: {REAL_SECRET}\r\nX-Pad: {}\r\n\r\n",
+        "x".repeat(4096)
+    );
+    let limit = ProxyConfig::default().max_response_header_bytes;
+    let mut reader = std::io::BufReader::with_capacity(31, padded.as_bytes());
+    let Ok(Some(head)) = http::read_head_bounded(&mut reader, limit) else {
+        panic!("padded response fits the configured limit")
+    };
+    let head: zeroize::Zeroizing<Vec<u8>> = head;
+    assert_eq!(head.capacity(), limit);
+    assert_eq!(head.as_slice(), padded.as_bytes());
+    assert!(matches!(
+        http::read_head_bounded(&mut reader, usize::MAX),
+        Err(http::HeadReadError::TooLarge)
+    ));
+    for (response, reason, status, limit) in [
+        (padded.as_bytes(), reflected, 403, 0),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Encoding: Identity\r\n\r\nsk-live-super-secret-value-9999",
+            reflected,
+            403,
+            64,
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\n\r\n",
+            EgressDenyReason::ResponseTooLarge,
+            502,
+            u64::MAX,
+        ),
+        (
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhi",
+            EgressDenyReason::UpstreamProtocolError,
+            502,
+            64,
+        ),
+    ] {
+        let upstream = MockUpstream::start(1, response);
+        let proxy = plain_proxy(
+            up_policy(),
+            vec![bound_for_test("KEY", REAL_SECRET.as_bytes())],
+            ProxyConfig {
+                max_response_body_bytes: limit,
+                ..Default::default()
+            },
+            routes_to("up.example.test", 80, upstream.addr),
+        );
+        let answer = send_tcp(
+            loopback_addr(&proxy),
+            b"GET http://up.example.test/ HTTP/1.1\r\n\r\n",
+        );
+        assert!(
+            answer.starts_with(&format!("HTTP/1.1 {status} ")),
+            "{answer}"
+        );
+        assert!(!answer.contains(REAL_SECRET));
+        let summary = proxy.shutdown();
+        let expected = if reason == reflected {
+            BTreeMap::from([(reflected, 1)])
+        } else {
+            BTreeMap::new()
+        };
+        assert_eq!(summary.denials, expected);
+        assert_eq!(
+            summary.decisions,
+            [EgressDecision::UpstreamFailedAfterEgress {
+                target: up_target(),
+                method: HttpMethod::Get,
+                reason,
+            }]
+        );
+        upstream.join();
+    }
+}
+
+#[test]
+fn egress_refuses_gzip_reflection_and_requests_identity() {
+    // gzip.compress(REAL_SECRET.encode(), mtime=0)
+    let upstream = MockUpstream::start(
+        1,
+        b"HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\ncOntent-Encoding: gzip\r\n\r\n\
+        \x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\x2b\xce\xd6\xcd\xc9\x2c\x4b\xd5\x2d\x2e\
+        \x2d\x48\x2d\xd2\x2d\x4e\x4d\x2e\x4a\x2d\xd1\x2d\x4b\xcc\x29\x4d\xd5\xb5\x04\x02\
+        \x00\x18\xd7\xe6\xec\x1f\x00\x00\x00",
+    );
+    let policy = EgressPolicy::parse_json(
+        r#"{"rules":[{"host":"up.example.test","ports":[80],
+        "credential":{"header_name":"X-Key","secret_name":"KEY"}}]}"#,
+    )
+    .unwrap();
+    let proxy = plain_proxy(
+        policy,
+        vec![bound_for_test("KEY", REAL_SECRET.as_bytes())],
+        ProxyConfig::default(),
+        routes_to("up.example.test", 80, upstream.addr),
+    );
+    let request = format!(
+        "GET http://up.example.test/ HTTP/1.1\r\nAccept-Encoding: gzip\r\nX-Key: {}\r\n\r\n",
+        proxy.placeholders["KEY"]
+    );
+    let answer = send_tcp(loopback_addr(&proxy), request.as_bytes());
+    let (_, requests) = upstream.join();
+    assert!(requests[0].contains(&format!("X-Key: {REAL_SECRET}\r\n")));
+    assert!(answer.starts_with("HTTP/1.1 403 Forbidden"), "{answer}");
+    assert!(answer.ends_with("\r\n\r\negress denied\n"));
+    let encodings: Vec<_> = requests[0]
+        .lines()
+        .filter(|line| line.to_ascii_lowercase().starts_with("accept-encoding:"))
+        .collect();
+    assert_eq!(encodings, ["Accept-Encoding: identity"]);
+    assert_eq!(
+        proxy.shutdown().denials,
+        BTreeMap::from([(EgressDenyReason::RawCredentialRejected, 1)])
+    );
 }

@@ -15,15 +15,13 @@ use super::super::secret_mask::StagedRead;
 pub(crate) type BoxedHands = (String, Vec<String>);
 
 /// The only files copied from the operator's `~/.vibe` directory.
-pub(crate) const CREDENTIAL_FILES: [&str; 3] = [
-    "auth_mechanism.json",
-    "oidc_tokens.json",
-    "model_catalog_cache.json",
-];
+pub(crate) const CREDENTIAL_FILES: [&str; 3] =
+    ["auth_mechanism.json", OIDC_FILE, "model_catalog_cache.json"];
 const CONFIG_FILE: &str = "config.toml";
-pub(super) const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
-pub(super) const OIDC_FILE: &str = "oidc_tokens.json";
-const SECRET_NAME: &str = "VIBE_OIDC_TOKEN";
+pub const CREDENTIAL_LIMIT: u64 = 1024 * 1024;
+pub const CLI_OIDC_KEY: &str = "cli-oidc:v1:tokens";
+pub const OIDC_FILE: &str = "oidc_tokens.json";
+pub const SECRET_NAME: &str = "VIBE_OIDC_TOKEN";
 const CONFIG_DEFAULTS: [&str; 7] = [
     "enable_telemetry = false",
     "enable_auto_update = false",
@@ -35,7 +33,9 @@ const CONFIG_DEFAULTS: [&str; 7] = [
 ];
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Error {
+pub enum Error {
+    #[error("vibe OIDC turn coordinator is unavailable")]
+    MissingService,
     #[error(
         "vibe sign-in is unavailable: set MISTRAL_API_KEY or sign in to ~/.vibe/oidc_tokens.json"
     )]
@@ -68,13 +68,6 @@ pub(crate) enum Credential {
     Oidc { source: PathBuf },
 }
 
-/// The staged OIDC file watched for in-turn refreshes.
-pub(crate) struct WatchedOidc {
-    pub(crate) path: PathBuf,
-    pub(crate) digest: [u8; 32],
-    pub(crate) secrets: Vec<(&'static str, Vec<u8>)>,
-}
-
 /// Resolve the one credential mode before any home is created or staged.
 pub(crate) fn resolve_credential_with(
     key: Option<OsString>,
@@ -101,23 +94,18 @@ pub(crate) fn key_bytes(key: &OsString) -> Vec<u8> {
     key.as_os_str().as_bytes().to_vec()
 }
 
-/// Apply the seat's private VIBE_HOME: remove any stale staged credential,
-/// copy only the measured credential files with mode 0600, and write the
-/// strict isolation config.toml.
-pub(crate) fn apply(
+/// Clear stale credentials before handing the private home to the service.
+pub(super) fn apply<T>(
     home: &Path,
-    credential: &Credential,
     boxed_hands: Option<&BoxedHands>,
-) -> Result<Option<WatchedOidc>, Error> {
+    prepare: impl FnOnce() -> Result<T, Error>,
+) -> Result<T, Error> {
     ensure_private_dir(home)?;
     clear_staged_files(home)?;
-    let mut watched = None;
-    if let Credential::Oidc { source } = credential {
-        watched = stage_credentials(source, home)?;
-    }
+    let turn = prepare()?;
     let config = config_toml(boxed_hands);
     write_private(&home.join(CONFIG_FILE), config.as_bytes()).map_err(Error::Io)?;
-    Ok(watched)
+    Ok(turn)
 }
 
 fn ensure_private_dir(home: &Path) -> Result<(), Error> {
@@ -144,7 +132,7 @@ fn clear_staged_files(home: &Path) -> Result<(), Error> {
 
 /// A path's metadata, `None` only for a confirmed absence; every other
 /// lookup error fails closed.
-pub(super) fn existing(path: &Path) -> Result<Option<fs::Metadata>, Error> {
+pub fn existing(path: &Path) -> Result<Option<fs::Metadata>, Error> {
     match fs::symlink_metadata(path) {
         Ok(meta) => Ok(Some(meta)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
@@ -152,9 +140,14 @@ pub(super) fn existing(path: &Path) -> Result<Option<fs::Metadata>, Error> {
     }
 }
 
-fn stage_credentials(source: &Path, home: &Path) -> Result<Option<WatchedOidc>, Error> {
-    let _refresh_lock = super::oidc_sync::lock_refresh(source).map_err(Error::Io)?;
-    let mut watched = None;
+/// Under the coordinator's lock, copy ancillary files and return the validated
+/// host bytes and forbidden refresh tokens for access-only projection.
+pub fn read_credentials(
+    source: &Path,
+    home: &Path,
+    mask: &dyn Fn(&str, Vec<u8>),
+) -> Result<(Vec<u8>, HashSet<String>), Error> {
+    let mut credential = None;
     for name in CREDENTIAL_FILES {
         let from = source.join(name);
         let Some(meta) = existing(&from)? else {
@@ -167,20 +160,23 @@ fn stage_credentials(source: &Path, home: &Path) -> Result<Option<WatchedOidc>, 
             return Err(Error::CredentialFile(name));
         }
         let bytes = read_bounded(&from, name)?;
-        write_private(&home.join(name), &bytes).map_err(Error::Io)?;
-        if name == OIDC_FILE {
-            let secrets = parse_oidc(&bytes, name)?;
-            watched = Some(WatchedOidc {
-                path: home.join(name),
-                digest: super::super::secret_mask::sha256(&bytes),
-                secrets,
-            });
+        if name != OIDC_FILE {
+            write_private(&home.join(name), &bytes).map_err(Error::Io)?;
+            continue;
         }
+        let (preview, refresh) = inspect_oidc(&bytes);
+        for (key, value) in preview.secrets {
+            mask(key, value);
+        }
+        if let Some(error) = preview.error {
+            return Err(error);
+        }
+        credential = Some((bytes, refresh));
     }
-    Ok(watched)
+    Ok(credential.expect("CREDENTIAL_FILES includes the required OIDC file"))
 }
 
-pub(super) fn read_bounded(path: &Path, name: &'static str) -> Result<Vec<u8>, Error> {
+pub fn read_bounded(path: &Path, name: &'static str) -> Result<Vec<u8>, Error> {
     let file = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -202,15 +198,15 @@ pub(super) fn read_bounded(path: &Path, name: &'static str) -> Result<Vec<u8>, E
 /// What a preview found: every string leaf for the attempt mask, and the
 /// verdict on whether the document is a usable credential. Masks travel even
 /// when the verdict is an error so a later pin refusal cannot quote a value.
-pub(crate) struct OidcPreview {
-    pub(crate) secrets: Vec<(&'static str, Vec<u8>)>,
-    pub(crate) error: Option<Error>,
+pub struct OidcPreview {
+    pub secrets: Vec<(&'static str, Vec<u8>)>,
+    pub error: Option<Error>,
 }
 
 /// Read and validate the operator's OIDC document before model validation so
 /// every string leaf is in the attempt mask before an error can quote raw seat
 /// input. The file's bytes are never quoted in errors.
-pub(crate) fn preview_oidc(source: &Path) -> OidcPreview {
+pub fn preview_oidc(source: &Path) -> OidcPreview {
     let path = source.join(OIDC_FILE);
     let meta = match fs::symlink_metadata(&path) {
         Ok(meta) => meta,
@@ -242,26 +238,51 @@ pub(crate) fn preview_oidc(source: &Path) -> OidcPreview {
             };
         }
     };
-    let Some(parsed) = decode_oidc(&bytes) else {
-        return OidcPreview {
-            secrets: Vec::new(),
-            error: Some(Error::CredentialMalformed(OIDC_FILE)),
-        };
-    };
-    let error = validate_oidc(&parsed, OIDC_FILE).err();
-    OidcPreview {
-        secrets: parsed.secrets,
-        error,
-    }
+    inspect_oidc(&bytes).0
 }
 
-pub(super) fn parse_oidc(
-    raw: &[u8],
-    name: &'static str,
-) -> Result<Vec<(&'static str, Vec<u8>)>, Error> {
-    let parsed = decode_oidc(raw).ok_or(Error::CredentialMalformed(name))?;
-    validate_oidc(&parsed, name)?;
-    Ok(parsed.secrets)
+pub fn inspect_oidc(bytes: &[u8]) -> (OidcPreview, HashSet<String>) {
+    let Some(parsed) = inspect_document(bytes, &HashSet::new()) else {
+        return (
+            OidcPreview {
+                secrets: Vec::new(),
+                error: Some(Error::CredentialMalformed(OIDC_FILE)),
+            },
+            HashSet::new(),
+        );
+    };
+    let error = validate_oidc(&parsed, OIDC_FILE).err();
+    let preview = OidcPreview {
+        secrets: parsed.secrets,
+        error,
+    };
+    (preview, parsed.refresh_tokens)
+}
+
+pub struct SeatDocument {
+    pub bytes: Vec<u8>,
+    pub secrets: Vec<(&'static str, Vec<u8>)>,
+}
+
+/// Check the exact bytes for publication as well as decoded keys and leaves
+/// in both JSON layers. Escaping can hide an alias from a byte search.
+pub fn checked_seat(bytes: Vec<u8>, refresh: &HashSet<String>) -> Result<SeatDocument, Error> {
+    if bytes.len() as u64 > CREDENTIAL_LIMIT {
+        return Err(Error::CredentialTooLarge {
+            file: OIDC_FILE,
+            limit: CREDENTIAL_LIMIT,
+        });
+    }
+    let text = std::str::from_utf8(&bytes).expect("serialized seat JSON is UTF-8");
+    if contains_refresh(text, refresh) {
+        return Err(Error::CredentialEmpty(OIDC_FILE));
+    }
+    match read_seat(&bytes, refresh) {
+        StagedRead::Valid(secrets) => Ok(SeatDocument { bytes, secrets }),
+        StagedRead::Invalid { .. } | StagedRead::Unparseable => {
+            Err(Error::CredentialEmpty(OIDC_FILE))
+        }
+    }
 }
 
 fn validate_oidc(parsed: &ParsedOidc, name: &'static str) -> Result<(), Error> {
@@ -274,9 +295,12 @@ fn validate_oidc(parsed: &ParsedOidc, name: &'static str) -> Result<(), Error> {
     Ok(())
 }
 
+#[derive(Default)]
 struct ParsedOidc {
     secrets: Vec<(&'static str, Vec<u8>)>,
     duplicate: bool,
+    refresh_tokens: HashSet<String>,
+    forbidden: bool,
     credential_entry: bool,
 }
 
@@ -284,58 +308,107 @@ struct ParsedOidc {
 /// decoded leaves inside Vibe 3.2.7's JSON-encoded `entries` map), duplicate
 /// object members at outer or inner level included, and a duplicate member is
 /// flagged rather than hidden behind the last value a `Value` map would retain.
-fn decode_oidc(raw: &[u8]) -> Option<ParsedOidc> {
+fn inspect_document(raw: &[u8], refresh: &HashSet<String>) -> Option<ParsedOidc> {
     let document: RawJson = serde_json::from_slice(raw).ok()?;
-    let mut secrets = Vec::new();
-    collect_strings(&document, &mut secrets);
-    let mut duplicate = duplicate_member(&document);
-    let mut credential_entry = has_credential_entry(&document);
-    if let RawJson::Object(members) = &document {
-        for (key, value) in members {
-            if key == "entries" {
-                decode_envelope_entries(value, &mut secrets, &mut duplicate, &mut credential_entry);
+    let mut parsed = ParsedOidc::default();
+    parsed.inspect(&document, refresh);
+    // Keep masks from a readable outer document even if the inner store
+    // cannot be decoded. Only a complete decode can authorize a credential.
+    parsed.credential_entry = parsed.decode_oidc(&document, refresh).unwrap_or(false);
+    Some(parsed)
+}
+
+fn contains_refresh(text: &str, refresh: &HashSet<String>) -> bool {
+    refresh.iter().any(|token| text.contains(token))
+}
+
+impl ParsedOidc {
+    fn decode_oidc(&mut self, document: &RawJson, refresh: &HashSet<String>) -> Option<bool> {
+        let mut credential = has_credential_entry(document);
+        let mut complete = true;
+        if let RawJson::Object(members) = document {
+            for (key, value) in members {
+                if key != "entries" {
+                    continue;
+                }
+                // Even a refused duplicate can carry more secrets to mask.
+                if let Some(found) = self.decode_entries(value, refresh) {
+                    credential = found;
+                } else {
+                    complete = false;
+                    credential = false;
+                }
+            }
+        }
+        complete.then_some(credential)
+    }
+
+    fn decode_entries(&mut self, value: &RawJson, refresh: &HashSet<String>) -> Option<bool> {
+        let RawJson::Object(entries) = value else {
+            return None;
+        };
+        let mut credential = false;
+        let mut complete = true;
+        for (key, entry) in entries {
+            let inner = match entry {
+                RawJson::String(text) => serde_json::from_str::<RawJson>(text).ok(),
+                RawJson::Scalar(_) | RawJson::Object(_) | RawJson::Array(_) => None,
+            };
+            // Keep collecting masks from later entries even after a failure.
+            if let Some(inner) = inner {
+                self.inspect(&inner, refresh);
+                credential |= key == CLI_OIDC_KEY && has_credential_entry(&inner);
+            } else {
+                complete = false;
+            }
+        }
+        complete.then_some(credential)
+    }
+
+    fn inspect(&mut self, value: &RawJson, refresh: &HashSet<String>) {
+        self.duplicate |= duplicate_member(value);
+        self.collect(value, refresh);
+    }
+
+    fn check_key(&mut self, key: &str, item: &RawJson, refresh: &HashSet<String>) {
+        self.forbidden |= contains_refresh(key, refresh);
+        if key == "refresh_token" {
+            self.forbidden = true;
+            if let RawJson::String(token) = item {
+                if !token.is_empty() {
+                    self.refresh_tokens.insert(token.clone());
+                }
             }
         }
     }
-    Some(ParsedOidc {
-        secrets,
-        duplicate,
-        credential_entry,
-    })
-}
 
-fn decode_envelope_entries(
-    value: &RawJson,
-    secrets: &mut Vec<(&'static str, Vec<u8>)>,
-    duplicate: &mut bool,
-    credential_entry: &mut bool,
-) {
-    let RawJson::Object(entries) = value else {
-        return;
-    };
-    for (_, entry) in entries {
-        let RawJson::String(text) = entry else {
-            continue;
-        };
-        let Ok(inner) = serde_json::from_str::<RawJson>(text) else {
-            continue;
-        };
-        collect_strings(&inner, secrets);
-        *duplicate |= duplicate_member(&inner);
-        *credential_entry |= has_credential_entry(&inner);
+    fn collect(&mut self, value: &RawJson, refresh: &HashSet<String>) {
+        match value {
+            RawJson::String(text) => {
+                self.forbidden |= contains_refresh(text, refresh);
+                if !text.is_empty() {
+                    self.secrets.push((SECRET_NAME, text.as_bytes().to_vec()));
+                }
+            }
+            RawJson::Array(items) => items.iter().for_each(|item| self.collect(item, refresh)),
+            RawJson::Object(entries) => {
+                for (key, item) in entries {
+                    self.check_key(key, item, refresh);
+                    self.collect(item, refresh);
+                }
+            }
+            RawJson::Scalar(_) => {}
+        }
     }
 }
 
-/// A usable credential carries a non-empty, non-whitespace `access_token` or
-/// `refresh_token` directly in the object; unrelated string leaves and a
-/// `token_type` alone do not prove the child can sign in.
+/// A refresh-only document cannot authenticate a child.
 fn has_credential_entry(document: &RawJson) -> bool {
     let RawJson::Object(entries) = document else {
         return false;
     };
     entries.iter().any(|(key, value)| {
-        matches!(key.as_str(), "access_token" | "refresh_token")
-            && matches!(value, RawJson::String(text) if !text.trim().is_empty())
+        key == "access_token" && matches!(value, RawJson::String(text) if !text.trim().is_empty())
     })
 }
 
@@ -353,31 +426,20 @@ fn duplicate_member(value: &RawJson) -> bool {
 
 /// Walk a parsed OIDC document at the edge and keep every non-empty string leaf
 /// as a mask-only secret. The file's bytes are never quoted in errors.
-pub(crate) fn read_oidc_secrets(raw: &[u8]) -> StagedRead {
-    let Some(parsed) = decode_oidc(raw) else {
+pub fn read_oidc_secrets(raw: &[u8]) -> StagedRead {
+    read_seat(raw, &HashSet::new())
+}
+
+fn read_seat(raw: &[u8], refresh: &HashSet<String>) -> StagedRead {
+    let Some(parsed) = inspect_document(raw, refresh) else {
         return StagedRead::Unparseable;
     };
-    if validate_oidc(&parsed, OIDC_FILE).is_ok() {
+    if !parsed.forbidden && validate_oidc(&parsed, OIDC_FILE).is_ok() {
         StagedRead::Valid(parsed.secrets)
     } else {
         StagedRead::Invalid {
             secrets: parsed.secrets,
         }
-    }
-}
-
-fn collect_strings(value: &RawJson, out: &mut Vec<(&'static str, Vec<u8>)>) {
-    match value {
-        RawJson::String(text) => {
-            if !text.is_empty() {
-                out.push((SECRET_NAME, text.as_bytes().to_vec()));
-            }
-        }
-        RawJson::Array(items) => items.iter().for_each(|item| collect_strings(item, out)),
-        RawJson::Object(entries) => entries
-            .iter()
-            .for_each(|(_, item)| collect_strings(item, out)),
-        RawJson::Scalar(_) => {}
     }
 }
 

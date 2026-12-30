@@ -1531,18 +1531,31 @@ fn the_crates_are_published_in_dependency_order_after_the_release() {
         "brokkr-protocol",
         "brokkr-hands",
         "brokkr-drivers",
+        "brokkr-provider-io",
         "brokkr-view",
         "brokkr-runtime",
         "brokkr-bridge",
         "brokkr-cli",
     ];
-    let mut cursor = 0;
-    for crate_name in order {
-        let at = script[cursor..]
-            .find(crate_name)
-            .unwrap_or_else(|| panic!("{crate_name} out of order in:\n{script}"));
-        cursor += at + crate_name.len();
-    }
+    let published: Vec<_> = script
+        .split_once("for crate in ")
+        .unwrap()
+        .1
+        .split_once("; do")
+        .unwrap()
+        .0
+        .split_whitespace()
+        .filter(|word| *word != "\\")
+        .collect();
+    assert_eq!(
+        published
+            .iter()
+            .copied()
+            .map(str::to_owned)
+            .collect::<BTreeSet<_>>(),
+        crate::layering::publishable_workspace_names()
+    );
+    assert_eq!(published, order);
 }
 
 /// `cargo publish` packages one crate directory, so what `brokkr init`

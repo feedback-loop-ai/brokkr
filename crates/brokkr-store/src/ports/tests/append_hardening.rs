@@ -758,7 +758,7 @@ fn assert_split_projection_interior_gap_and_tamper(
         .unwrap_err();
     assert!(matches!(
         err,
-        StoreError::ProjectionLag { ref run_id, ref source }
+        StoreError::ProjectionLag { ref run_id, ref source, .. }
             if run_id == "cu-1" && matches!(source.as_ref(), StoreError::DivergentEventLog { .. })
     ));
 }

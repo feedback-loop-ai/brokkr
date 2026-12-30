@@ -69,7 +69,7 @@ fn overflow_drive(
     source: &mut impl FnMut(Ask) -> Polled,
     max: usize,
 ) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+    let mut terminal = test_terminal(80, 30);
     drive(&mut terminal, &test_ops(), source, tui, max).unwrap();
     terminal
 }
@@ -136,7 +136,7 @@ fn chief_753c6_transient_error_preserves_held_down() {
         call += 1;
         answer
     };
-    let mut terminal = Terminal::new(TestBackend::new(80, 30)).unwrap();
+    let mut terminal = test_terminal(80, 30);
     drive(&mut terminal, &test_ops(), &mut source, &mut tui, 6).unwrap();
     assert_eq!(
         tui.offset, 2,

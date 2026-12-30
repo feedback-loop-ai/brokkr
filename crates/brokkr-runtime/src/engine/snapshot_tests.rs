@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_core::envelope::EventType;
+use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, RunState, Status};
 use brokkr_store::Store;
 use serde_json::{json, Value};
@@ -817,4 +817,164 @@ fn linked_worktree_boxed_verify_with_snapshot_sees_post_snapshot_head_and_comple
         git_ok(&repo, &["rev-parse", "refs/heads/verify-snap-branch"]),
         new_head
     );
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Mode {
+    Ordinary,
+    Protected,
+    Gate,
+    Container,
+}
+
+#[derive(Clone, Copy)]
+enum Outcome {
+    Plain,
+    Checked,
+    Covered,
+    Refused(&'static str),
+}
+
+// Dispatch fixtures from a45595b5cd, before AttemptPlan. A tracked edit
+// alone cannot distinguish the gate span from the container's full tree.
+#[test]
+fn dispatch_observation_preserves_journal_and_replay() {
+    use Outcome::{Checked, Covered, Plain, Refused};
+
+    let tracked = Refused("base.txt");
+    for (mode, clean, edit, create) in [
+        (Mode::Ordinary, Plain, Plain, Plain),
+        (Mode::Protected, Checked, tracked, Checked),
+        (Mode::Gate, Covered, tracked, Covered),
+        (Mode::Container, Plain, tracked, Refused("untracked.txt")),
+    ] {
+        check_dispatch(mode, "", clean);
+        check_dispatch(mode, "echo edit >> base.txt", edit);
+        check_dispatch(mode, "echo x > untracked.txt", create);
+    }
+}
+
+fn check_dispatch(mode: Mode, body: &str, outcome: Outcome) {
+    use crate::bundle::WorkSite;
+    use brokkr_core::fold::{Cursor, ParkReason, Run};
+    use brokkr_core::realms::Boundary;
+    use brokkr_protocol::native_controls::Access;
+
+    let (dir, bundle_dir, repo, head) = new_committed_fixture();
+    let mut bundle = compile_verify_bundle(&bundle_dir, body, Some(json!(true)));
+    if mode != Mode::Gate {
+        bundle.seats.get_mut("verify").unwrap().gate =
+            GateAssessment::ContainsWork(WorkSite::seat());
+    }
+    if mode == Mode::Protected {
+        bundle.protected_phases.push("verify".into());
+    }
+    let mut engine = start_engine(bundle, &dir.path().join("dispatch.db"), &repo);
+    if mode == Mode::Container {
+        engine.boundary = Boundary::Container;
+        engine.bundle.sites.get_mut("verify").unwrap().access = Some(Access::ReadOnly);
+    }
+    // Enter, request, then execute through the post-snapshot rearm.
+    for _ in 0..3 {
+        engine.drive_once().unwrap();
+    }
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let replay = engine
+        .replay
+        .caught_up(&mut engine.store, &engine.run_id)
+        .unwrap();
+    let [_, _, request, start, end] = events.as_slice() else {
+        panic!("unexpected dispatch journal for {mode:?} {body}: {events:?}");
+    };
+    let effect = request.payload["effect_id"].as_str().unwrap();
+    let attempt = start.attempt_id.as_deref().unwrap();
+    let expected_start = dispatch_event(
+        request,
+        start,
+        attempt,
+        EventType::EffectStarted,
+        json!({
+            "agents_md": {"status": "absent"},
+            "effect_id": effect,
+            "attempt_id": attempt,
+            "driver": "sh"
+        }),
+    );
+    let mut payload = json!({"effect_id": effect, "attempt_id": attempt});
+    let (kind, cursor) = match outcome {
+        Outcome::Refused(path) => {
+            payload["reason"] = json!(format!(
+                r#"GATE-CHANGED-TREE {{"omitted":0,"paths":["{path}"]}}; driver stderr: empty"#
+            ));
+            (
+                EventType::EffectIndeterminate,
+                Cursor::Park {
+                    reason: ParkReason::GateChangedTree,
+                },
+            )
+        }
+        Outcome::Plain | Outcome::Checked | Outcome::Covered => {
+            let mut result = json!({"result": "pass"});
+            if matches!(outcome, Outcome::Checked) {
+                result["checked_head"] = json!(head);
+            }
+            if matches!(outcome, Outcome::Covered) {
+                result["covered"] = json!({"kind":"head", "head":head, "dirty":true});
+            }
+            payload["authored"] = json!("engine");
+            payload["result"] = result.clone();
+            (
+                EventType::EffectSucceeded,
+                Cursor::Decide {
+                    effect_id: effect.into(),
+                    result,
+                },
+            )
+        }
+    };
+    // A short-lived driver may finish between resource samples (0112).
+    if let Some(usage) = end.payload.get("usage") {
+        payload["usage"] = usage.clone();
+    }
+    let expected_end = dispatch_event(&expected_start, end, attempt, kind, payload);
+    assert_eq!(
+        serde_json::to_string(&events[3..]).unwrap(),
+        serde_json::to_string(&[&expected_start, &expected_end]).unwrap(),
+        "{mode:?} {body}"
+    );
+    let expected = RunState {
+        seq: expected_end.seq,
+        last_hash: expected_end.event_hash,
+        run: Run::Running(cursor),
+        last_result: expected_end.payload.get("result").cloned(),
+        ..fold(&events[..3]).unwrap()
+    };
+    assert_eq!(replay, expected, "{mode:?} {body}");
+    assert_eq!(fold(&events).unwrap(), expected, "{mode:?} {body}");
+}
+
+// Bind the fixture to this run's generated IDs and timestamps. Recompute
+// both hashes so the byte comparison includes the causal and hash links.
+fn dispatch_event(
+    previous: &EventEnvelope,
+    observed: &EventEnvelope,
+    attempt: &str,
+    event_type: EventType,
+    payload: Value,
+) -> EventEnvelope {
+    EventEnvelope {
+        run_id: previous.run_id.clone(),
+        seq: previous.seq + 1,
+        event_id: observed.event_id.clone(),
+        event_schema_version: 1,
+        event_type,
+        payload,
+        causation_id: Some(previous.event_id.clone()),
+        correlation_id: previous.run_id.clone(),
+        attempt_id: Some(attempt.into()),
+        recorded_at: observed.recorded_at.clone(),
+        previous_hash: previous.event_hash.clone(),
+        event_hash: String::new(),
+    }
+    .sealed()
 }

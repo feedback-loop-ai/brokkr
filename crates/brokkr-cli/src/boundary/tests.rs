@@ -201,7 +201,17 @@ fn every_boundary_is_judged_against_the_search_path_and_the_slice_that_builds_it
     // A bundle that boxes nothing asks nothing of the machine.
     for boundary in BOUNDARIES {
         let plain = compile(dir.path(), None, boundary);
-        refuse_unboxable(&plain, empty.as_os_str()).unwrap();
+        let verdict = refuse_unboxable(&plain, empty.as_os_str());
+        if boundary == Boundary::MicroVm {
+            assert!(matches!(
+                verdict,
+                Err(brokkr_runtime::boundary::Unboxable::Executor(
+                    brokkr_hands::turn::Unavailable::Unconfigured
+                ))
+            ));
+        } else {
+            verdict.unwrap();
+        }
     }
 }
 
@@ -214,17 +224,29 @@ fn the_doctor_line_names_what_is_offered_and_why_the_rest_is_not() {
         "docker" => Some("27.0".to_string()),
         _ => None,
     };
-    let line = doctor_line(&offered(&linux));
+    let offers = offered(&linux);
+    assert_eq!(
+        hands_line(
+            Boundary::MicroVm,
+            &offers[&Boundary::MicroVm],
+            &BTreeMap::new()
+        ),
+        (
+            false,
+            "microvm turn executor unconfigured, launch refused".into()
+        )
+    );
+    let line = doctor_line(&offers);
     assert_eq!(
         line,
         "namespace (bubblewrap 0.11.0) · container · harness · open offered; seatbelt built by \
-         slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)"
+         slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH); microvm turn executor unconfigured"
     );
     let bare = doctor_line(&offered(&|_: &str| None));
     assert_eq!(
         bare,
         "container · harness · open offered; namespace needs bwrap on PATH (not found); seatbelt \
-         built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH)"
+         built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH); microvm turn executor unconfigured"
     );
 }
 

@@ -1,0 +1,1 @@
+pi -p --mode json --session /lab/pi/kept_sessions/2026-12-29T07-13-06-980Z_22222222-3333-4444-8555-666666666699.jsonl --agent-dir /lab/pi/agent2 --no-approve --no-extensions -e builtin:mcp --no-builtin-tools --no-skills --no-prompt-templates --no-themes --offline --model deepseek/deepseek-flash --thinking high -- Turn 2 boxed rejoin by exact session file path

@@ -1,15 +1,19 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::EventLog`] (decision 0128 ruling 5).
 
+mod rows;
+pub(crate) use rows::decode_rows;
+use rows::insert_events;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{LazyLock, Mutex};
 
 use brokkr_core::canonical::ZERO_HASH;
-use brokkr_core::envelope::{ChainError, EventEnvelope};
+use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{terminal_event, Status};
 use brokkr_store::ports::{
-    checked_seq, first_started_of, lease_text, manifest_meta, record_marked_checkpoint,
-    started_feature_of, validate_append_batch, validate_append_batch_bounded,
-    validate_import_stream, validate_manifest, validate_run_id, verify_chain_checked,
+    first_started_of, lease_text, manifest_meta, record_marked_checkpoint, started_feature_of,
+    validate_append_batch, validate_append_batch_bounded, validate_import_stream,
+    validate_manifest, validate_run_id, verify_active_start, verify_chain_checked,
     verify_decoded_head, BoundedAppendChecks, ClaimLease, FirstStarted, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{QueueRefusal, StoreError};
@@ -17,7 +21,7 @@ use serde_json::Value;
 
 use crate::config::PgConfig;
 use crate::error::{PgError, SQLSTATE_UNIQUE_VIOLATION};
-use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy};
+use crate::fence::{try_with_active_tx, FenceCall, FenceDispatch, FenceOp, PgHandleIdentity};
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
 use crate::wire::{PgClient, PgRow};
 
@@ -43,11 +47,14 @@ const SELECT_RUN_ORIGIN_HOST_SQL: &str = "SELECT origin_host FROM brokkr_runs WH
 const SELECT_RUN_EXISTS_SQL: &str = "SELECT 1 FROM brokkr_runs WHERE run_id = $1";
 const SELECT_EVENTS_SQL: &str =
     "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
+// A sparse candidate needs the hash from its actual predecessor in the
+// same snapshot. The primary key supports one lookup per selected row.
+const CANDIDATE_SELECT: &str = "SELECT run_id, seq, event_hash, envelope_json,
+    (SELECT p.event_hash FROM brokkr_events p WHERE p.run_id = e.run_id AND p.seq = e.seq - 1)
+    FROM brokkr_events e";
 static SELECT_SEAT_CANDIDATES_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "SELECT seq, event_hash, envelope_json FROM brokkr_events
-         WHERE run_id = $1 AND ({})
-         ORDER BY seq ASC",
+        "{CANDIDATE_SELECT} WHERE run_id = $1 AND ({}) ORDER BY seq ASC",
         crate::schema::seat_candidate_predicate()
     )
 });
@@ -104,14 +111,27 @@ static SELECT_TERMINAL_EVENT_SQL: LazyLock<String> = LazyLock::new(|| {
         crate::schema::terminal_predicate()
     )
 });
-const INSERT_EVENT_SQL: &str = "INSERT INTO brokkr_events
-        (run_id, seq, event_type, event_hash, prev_hash, recorded_at, envelope, envelope_json)
-     VALUES ($1, $2::bigint, $3, $4, $5, $6, $7::jsonb, $8)";
 const UPDATE_STARTED_META_SQL: &str = "UPDATE brokkr_runs
      SET created_at = $2,
          feature = CASE WHEN $3 <> '' THEN $3 ELSE feature END
      WHERE run_id = $1";
 const LIST_RUN_IDS_SQL: &str = "SELECT run_id FROM brokkr_runs ORDER BY run_id ASC";
+const FIND_RUN_BY_CLAIM_LEASE_SQL: &str =
+    "SELECT run_id FROM brokkr_runs WHERE md5(claim_lease) = md5($1) AND claim_lease = $1 ORDER BY run_id ASC";
+// DISTINCT ON returns one key per nonempty stream. The planner may still
+// visit every primary-key entry to find those keys.
+static ACTIVE_CANDIDATES_SQL: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{CANDIDATE_SELECT}
+         JOIN (
+             (SELECT DISTINCT ON (run_id) run_id, seq FROM brokkr_events ORDER BY run_id, seq ASC)
+             UNION
+             SELECT run_id, seq FROM brokkr_events WHERE ({})
+         ) candidates USING (run_id, seq)
+         ORDER BY run_id, seq",
+        crate::schema::terminal_predicate()
+    )
+});
 const LOCK_CLAIM_LEASE_SQL: &str =
     "SELECT 1 FROM brokkr_queue_entries WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2 FOR UPDATE";
 
@@ -332,6 +352,7 @@ pub(crate) fn import_run_stream(
     run_id: &str,
     manifest: &Value,
     envelopes: &[EventEnvelope],
+    arrival: Option<&brokkr_store::Arrival>,
 ) -> Result<(), StoreError> {
     validate_import_stream(run_id, manifest, envelopes)?;
     let (manifest_feature, _) = manifest_meta(manifest);
@@ -340,23 +361,48 @@ pub(crate) fn import_run_stream(
     client.in_transaction(
         |tx| {
             insert_run_row(tx, run_id, manifest, feature, created_at, None)?;
+            if let Some(arrival) = arrival {
+                let receipt = serde_json::to_string(arrival)?;
+                tx.query(
+                    "INSERT INTO brokkr_arrivals (run_id, receipt) VALUES ($1, $2)",
+                    &[Some(run_id), Some(&receipt)],
+                )
+                .map_err(PgError::into_store_error)?;
+            }
             insert_events(tx, run_id, envelopes)
         },
         PgError::into_store_error,
     )
 }
 
+pub(crate) fn arrival(
+    client: &mut PgClient,
+    run_id: &str,
+) -> Result<Option<brokkr_store::Arrival>, StoreError> {
+    if !crate::schema::table_exists(client, crate::schema::ARRIVALS)
+        .map_err(PgError::into_store_error)?
+    {
+        ensure_run_exists(client, run_id)?;
+        return Ok(None);
+    }
+    let sql = "SELECT a.receipt FROM brokkr_runs r LEFT JOIN brokkr_arrivals a ON r.run_id = a.run_id WHERE r.run_id = $1";
+    let receipt = raw_run_text(client, sql, run_id)?;
+    Ok(receipt.as_deref().map(serde_json::from_str).transpose()?)
+}
+
 fn with_fenced_read<T>(
+    client: &Mutex<PgClient>,
     identity: &PgHandleIdentity,
     run_id: &str,
     f: impl FnOnce(&mut PgClient) -> Result<T, StoreError>,
 ) -> Option<Result<T, StoreError>> {
     let empty = BTreeSet::new();
     let call = FenceCall {
+        client,
         identity,
         run_id,
         routes: &empty,
-        poison: PoisonPolicy::Never,
+        op: FenceOp::Read,
     };
     match try_with_active_tx(&call, f) {
         FenceDispatch::Handled(res) => Some(res),
@@ -369,7 +415,9 @@ pub(crate) fn head(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<(u64, String), StoreError> {
-    if let Some(res) = with_fenced_read(identity, run_id, |tx| load_verified_head(tx, run_id)) {
+    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| {
+        load_verified_head(tx, run_id)
+    }) {
         return res;
     }
     crate::lock_client(client).in_transaction(
@@ -384,8 +432,9 @@ pub(crate) fn read_stream(
     run_id: &str,
     from_seq: u64,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
-    if let Some(res) = with_fenced_read(identity, run_id, |tx| read_stream_tx(tx, run_id, from_seq))
-    {
+    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| {
+        read_stream_tx(tx, run_id, from_seq)
+    }) {
         return res;
     }
     crate::lock_client(client).in_transaction(
@@ -416,7 +465,7 @@ pub(crate) fn manifest_port(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<Value, StoreError> {
-    if let Some(res) = with_fenced_read(identity, run_id, |tx| manifest(tx, run_id)) {
+    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| manifest(tx, run_id)) {
         return res;
     }
     manifest(&mut crate::lock_client(client), run_id)
@@ -427,7 +476,7 @@ pub(crate) fn run_metadata_port(
     identity: &PgHandleIdentity,
     run_id: &str,
 ) -> Result<Option<RunMetadata>, StoreError> {
-    if let Some(res) = with_fenced_read(identity, run_id, |tx| run_metadata(tx, run_id)) {
+    if let Some(res) = with_fenced_read(client, identity, run_id, |tx| run_metadata(tx, run_id)) {
         return res;
     }
     run_metadata(&mut crate::lock_client(client), run_id)
@@ -464,18 +513,29 @@ fn read_nullable_run_text(
     sql: &str,
     run_id: &str,
 ) -> Result<Option<String>, StoreError> {
+    let raw = raw_run_text(client, sql, run_id)?;
+    raw.as_deref()
+        .map(decode_pg_text)
+        .transpose()
+        .map_err(PgError::into_store_error)
+}
+
+// JSON receipts already carry JSON escapes, unlike encoded text columns.
+fn raw_run_text(
+    client: &mut PgClient,
+    sql: &str,
+    run_id: &str,
+) -> Result<Option<String>, StoreError> {
     let res = client
         .query(sql, &[Some(run_id)])
         .map_err(PgError::into_store_error)?;
     let Some(row) = res.rows.first() else {
         return Err(StoreError::RunNotFound(run_id.to_string()));
     };
-    let Some(raw) = row.get_opt_str(0).map_err(PgError::into_store_error)? else {
-        return Ok(None);
-    };
-    decode_pg_text(raw)
-        .map(Some)
-        .map_err(PgError::into_store_error)
+    Ok(row
+        .get_opt_str(0)
+        .map_err(PgError::into_store_error)?
+        .map(str::to_owned))
 }
 
 /// The origin [`create_run_from`] recorded for `run_id`: `None` while the
@@ -488,18 +548,58 @@ pub(crate) fn run_origin_host(
 }
 
 pub(crate) fn list_run_ids(client: &mut PgClient) -> Result<Vec<String>, StoreError> {
+    run_ids(client, LIST_RUN_IDS_SQL, &[])
+}
+
+pub(crate) fn find_run_by_claim_lease(
+    client: &mut PgClient,
+    lease: &str,
+) -> Result<Vec<String>, StoreError> {
+    let encoded = encode_pg_text(lease);
+    run_ids(client, FIND_RUN_BY_CLAIM_LEASE_SQL, &[Some(&encoded)])
+}
+
+fn run_ids(
+    client: &mut PgClient,
+    sql: &str,
+    params: &[Option<&str>],
+) -> Result<Vec<String>, StoreError> {
     let res = client
-        .query(LIST_RUN_IDS_SQL, &[])
+        .query(sql, params)
         .map_err(PgError::into_store_error)?;
-    let mut ids = Vec::with_capacity(res.rows.len());
-    for row in &res.rows {
-        ids.push(
+    res.rows
+        .iter()
+        .map(|row| {
             row.get_str(0)
-                .map_err(PgError::into_store_error)?
-                .to_string(),
-        );
+                .map(str::to_owned)
+                .map_err(PgError::into_store_error)
+        })
+        .collect()
+}
+
+/// Every first row qualifies independently of its derived types. Keep the
+/// database's ordering as each run's conclusion follows its first row.
+pub(crate) fn list_active_run_ids(client: &mut PgClient) -> Result<Vec<String>, StoreError> {
+    let res = client
+        .query(&ACTIVE_CANDIDATES_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut active = Vec::new();
+    let mut previous_run = None;
+    for row in &res.rows {
+        let run = row.get_str(0).map_err(PgError::into_store_error)?;
+        let first = previous_run != Some(run);
+        let event = rows::decode_candidate(run, row, first)?;
+        previous_run = Some(run);
+        if first {
+            verify_active_start(&event)?;
+            active.push(run.to_owned());
+        } else if terminal_event(event.event_type).is_some()
+            && active.last().is_some_and(|id| id == run)
+        {
+            active.pop();
+        }
     }
-    Ok(ids)
+    Ok(active)
 }
 
 fn map_unique_run_error(run_id: &str, err: PgError) -> StoreError {
@@ -719,94 +819,27 @@ fn load_marked_members(
 }
 
 fn load_verified_events(tx: &mut PgClient, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
-    let events = load_event_rows(tx, run_id, SELECT_EVENTS_SQL)?;
+    let res = tx
+        .query(SELECT_EVENTS_SQL, &[Some(run_id)])
+        .map_err(PgError::into_store_error)?;
+    let events = res
+        .rows
+        .iter()
+        .map(|row| rows::decode_stream_row(run_id, row))
+        .collect::<Result<Vec<_>, _>>()?;
     verify_chain_checked(run_id, (0, ZERO_HASH), &events)?;
     Ok(events)
 }
 
-/// Verify each selected seal independently. Head and full-stream checks
-/// separately verify the chain links, since these candidates can be sparse.
 fn load_prior_seat_events(
     tx: &mut PgClient,
     run_id: &str,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
-    let events = load_event_rows(tx, run_id, &SELECT_SEAT_CANDIDATES_SQL)?;
-    for event in &events {
-        verify_chain_checked(
-            run_id,
-            (event.seq - 1, &event.previous_hash),
-            std::slice::from_ref(event),
-        )?;
-    }
-    Ok(events)
-}
-
-fn load_event_rows(
-    tx: &mut PgClient,
-    run_id: &str,
-    query: &str,
-) -> Result<Vec<EventEnvelope>, StoreError> {
     let res = tx
-        .query(query, &[Some(run_id)])
+        .query(&SELECT_SEAT_CANDIDATES_SQL, &[Some(run_id)])
         .map_err(PgError::into_store_error)?;
-    let mut events = Vec::with_capacity(res.rows.len());
-    for row in &res.rows {
-        let sql_seq = row.get_i64(0).map_err(PgError::into_store_error)?;
-        if sql_seq < 1 {
-            return Err(StoreError::RowBeforeChain {
-                run_id: run_id.to_string(),
-                seq: sql_seq,
-            });
-        }
-        let sql_hash = row.get_str(1).map_err(PgError::into_store_error)?;
-        let raw_env = row.get_str(2).map_err(PgError::into_store_error)?;
-        let envelope = decode_envelope(run_id, sql_seq, raw_env)?;
-        if sql_seq as u64 != envelope.seq {
-            return Err(StoreError::Chain(ChainError::SeqGap {
-                seq: envelope.seq,
-                expected: sql_seq as u64,
-            }));
-        }
-        if sql_hash != envelope.event_hash {
-            return Err(StoreError::Chain(ChainError::BadHash { seq: envelope.seq }));
-        }
-        events.push(envelope);
-    }
-    Ok(events)
-}
-
-fn insert_events(
-    tx: &mut PgClient,
-    run_id: &str,
-    envelopes: &[EventEnvelope],
-) -> Result<(), StoreError> {
-    for envelope in envelopes {
-        let seq = checked_seq(envelope.seq)?;
-        let seq_str = seq.to_string();
-        let envelope_json = serde_json::to_string(envelope)?;
-        let envelope_value = serde_json::to_value(envelope)?;
-        let envelope_jsonb = jsonb_param(&envelope_value, &envelope_json);
-        let recorded_enc = encode_pg_text(&envelope.recorded_at);
-        tx.query(
-            INSERT_EVENT_SQL,
-            &[
-                Some(run_id),
-                Some(seq_str.as_str()),
-                Some(envelope.event_type.as_str()),
-                Some(envelope.event_hash.as_str()),
-                Some(envelope.previous_hash.as_str()),
-                Some(recorded_enc.as_ref()),
-                envelope_jsonb,
-                Some(envelope_json.as_str()),
-            ],
-        )
-        .map_err(|err| {
-            if err.sqlstate() == Some(SQLSTATE_UNIQUE_VIOLATION) {
-                StoreError::AppendConflict { seq: envelope.seq }
-            } else {
-                err.into_store_error()
-            }
-        })?;
-    }
-    Ok(())
+    res.rows
+        .iter()
+        .map(|row| rows::decode_candidate(run_id, row, false))
+        .collect()
 }

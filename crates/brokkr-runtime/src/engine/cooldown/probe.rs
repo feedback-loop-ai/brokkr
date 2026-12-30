@@ -342,15 +342,14 @@ impl Engine {
             &picked,
             body,
         );
-        let probe = self.probe_run(
+        self.probe_run(
             &at,
             admitted.input,
             hands.as_ref(),
             &selection,
             admitted.deadline,
             wait,
-        );
-        Ok(probe)
+        )
     }
 
     /// A cooled site-tagged wait's own one-turn probe: a seat-level panel
@@ -431,9 +430,7 @@ impl Engine {
                     &picked,
                     body,
                 );
-                let probe =
-                    self.spawn_probe(&at, &run.spawn, run.input.clone(), prepared.deadline, wait);
-                Ok(probe)
+                self.spawn_probe(&at, &run.spawn, run.input.clone(), prepared.deadline, wait)
             }
             ProbeForm::Sequence(steps) => {
                 let at = ProbeSite {
@@ -575,8 +572,7 @@ impl Engine {
             at.picked,
             body,
         );
-        let probe = self.spawn_probe(&dispatch, &spawn, input, prepared.deadline, at.wait);
-        Ok(probe)
+        self.spawn_probe(&dispatch, &spawn, input, prepared.deadline, at.wait)
     }
 
     /// A `<step>:<member>` wait's probe: that member through
@@ -638,14 +634,13 @@ impl Engine {
             at.picked,
             body,
         );
-        let probe = self.spawn_probe(
+        self.spawn_probe(
             &dispatch,
             &run.spawn,
             run.input.clone(),
             prepared.deadline,
             at.wait,
-        );
-        Ok(probe)
+        )
     }
 
     /// The admitted probe's one driver, composed and marked with no broker:
@@ -661,7 +656,7 @@ impl Engine {
         selection: &Selection,
         deadline: ProbeDeadline,
         wait: &ProviderWait,
-    ) -> Probe {
+    ) -> Result<Probe, EngineError> {
         let composed = self.composed_single(at, selection, &mut input, hands, &[]);
         let spawn = composed.expect("a single seat composed its command");
         self.spawn_probe(at, &spawn, input, deadline, wait)
@@ -685,13 +680,14 @@ impl Engine {
         input: Value,
         deadline: ProbeDeadline,
         wait: &ProviderWait,
-    ) -> Probe {
+    ) -> Result<Probe, EngineError> {
         let ends = deadline.ends;
         if ends <= self.now() {
             let late = Late::park(wait, ends);
-            return self.end_the_hold(wait, late);
+            return Ok(self.end_the_hold(wait, late));
         }
         let door = self
+            .attempt
             .held
             .as_ref()
             .map(|held| Door::of(held, at.site_name, None));
@@ -709,7 +705,7 @@ impl Engine {
                         wait.provider, wait.route
                     ))),
                 };
-                return self.end_the_hold(wait, parked);
+                return Ok(self.end_the_hold(wait, parked));
             }
         };
         let report = process.probing().run_attempt_resuming(
@@ -721,7 +717,13 @@ impl Engine {
             None,
             |_| {},
         );
-        self.probe_ended((at.effect_id, at.site_name), wait, report)
+        let evidence = self.finish_egress(
+            [at.effect_id, at.attempt_id, at.site_name],
+            spawn.shutdown_egress(),
+        );
+        let probe = self.probe_ended((at.effect_id, at.site_name), wait, report);
+        evidence?;
+        Ok(probe)
     }
 
     /// What a spawned probe's `report` leaves, its settlement witnessed on
@@ -735,7 +737,7 @@ impl Engine {
         wait: &ProviderWait,
         report: brokkr_protocol::AttemptReport,
     ) -> Probe {
-        settlement::ended(&mut self.held, site, &report.cleanup);
+        settlement::ended(&mut self.attempt.held, site, &report.cleanup);
         // The hold ends on evidence, never on a clock (fix round 0106b1r10,
         // H1): right after the settlement above proved the driver's whole
         // tree ended, for every probe that hands no renewed round on. A

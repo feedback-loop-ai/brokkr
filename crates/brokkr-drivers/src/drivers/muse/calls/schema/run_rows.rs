@@ -2,6 +2,7 @@
 //! (checked in production for required keys and JSON types, ignored by call audit).
 
 use super::rows::STREAM;
+use super::session_rows::SESSION_METADATA;
 use super::{Field::*, Member, RowSpec, Shape, Types, NULL_OR_OBJECT, NULL_OR_STR};
 
 static EMPTY_OBJECT: Shape = Shape { members: &[] };
@@ -14,29 +15,6 @@ static KIND_TEXT: Shape = Shape {
     members: &[
         ign_req!("kind", Types::STR, "content block discriminator"),
         ign_req!("text", Types::STR, "content block text"),
-    ],
-};
-
-static BUILD_SHORT: Shape = Shape {
-    members: &[
-        ign_req!("semver", Types::STR, "Muse binary semver"),
-        ign_req!("sha", Types::STR, "Muse build commit hash"),
-    ],
-};
-
-static SESSION_METADATA: Shape = Shape {
-    members: &[
-        req!("build", Object(&BUILD_SHORT), Types::OBJECT),
-        ign_req!("model_id", Types::STR, "session configured model ID"),
-        ign_req!("provider_id", Types::STR, "session provider ID"),
-        ign_req!("tool_surface_version", Types::STR, "tool schema version"),
-        ign_req!("web_search_mode", Types::STR, "web search mode setting"),
-        ign_req!(
-            "workflow_authoring_profile",
-            Types::STR,
-            "workflow authoring profile"
-        ),
-        ign_req!("workspace_root", Types::STR, "session workspace path"),
     ],
 };
 
@@ -327,11 +305,27 @@ static COMMAND_ACCEPTED: Shape = Shape {
     ],
 };
 
+static ACCEPTANCE_IDENTITY: Shape = Shape {
+    members: &[
+        ign_req!("fingerprint", Types::STR, "payload hash"),
+        ign_req!("fresh_foreground_run", Types::BOOL, "fresh run flag"),
+        req!("run_stream", Object(&STREAM), Types::OBJECT),
+        ign_req!("submitted_without_session", Types::BOOL, "session flag"),
+        ign_req!("wire_fresh_start", Types::BOOL, "fresh start flag"),
+    ],
+};
+
 static INTAKE_COMMAND: Shape = Shape {
     members: &[
-        ign_req!("background_tasks", Types::STR, "background task mode"),
+        opt!(
+            "acceptance_identity",
+            Object(&ACCEPTANCE_IDENTITY),
+            Types::OBJECT
+        ),
+        ign_opt!("background_tasks", Types::STR, "background task mode"),
         ign_req!("kind", Types::STR, "command discriminator"),
-        req!("session_metadata", Object(&SESSION_METADATA), Types::OBJECT),
+        ign_opt!("prompt", Types::STR, "submitted user prompt"),
+        opt!("session_metadata", Object(&SESSION_METADATA), Types::OBJECT),
     ],
 };
 

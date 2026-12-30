@@ -1,0 +1,6 @@
+start vibe-engine cwd=/lab/vibe/ws
+list vibe-engine
+exit vibe-engine
+start hostile-vibe cwd=/lab/vibe/ws
+list hostile-vibe
+exit hostile-vibe

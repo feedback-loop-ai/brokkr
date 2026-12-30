@@ -107,6 +107,9 @@ fn serve_conn(
             b'B' => pending_params = decode_bind_params(&body),
             b'S' => {
                 let res = exec_sql(&db, &locks, conn_id, &mut tx, &pending_sql, &pending_params);
+                if res.is_ok() && pending_sql == crate::subscription::NOTIFY {
+                    notify_listeners(&db, &streams);
+                }
                 if !send_result(
                     &mut stream,
                     &db,
@@ -129,6 +132,23 @@ fn serve_conn(
     }
     streams.lock().unwrap().remove(&conn_id);
     release_all_conn_locks(&locks, conn_id);
+}
+
+/// Deliver one asynchronous frame per successful wake.
+fn notify_listeners(db: &Mutex<MockDb>, streams: &ConnStreams) {
+    let listeners: Vec<_> = db
+        .lock()
+        .unwrap()
+        .conn_queries
+        .iter()
+        .filter_map(|(id, sql)| (sql == "LISTEN brokkr_journal").then_some(*id))
+        .collect();
+    let mut sessions = streams.lock().unwrap();
+    for id in listeners {
+        if let Some(socket) = sessions.get_mut(&id) {
+            let _ = try_send_frame(socket, b'A', b"\0\0\0\x01brokkr_journal\0\0");
+        }
+    }
 }
 
 pub(super) fn send_rows_with(

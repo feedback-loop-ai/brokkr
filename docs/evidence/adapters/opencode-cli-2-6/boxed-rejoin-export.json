@@ -1,0 +1,248 @@
+{
+  "info": {
+    "id": "ses_d40ad0415ffeZwm4oj6Y7b7fDB",
+    "projectID": "b59a4b3ed93542a00aa7213b8021609d42f17c4e",
+    "model": {
+      "id": "deepseek-flash",
+      "providerID": "deepseek",
+      "variant": "high"
+    },
+    "cost": 0.000168,
+    "tokens": {
+      "input": 780,
+      "output": 85,
+      "reasoning": 0,
+      "cache": {
+        "read": 0,
+        "write": 0
+      }
+    },
+    "outcome": "succeeded",
+    "time": {
+      "created": 1798506216429,
+      "updated": 1798506218393,
+      "busy": 1798506218252,
+      "idle": 1798506218397
+    },
+    "title": "BOXED-OK-TURN-1",
+    "location": {
+      "directory": "/lab/oc/ws"
+    }
+  },
+  "messages": [
+    {
+      "id": "msg_2bf52fbf6001ywDHUn2T1fXug5",
+      "time": {
+        "created": 1798506216986
+      },
+      "text": "Turn 1 boxed",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2bf52fe2f001hakDQYpTl42OHX",
+      "time": {
+        "created": 1798506217014,
+        "firstToken": 1798506217047,
+        "streamed": 1798506217056,
+        "completed": 1798506217078
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_ws_1",
+          "name": "brokkr_workspace",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "note": "turn1"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "PONG-oc-engine-turn1"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1798506217049,
+            "ran": 1798506217054,
+            "completed": 1798506217076
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000027,
+      "tokens": {
+        "input": 100,
+        "output": 20,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2bf52fe86001IMK3utg1nAyP7w",
+      "time": {
+        "created": 1798506217099,
+        "firstToken": 1798506217106,
+        "streamed": 1798506217111,
+        "completed": 1798506217112
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "BOXED-OK-TURN-1"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000027,
+      "tokens": {
+        "input": 120,
+        "output": 15,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2bf52fe9c001CpN0u7ucVFvEQN",
+      "time": {
+        "created": 1798506217116
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    },
+    {
+      "id": "msg_2bf5300d9001PFj5Fsolqsdf2r",
+      "time": {
+        "created": 1798506218297
+      },
+      "text": "Turn 2 boxed rejoin",
+      "files": [],
+      "type": "user"
+    },
+    {
+      "id": "msg_2bf53034400192p8GPG41BHTv7",
+      "time": {
+        "created": 1798506218314,
+        "firstToken": 1798506218322,
+        "streamed": 1798506218330,
+        "completed": 1798506218362
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "tool",
+          "id": "call_ws_2",
+          "name": "brokkr_workspace",
+          "executed": false,
+          "state": {
+            "status": "completed",
+            "input": {
+              "note": "turn2"
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "PONG-oc-engine-turn2"
+              }
+            ],
+            "metadata": {
+              "truncated": false
+            }
+          },
+          "time": {
+            "created": 1798506218324,
+            "ran": 1798506218328,
+            "completed": 1798506218359
+          }
+        }
+      ],
+      "finish": "tool-calls",
+      "rawFinish": "tool_calls",
+      "cost": 0.000042,
+      "tokens": {
+        "input": 200,
+        "output": 20,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2bf530389001ZgRkly7GNj0r4M",
+      "time": {
+        "created": 1798506218382,
+        "firstToken": 1798506218388,
+        "streamed": 1798506218392,
+        "completed": 1798506218393
+      },
+      "type": "assistant",
+      "agent": "build",
+      "model": {
+        "id": "deepseek-flash",
+        "providerID": "deepseek",
+        "variant": "high"
+      },
+      "content": [
+        {
+          "type": "text",
+          "text": "BOXED-OK-TURN-2"
+        }
+      ],
+      "finish": "stop",
+      "rawFinish": "stop",
+      "cost": 0.000045,
+      "tokens": {
+        "input": 240,
+        "output": 15,
+        "reasoning": 0,
+        "cache": {
+          "read": 0,
+          "write": 0
+        }
+      }
+    },
+    {
+      "id": "msg_2bf53039d001UpB0llug5hefEE",
+      "time": {
+        "created": 1798506218397
+      },
+      "type": "idle",
+      "outcome": "succeeded"
+    }
+  ]
+}

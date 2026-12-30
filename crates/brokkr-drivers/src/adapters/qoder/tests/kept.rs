@@ -625,6 +625,40 @@ fn kept_publication_is_idempotent_and_ignores_an_unrecordable_version() {
 }
 
 #[test]
+fn kept_locator_preserves_the_marker_and_shortens_publication_only_above_80_chars() {
+    let fixture = fixture("qoder-locator", None);
+    for (length, segment_len) in [(80, 27), (81, 28)] {
+        let mut kept = plan(&fixture.bin, None, &fixture.input, None).kept.unwrap();
+        kept.record_version("1.2.1".into());
+        // Supply a fixed workdir for publication so TMPDIR cannot affect the slug.
+        let segment = "w".repeat(segment_len);
+        kept.workdir = format!("/{segment}");
+        let filename = format!("{}.jsonl", kept.id);
+        let full = format!("projects/-{segment}/{filename}");
+        assert_eq!(full.len(), length);
+        let expected = if length == 80 { &full } else { &filename };
+
+        let mut meta = serde_json::Map::new();
+        let mut rows = Vec::new();
+        KeptRun::new(kept)
+            .publish(
+                &mut meta,
+                &mut |row| rows.push(row.row.clone()),
+                &[],
+                "Fast",
+            )
+            .unwrap();
+        let marker: Value =
+            serde_json::from_slice(&fs::read(marker_path(&fixture.home)).unwrap()).unwrap();
+        assert_eq!(marker["transcript"], full);
+        assert_eq!(meta["transcript"]["locator"], expected.as_str());
+        for step in ["transcript", "harness-started"] {
+            assert_eq!(row(&rows, step)["transcript"]["locator"], expected.as_str());
+        }
+    }
+}
+
+#[test]
 fn kept_cold_turn_publishes_confirmed_session_transcript_and_marker() {
     let fixture = fixture("qoder-cold", None);
     let (result, rows) = run_cold(&fixture, tool_rows, Some("1.2.1"), &[]);
@@ -642,35 +676,21 @@ fn kept_cold_turn_publishes_confirmed_session_transcript_and_marker() {
     assert_eq!(started["launch"], "cold");
     assert_eq!(started["root_session"]["kind"], "qoder-session");
     let id = started["root_session"]["id"].as_str().unwrap();
-    assert_eq!(
-        id,
-        invocation.session_meta["transcript"]["locator"]
-            .as_str()
-            .unwrap()
-            .rsplit('/')
-            .next()
-            .unwrap()
-            .trim_end_matches(".jsonl")
-    );
-    assert!(locator.len() <= 80, "{locator}");
-    assert!(
-        locator == format!("{id}.jsonl")
-            || (locator.starts_with("projects/") && locator.ends_with(&format!("/{id}.jsonl"))),
-        "{locator}"
-    );
+    let full = transcript_locator(fixture.input["workdir"].as_str().unwrap(), id);
+    let expected = if full.len() <= 80 {
+        full.as_str()
+    } else {
+        full.rsplit('/').next().unwrap()
+    };
+    assert_eq!(locator, expected);
+    assert_eq!(invocation.session_meta["transcript"]["locator"], expected);
     assert_eq!(started["root_session"]["harness_version"], "1.2.1");
     assert_eq!(started["root_session"]["persistent"], true);
     let marker: Value =
         serde_json::from_slice(&fs::read(fixture.home.join(MARKER_FILE)).unwrap()).unwrap();
     assert_eq!(marker["session_id"], started["root_session"]["id"]);
     assert_eq!(marker["model"], "Fast");
-    let marker_transcript = marker["transcript"].as_str().unwrap();
-    assert!(
-        marker_transcript == locator
-            || (marker_transcript.starts_with("projects/")
-                && marker_transcript.ends_with(&format!("/{id}.jsonl"))),
-        "marker={marker_transcript} locator={locator}"
-    );
+    assert_eq!(marker["transcript"], full);
     assert_eq!(marker["turns"], 1);
     assert_eq!(
         invocation.session_meta["transcript"]["kind"],

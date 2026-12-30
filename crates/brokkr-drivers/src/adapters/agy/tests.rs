@@ -1881,11 +1881,7 @@ pub(super) fn drive_flash_ended(
     emit: &mut impl FnMut(&Emitted),
 ) -> Result<Invocation, Ended> {
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
-    let pinned = super::super::Pinned {
-        binary: &binary,
-        extra: &extra,
-        idempotency_key: None,
-    };
+    let pinned = super::super::Pinned::of(&binary, &extra);
     turn(pinned, mode, ("prompt", input, bindings), emit)
 }
 

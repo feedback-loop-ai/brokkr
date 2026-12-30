@@ -51,7 +51,8 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | LogOp::CreateRunWithEvents
             | LogOp::CreateRunWithEventsFenced
             | LogOp::AppendEnvelopes
-            | LogOp::ImportRunStream,
+            | LogOp::ImportRunStream
+            | LogOp::AdoptRunStream,
         )
         | WorkOp::Origin(OriginOp::CreateRunFrom | OriginOp::CreateRunFencedFrom)
         | WorkOp::Projection(ProjectionOp::ApplyEnvelopes | ProjectionOp::RebuildFrom)
@@ -85,9 +86,12 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
             | LogOp::ReadStream
             | LogOp::ReadPendingCooldownStream
             | LogOp::Manifest
+            | LogOp::Arrival
             | LogOp::RunMetadata
             | LogOp::RunClaimLease
             | LogOp::ListRunIds
+            | LogOp::ListActiveRunIds
+            | LogOp::FindRunByClaimLease
             | LogOp::Identity,
         )
         | WorkOp::Origin(OriginOp::RunOriginHost)
@@ -99,6 +103,7 @@ pub(crate) fn is_write_op(op: &WorkOp) -> bool {
         )
         | WorkOp::Entry(
             EntryOp::ListQueue
+            | EntryOp::ListActiveQueue
             | EntryOp::QueueEntry
             | EntryOp::ClaimGeneration
             | EntryOp::ClaimLease

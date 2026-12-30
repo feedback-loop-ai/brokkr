@@ -365,7 +365,7 @@ fn plant_crashed_probe(engine: &mut Engine, home: &Path) {
             &observed,
         )
         .unwrap();
-    drop(engine.held.take());
+    drop(engine.attempt.held.take());
     let at = reservation_path(home, &engine.workdir(), &engine.run_id);
     let mut sealed: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
     let reserved = sealed["attempts"]

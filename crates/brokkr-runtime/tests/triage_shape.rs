@@ -3,7 +3,10 @@
 use std::path::{Path, PathBuf};
 
 use brokkr_core::policy::{Outcome, STRATEGIES};
-use brokkr_runtime::{Bundle, CompileError, ENGINE_VERSION};
+use brokkr_runtime::bundle::Aggregate;
+use brokkr_runtime::{
+    Bundle, CompileError, Invocation, Library, SeatBody, StepBody, ENGINE_VERSION,
+};
 use serde_json::json;
 
 fn workspace() -> PathBuf {
@@ -23,6 +26,164 @@ fn compile(path: &Path) -> Bundle {
 
 fn triage() -> Bundle {
     compile(&workspace().join("recipes/triage"))
+}
+
+fn commission() -> Bundle {
+    compile(&workspace().join("recipes/commission"))
+}
+
+#[test]
+fn commission_routes_every_class_through_specification_and_approval() {
+    let bundle = commission();
+    let machine = &bundle.machine;
+    assert_eq!(machine.initial, "triage");
+    let full = [
+        "specify",
+        "clarify",
+        "design",
+        "tasks",
+        "analyze",
+        "implement",
+    ];
+    for (strategy, route) in [
+        ("chore", &["specify", "implement"][..]),
+        ("feature", &["specify", "clarify", "implement"][..]),
+        ("design", &full[..]),
+        ("engine", &full[..]),
+    ] {
+        let inputs = json!({"strategy": strategy});
+        let mut phase = "triage";
+        let mut result = strategy;
+        for &expected in route {
+            let Outcome::Ruling { next_phase, .. } =
+                machine.evaluate(phase, result, inputs.as_object().unwrap())
+            else {
+                panic!("{strategy}: {phase}/{result} must advance");
+            };
+            assert_eq!(next_phase, expected, "{strategy}: {phase}/{result}");
+            phase = expected;
+            result = match phase {
+                "clarify" => "clear",
+                "analyze" => "consistent",
+                _ => "drafted",
+            };
+        }
+    }
+    assert!(matches!(
+        machine.evaluate("triage", "escalate", &Default::default()),
+        Outcome::Park { rule_id, .. } if rule_id == "TRIAGE-ESCALATE"
+    ));
+    assert_eq!(
+        bundle.manifest["approvals"]["gates"],
+        json!({"implement": {"action": "gate-clearance", "risk_tier": "medium", "required_approvals": 1}})
+    );
+}
+
+#[test]
+fn commission_short_routes_implement_the_named_change_without_a_task_breakdown() {
+    let bundle = commission();
+    let SeatBody::Select { cases, .. } = &bundle.seats["implement"].body else {
+        panic!("implement must select by strategy");
+    };
+    let dialect = &bundle.dialect_prompts["implement"];
+    assert!(dialect.contains("tasks.md"));
+    assert!(dialect.contains("openspec\",\"archive"));
+    for strategy in ["chore", "feature"] {
+        let SeatBody::Invocation(Invocation::Single { role_path, .. }) = &cases[strategy] else {
+            panic!("{strategy}: expected a single implementer");
+        };
+        let charter = std::fs::read_to_string(role_path).unwrap();
+        let instructions = charter.split_whitespace().collect::<Vec<_>>().join(" ");
+        for clause in [
+            "context.results.specify.inputs.change",
+            "skip the dialect's task instructions",
+            "reopen it with `git mv` before amending it",
+            "run the dialect's archive operation last",
+        ] {
+            assert!(
+                instructions.contains(clause),
+                "{strategy}: missing {clause}"
+            );
+        }
+    }
+}
+
+#[test]
+fn commission_review_checks_the_spec_and_bounds_its_return() {
+    let bundle = commission();
+    let library = Library::load(&workspace().join("agents")).unwrap();
+    let security = library.agent("review-security").unwrap();
+    let hold = "security-hold".to_owned();
+    assert!(security.results.as_ref().unwrap().contains(&hold));
+    let review = &bundle.seats["review"];
+    assert!(review.results.contains(&hold));
+    let SeatBody::Select { cases, .. } = &review.body else {
+        panic!("review must select by strategy");
+    };
+    for (strategy, case) in cases {
+        let (members, aggregate) = match case {
+            SeatBody::Invocation(Invocation::Panel { members, aggregate }) => (members, aggregate),
+            SeatBody::Sequence { steps } => {
+                assert!(
+                    steps[0].hard_results.contains(&hold),
+                    "{strategy}: positions must stop on a hold"
+                );
+                let StepBody::Invocation(Invocation::Panel { members, aggregate }) = &steps[0].body
+                else {
+                    panic!("{strategy}: positions must be a panel");
+                };
+                (members, aggregate)
+            }
+            _ => panic!("{strategy}: expected a review panel"),
+        };
+        assert_eq!(*aggregate, Aggregate::ReviewPanel);
+        assert!(
+            members
+                .iter()
+                .any(|m| m.name == "security" && m.role_path == security.charter),
+            "{strategy}: no security reviewer admitting security-hold"
+        );
+        let inputs = json!({"strategy": strategy, "spec_defect": true});
+        assert!(
+            matches!(
+                bundle.machine.evaluate("review", &hold, inputs.as_object().unwrap()),
+                Outcome::Ruling { rule_id, next_phase, severity, .. }
+                    if rule_id == "REVIEW-SECURITY-HOLD" && next_phase == "stop" && severity == "hard"
+            ),
+            "{strategy}: security-hold must stop even with a spec defect"
+        );
+        let spec = members
+            .iter()
+            .find(|m| m.name == "spec-compliance")
+            .unwrap();
+        assert!(spec
+            .role_path
+            .ends_with("charters/review-spec-compliance.md"));
+
+        for result in ["clean", "residual"] {
+            let evaluate = |visits| {
+                let inputs =
+                    json!({"strategy": strategy, "spec_defect": true, "visits_specify": visits});
+                bundle
+                    .machine
+                    .evaluate("review", result, inputs.as_object().unwrap())
+            };
+            assert!(
+                matches!(
+                    evaluate(2),
+                    Outcome::Ruling { next_phase, .. } if next_phase == "specify"
+                ),
+                "{strategy}/{result} must return to specify"
+            );
+            assert!(
+                matches!(
+                    evaluate(3),
+                    Outcome::Park { rule_id, .. } if rule_id.ends_with("SPEC-DEFECT-EXHAUSTED")
+                ),
+                "{strategy}/{result} must park at the limit"
+            );
+        }
+    }
 }
 
 #[test]

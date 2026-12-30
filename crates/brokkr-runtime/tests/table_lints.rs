@@ -265,6 +265,7 @@ fn the_unruled_valuations_are_pinned_per_table() {
         ("recipes/self", (48, 0)),
         ("recipes/verify", (16, 0)),
         ("recipes/brokkr-fast", (47, 0)),
+        ("recipes/commission", (281, 0)),
         ("recipes/fast", (47, 0)),
         ("recipes/landing", (49, 0)),
         ("recipes/night-shift", (1073, 0)),
@@ -364,7 +365,7 @@ fn a_residual_rated_none_is_ruled_by_its_named_rule() {
     assert_eq!(ruled.remove("recipes/preflight"), Some(preflight));
     assert_eq!(ruled.remove("recipes/verify"), Some(verify));
     let delivery: BTreeSet<&str> = ruled.keys().map(String::as_str).collect();
-    assert_eq!(delivery.len(), 15, "{delivery:?}");
+    assert_eq!(delivery.len(), 16, "{delivery:?}");
     for (label, outcome) in ruled {
         assert_eq!(outcome, fast, "{label}");
     }
@@ -415,7 +416,7 @@ fn a_blocked_implementer_is_ruled_by_what_blocked_it() {
         }
         blocking.insert(t.label);
     }
-    assert_eq!(blocking.len(), 15, "{blocking:?}");
+    assert_eq!(blocking.len(), 16, "{blocking:?}");
 }
 
 /// The compiler's refusal, on a shipped table: `recipes/self` without its
@@ -817,7 +818,12 @@ fn the_stated_properties_hold_on_every_shipped_table() {
             residual_parked_at_third.push(t.label.clone());
         }
     }
-    let triage_family = ["recipes/gpt-flash", "recipes/night-shift", "recipes/triage"];
+    let triage_family = [
+        "recipes/commission",
+        "recipes/gpt-flash",
+        "recipes/night-shift",
+        "recipes/triage",
+    ];
     assert_eq!(clean_parked_at_third, triage_family);
     assert_eq!(clean_parked_in_sweep, triage_family);
     assert_eq!(residual_parked_at_third, triage_family);
@@ -928,11 +934,16 @@ fn triage_refusals(
         &["chore"]
     };
     let mut refused = delivery_refusals(implement);
+    let work = if recipe == "commission" {
+        "specify"
+    } else {
+        "implement"
+    };
     refused.extend([
         (
             "triage",
             EntryRefusal::ForwardWork {
-                work: "implement".into(),
+                work: work.into(),
                 rule: "TRIAGE-CHORE".into(),
             },
         ),
@@ -951,22 +962,15 @@ fn triage_refusals(
             work_refusal(&["chore", "positions", "correctness"], true),
         )
     } else {
+        let (seat, rule) = if recipe == "night-shift" {
+            ("review", "VERIFY-PASS")
+        } else {
+            ("implement", "VERIFY-FAIL")
+        };
         (
             EntryRefusal::NeedsStrategy {
-                seat: if recipe == "triage" {
-                    "implement"
-                } else {
-                    "review"
-                }
-                .into(),
-                reached_by: Some(
-                    if recipe == "triage" {
-                        "VERIFY-FAIL"
-                    } else {
-                        "VERIFY-PASS"
-                    }
-                    .into(),
-                ),
+                seat: seat.into(),
+                reached_by: Some(rule.into()),
             },
             EntryRefusal::NeedsStrategy {
                 seat: "review".into(),
@@ -1021,6 +1025,7 @@ fn admitted_gate_entries_are_derived_from_each_shipped_recipe() {
         ),
         research("research", "research"),
         research("research-dsh", "researcher"),
+        (vec!["commission"], vec![], triage_refusals("commission")),
         (vec!["triage"], vec![], triage_refusals("triage")),
         (vec!["night-shift"], vec![], triage_refusals("night-shift")),
         (vec!["gpt-flash"], vec![], triage_refusals("gpt-flash")),

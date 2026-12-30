@@ -21,8 +21,8 @@ pub enum SpecRefusal {
     /// The object names `boundary`, which only a realm declares.
     #[error("hands names 'boundary'; {BOUNDARY_IS_THE_REALMS}")]
     Boundary,
-    /// The object names a key outside `kind`, `network`, `binds` and `max_cpus`.
-    #[error("hands has unknown key '{key}'; known: kind, network, binds, max_cpus")]
+    /// The object names a key outside `kind`, `network`, `binds`, `max_cpus` and `egress`.
+    #[error("hands has unknown key '{key}'; known: kind, network, binds, max_cpus, egress")]
     UnknownKey { key: String },
     /// The object's `kind` is absent, not a string, or not `workspace`.
     #[error("hands.kind must be \"workspace\"")]
@@ -33,6 +33,10 @@ pub enum SpecRefusal {
     /// The object's `network` is present and not a boolean.
     #[error("hands.network must be a boolean, got {got}")]
     Network { got: String },
+    #[error("hands.egress requires hands.network=false")]
+    EgressNetwork,
+    #[error("invalid hands.egress: {cause}")]
+    Egress { cause: String },
     /// The object's `binds` is present and not an array.
     #[error("hands.binds must be an array")]
     BindsNotArray,

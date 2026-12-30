@@ -904,3 +904,29 @@ fn a_pi_session_file_names_its_exact_id_and_nothing_else() {
         assert_eq!(pi_session_file_id(refused), None, "{refused:?}");
     }
 }
+
+#[test]
+fn muse_session_id_requires_dated_uuid_session_locator() {
+    let id = "0193f5a0-0000-7000-8000-00000000b002";
+    assert_eq!(
+        muse_session_id(&format!("muse/sessions/2026/12/29/{id}/session.jsonl")),
+        Some(id)
+    );
+    for invalid in [
+        &format!("other/sessions/2026/12/29/{id}/session.jsonl"),
+        &format!("muse/sessions2026/12/29/{id}/session.jsonl"),
+        &format!("muse/sessions/202/12/29/{id}/session.jsonl"),
+        &format!("muse/sessions/20260/12/29/{id}/session.jsonl"),
+        &format!("muse/sessions/202a/12/29/{id}/session.jsonl"),
+        &format!("muse/sessions/2026/1/29/{id}/session.jsonl"),
+        &format!("muse/sessions/2026/1b/29/{id}/session.jsonl"),
+        &format!("muse/sessions/2026/12/9/{id}/session.jsonl"),
+        &format!("muse/sessions/2026/12/2c/{id}/session.jsonl"),
+        "muse/sessions/2026/12/29/not-a-uuid/session.jsonl",
+        &format!("muse/sessions/2026/12/29/{id}/other.jsonl"),
+        &format!("muse/sessions/2026/12/29/{id}/session.jsonl/extra"),
+        &format!("muse/sessions/2026/12/29/{id}"),
+    ] {
+        assert_eq!(muse_session_id(invalid), None, "{invalid}");
+    }
+}

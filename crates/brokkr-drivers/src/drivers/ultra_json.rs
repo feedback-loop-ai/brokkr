@@ -98,7 +98,7 @@ pub(crate) enum WalkViolation {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum SecretWalkError {
+pub enum SecretWalkError {
     #[error(
         "{owner}'s {route} credential field '{field}' is shorter than {MIN_STAGED_SECRET_BYTES} bytes and cannot be safely staged"
     )]

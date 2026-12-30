@@ -107,6 +107,18 @@ fn pi_row(index: usize) -> String {
     )
 }
 
+/// Committed run events in the Muse session envelope, alternating prompts and answers.
+fn muse_row(index: usize) -> String {
+    let (kind, field, text) = if index.is_multiple_of(2) {
+        ("started", "prompt", "question")
+    } else {
+        ("assistant_message_committed", "text", "answer")
+    };
+    format!(
+        r#"{{"schema_version":1,"stream":{{"kind":"session","id":"0199cccc-0000-7000-8000-000000000001"}},"sequence":{index},"payload_type":"runtime.session","payload":{{"kind":"run","event":{{"kind":"{kind}","{field}":"{text} {index}"}}}}}}"#
+    ) + "\n"
+}
+
 fn opencode_message(index: usize) -> String {
     format!(
         "{{\"info\":{{\"role\":\"user\"}},\"parts\":[{{\"type\":\"text\",\"text\":\"question {index}\"}}]}}"
@@ -129,6 +141,7 @@ fn source(kind: TranscriptKind) -> Vec<u8> {
             ",",
             "]}",
         ),
+        TranscriptKind::MuseSession => ("", muse_row, "", ""),
         TranscriptKind::QoderSession => ("", claude_row, "", ""),
         TranscriptKind::GrokSession => ("", grok_row, "", ""),
         TranscriptKind::None => panic!("the `None` kind names no transcript to measure"),
@@ -173,6 +186,14 @@ pub(crate) fn assert_within(kind: TranscriptKind) {
     drop(profiler);
     assert!(projection.unavailable.is_none(), "the source projects");
     assert!(!projection.turns.is_empty(), "the projection holds turns");
+    if kind == TranscriptKind::MuseSession {
+        use brokkr_view::transcript::{Block, Role};
+        assert_eq!(projection.skipped_lines, 0);
+        assert_eq!(projection.turns[0].role, Role::User);
+        assert_eq!(projection.turns[0].blocks, [Block::text("question 0")]);
+        assert_eq!(projection.turns[1].role, Role::Assistant);
+        assert_eq!(projection.turns[1].blocks, [Block::text("answer 1")]);
+    }
     let name = serde_json::to_value(kind).expect("a kind serializes");
     println!(
         "heap\t{}\t{peak}",

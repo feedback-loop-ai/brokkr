@@ -5789,7 +5789,7 @@ fn the_shipped_wager_harness_seats_its_typed_sandbox_narrowed_as_the_engines_own
 /// the engine does not compose (`--model`, `--effort`), the driver
 /// separator, or research-dsh's route-only `--patch` overlay. Every
 /// `bundle.json` and every file that authors a command is listed exactly,
-/// so the sweep is shown to have read them; the agent-backed `gpt-flash`,
+/// so the sweep is shown to have read them; the agent-backed `commission`, `gpt-flash`,
 /// `release` and `triage` author none, and no agent file does.
 #[test]
 fn no_shipped_driver_command_authors_a_capability_bearing_option() {
@@ -5842,6 +5842,7 @@ fn no_shipped_driver_command_authors_a_capability_bearing_option() {
     }
     let mut expected: std::collections::BTreeMap<String, Vec<String>> = [
         "recipes/brokkr-fast",
+        "recipes/commission",
         "recipes/fast",
         "recipes/gpt-flash",
         "recipes/landing",

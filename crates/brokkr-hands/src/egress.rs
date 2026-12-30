@@ -12,6 +12,8 @@
 //! sockets are cleanly shut down, joined, and removed on shutdown or drop.
 
 mod http;
+mod workspace;
+pub use workspace::WorkspaceProxyError;
 mod response;
 mod ssrf;
 mod tls;
@@ -19,7 +21,7 @@ mod tls;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tls_tests;
+pub(crate) mod tls_tests;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -51,6 +53,7 @@ use self::tls::{ActiveSocketGuard, ActiveSockets, ConnectionDeadline, UpstreamCo
 /// inside `--unshare-net` namespace boxes (zero direct-network exposure).
 pub const SANDBOX_EGRESS_SOCKET: &str = "/run/brokkr-egress.sock";
 
+pub(crate) const SOCKET_ENV: &str = "EGRESS_PROXY_SOCKET";
 const ACCEPT_RETRY: Duration = Duration::from_millis(10);
 const MAX_CONNECTION_DURATION: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
@@ -105,11 +108,22 @@ pub enum ProxyEndpoint {
     UnixSocket(PathBuf),
 }
 
+impl ProxyEndpoint {
+    fn unix_path(&self) -> Result<&std::path::Path, EgressProxyError> {
+        match self {
+            Self::UnixSocket(path) => Ok(path),
+            Self::LoopbackTcp(_) => Err(EgressProxyError::NotUnixEndpoint),
+        }
+    }
+}
+
 /// Snapshot of bounded, secret-redacted egress decisions observed by the proxy.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProxySummary {
     pub decisions: Vec<EgressDecision>,
     pub dropped_decisions: usize,
+    /// Pre-egress refusals and blocked reflections, even after the detail log fills.
+    pub denials: BTreeMap<EgressDenyReason, u64>,
 }
 
 /// Seat-side proxy and opaque-placeholder configuration derived from a running
@@ -142,9 +156,7 @@ impl SeatEgressConfig {
         if spec.network {
             return Err(EgressProxyError::DirectNetworkEnabled);
         }
-        let ProxyEndpoint::UnixSocket(host_socket) = &self.endpoint else {
-            return Err(EgressProxyError::NotUnixEndpoint);
-        };
+        let host_socket = self.endpoint.unix_path()?;
         Ok(vec![
             "--bind".to_string(),
             host_socket.to_string_lossy().into_owned(),
@@ -221,6 +233,7 @@ pub(crate) struct ResolvedCredential {
 struct DecisionLog {
     decisions: Vec<EgressDecision>,
     dropped: usize,
+    denials: BTreeMap<EgressDenyReason, u64>,
 }
 
 pub(crate) struct ProxyState {
@@ -261,6 +274,7 @@ impl ProxyState {
             log: Mutex::new(DecisionLog {
                 decisions: Vec::new(),
                 dropped: 0,
+                denials: BTreeMap::new(),
             }),
             active_connections: AtomicUsize::new(0),
         };
@@ -269,6 +283,16 @@ impl ProxyState {
 
     pub(crate) fn record(&self, decision: EgressDecision) {
         let mut guard = self.log.lock().expect("egress decision log lock");
+        // Keep the post-egress distinction in the detailed log while
+        // counting a refused reflection in durable denial evidence.
+        if let EgressDecision::Denied { reason, .. }
+        | EgressDecision::UpstreamFailedAfterEgress {
+            reason: reason @ EgressDenyReason::RawCredentialRejected,
+            ..
+        } = decision
+        {
+            *guard.denials.entry(reason).or_default() += 1;
+        }
         if guard.decisions.len() < self.config.max_decision_records {
             guard.decisions.push(decision);
         } else {
@@ -281,6 +305,7 @@ impl ProxyState {
         ProxySummary {
             decisions: guard.decisions.clone(),
             dropped_decisions: guard.dropped,
+            denials: guard.denials.clone(),
         }
     }
 }
@@ -410,10 +435,7 @@ impl EgressProxy {
                 env.push(("no_proxy".to_string(), String::new()));
             }
             ProxyEndpoint::UnixSocket(_) => {
-                env.push((
-                    "EGRESS_PROXY_SOCKET".to_string(),
-                    SANDBOX_EGRESS_SOCKET.to_string(),
-                ));
+                env.push((SOCKET_ENV.to_string(), SANDBOX_EGRESS_SOCKET.to_string()));
             }
         }
         for (secret_name, placeholder) in &self.placeholders {
@@ -597,6 +619,9 @@ fn resolve_secret_index(
     secret_name: &str,
     secrets: &[BoundSecret],
 ) -> Result<usize, EgressProxyError> {
+    if secret::denylisted(secret_name) {
+        return Err(EgressPolicyError::ReservedSecretName.into());
+    }
     secret::resolve_egress_secret_index(secret_name, secrets).map_err(|err| match err {
         EgressSecretError::Missing => EgressProxyError::MissingSecret {
             secret_name: secret_name.to_string(),

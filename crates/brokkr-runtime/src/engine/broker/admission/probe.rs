@@ -34,7 +34,7 @@ impl Engine {
         &mut self,
         events: &[EventEnvelope],
         [attempt, site]: [&str; 2],
-        target: (ExecutableBody<'_>, bool),
+        (body, gate): (ExecutableBody<'_>, bool),
         selection: &Selection,
         (began, bound): (Instant, Duration),
         observed: &Observed,
@@ -48,8 +48,8 @@ impl Engine {
         let (deadline, spelled, root) = observed_coordination(observed, (began, bound));
         self.admitted_in(
             (spelled, &root),
-            [attempt, site],
-            target,
+            ClaimSite { attempt, site },
+            Target { body, gate },
             selection,
             deadline,
         )
@@ -76,21 +76,20 @@ impl Engine {
     pub(super) fn admitted_in(
         &mut self,
         (home, root): Coordination<'_>,
-        [attempt, site]: [&str; 2],
-        target: (ExecutableBody<'_>, bool),
+        site: ClaimSite<'_>,
+        target: Target<'_>,
         selection: &Selection,
         deadline: Instant,
     ) -> Result<Admission, Unadmitted> {
-        self.reach = Authored::default();
-        self.private_git = None;
-        let (claim, private_git) =
-            self.claim_with_git(&home, [attempt, site], target, selection)?;
-        self.reach = claim.authored.clone();
+        self.attempt.reach = Authored::default();
+        self.attempt.private_git = None;
+        let (claim, private_git) = self.claim_with_git(&home, site, target, selection)?;
+        self.attempt.reach = claim.authored.clone();
         let admitted = match coordinated(root(), &claim) {
             Ok(Some(root)) => admit(&Arc::new(root), &claim, deadline),
             Ok(None) => match records_unopened(&claim, &home, deadline) {
                 Ok(()) => {
-                    self.private_git = private_git;
+                    self.attempt.private_git = private_git;
                     return Ok(self.unreserved());
                 }
                 Err(unknown) => Err(unknown.into()),
@@ -98,8 +97,8 @@ impl Engine {
             Err(unknown) => Err(unknown.into()),
         };
         let held = admitted?;
-        self.held = Some(held);
-        self.private_git = private_git;
+        self.attempt.held = Some(held);
+        self.attempt.private_git = private_git;
         Ok(Admission::Leased)
     }
 
@@ -110,7 +109,7 @@ impl Engine {
     /// journal marker either: the seat-record fence (decision 0034) refuses a
     /// checkpoint before the driver, which would lose the attempt.
     fn unreserved(&mut self) -> Admission {
-        self.held = None;
+        self.attempt.held = None;
         Admission::Unreserved
     }
 }

@@ -1479,8 +1479,15 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
             &measured,
             lookup
         ));
+        assert!(!rejoins_declared_root_by(
+            DeclaredRootRejoin::Closed,
+            Some(driver),
+            standing,
+            &measured,
+            lookup
+        ));
         assert!(!rejoins_declared_root(
-            Some(AdapterKind::Muse),
+            Some(AdapterKind::Vibe),
             standing,
             &measured,
             lookup
@@ -1516,45 +1523,57 @@ fn keyed_root_offers_use_the_driver_descriptor_standing() {
 }
 
 #[test]
-fn qoder_root_is_offerable_at_its_two_kept_standings_only() {
-    use brokkr_core::seat::QODER_TRANSCRIPT_KIND;
-    let argv = argv(&["{brokkr}", "driver", "qoder", "--"]);
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../docs/examples/adapters/qoder.json");
-    let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some("qoder"), &argv);
-    let unboxed = Some(Standing {
-        boundary: "not applicable",
-        hands: "none",
-    });
-    let boxed = Some(Standing {
-        boundary: "namespace",
-        hands: "boxed",
-    });
-    assert!(loaded.declares(Member::Transcript, QODER_TRANSCRIPT_KIND));
-    assert!(loaded.declares(Member::RootSession, QODER_TRANSCRIPT_KIND));
-    for standing in [unboxed, boxed] {
-        assert!(loaded.rejoins(QODER_TRANSCRIPT_KIND, standing));
-        assert!(loaded.keeps_sessions_in_engine_tree(standing));
-    }
-    for wrong in [
-        None,
-        Some(Standing {
-            boundary: "not applicable",
-            hands: "boxed",
-        }),
-        Some(Standing {
-            boundary: "namespace",
-            hands: "none",
-        }),
+fn qoder_and_vibe_roots_are_offerable_at_their_two_kept_standings_only() {
+    use brokkr_core::seat::{QODER_TRANSCRIPT_KIND, VIBE_TRANSCRIPT_KIND};
+    for (provider, kind, example) in [
+        (
+            "qoder",
+            QODER_TRANSCRIPT_KIND,
+            "../../docs/examples/adapters/qoder.json",
+        ),
+        (
+            "vibe",
+            VIBE_TRANSCRIPT_KIND,
+            "../../docs/examples/adapters/vibe.json",
+        ),
     ] {
-        assert!(!loaded.rejoins(QODER_TRANSCRIPT_KIND, wrong));
-        assert!(!loaded.keeps_sessions_in_engine_tree(wrong));
+        let argv = argv(&["{brokkr}", "driver", provider, "--"]);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(example);
+        let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let loaded = loaded_from(std::slice::from_ref(&example)).seat(Some(provider), &argv);
+        let unboxed = Some(Standing {
+            boundary: "not applicable",
+            hands: "none",
+        });
+        let boxed = Some(Standing {
+            boundary: "namespace",
+            hands: "boxed",
+        });
+        assert!(loaded.declares(Member::Transcript, kind));
+        assert!(loaded.declares(Member::RootSession, kind));
+        for standing in [unboxed, boxed] {
+            assert!(loaded.rejoins(kind, standing));
+            assert!(loaded.keeps_sessions_in_engine_tree(standing));
+        }
+        for wrong in [
+            None,
+            Some(Standing {
+                boundary: "not applicable",
+                hands: "boxed",
+            }),
+            Some(Standing {
+                boundary: "namespace",
+                hands: "none",
+            }),
+        ] {
+            assert!(!loaded.rejoins(kind, wrong));
+            assert!(!loaded.keeps_sessions_in_engine_tree(wrong));
+        }
     }
 }
 
 #[test]
-fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
+fn pi_root_requires_the_declared_print_shape_for_its_hands() {
     use brokkr_core::seat::PI_TRANSCRIPT_KIND;
     let argv = argv(&["{brokkr}", "driver", "pi", "--"]);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1575,14 +1594,13 @@ fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
     });
     assert!(!loaded.keeps_sessions_in_engine_tree(wrong_boundary));
     assert!(!loaded.rejoins(PI_TRANSCRIPT_KIND, None));
-    for boundary in ["namespace", "not applicable"] {
-        assert!(!loaded.rejoins(
-            PI_TRANSCRIPT_KIND,
-            Some(Standing {
-                boundary,
-                hands: "boxed"
-            })
-        ));
+    for (boundary, allowed) in [("namespace", true), ("not applicable", false)] {
+        let standing = Some(Standing {
+            boundary,
+            hands: "boxed",
+        });
+        assert_eq!(loaded.rejoins(PI_TRANSCRIPT_KIND, standing), allowed);
+        assert_eq!(loaded.keeps_sessions_in_engine_tree(standing), allowed);
     }
     let mut renamed = example;
     let shape = renamed["resume"]
@@ -1591,14 +1609,14 @@ fn pi_root_is_offerable_only_with_the_declared_unboxed_print_shape() {
         .remove("print-work-site")
         .unwrap();
     renamed["resume"]["other"] = shape;
-    renamed["record_kinds"]["resume_shape"] = json!(["other"]);
+    renamed["record_kinds"]["resume_shape"][0] = json!("other");
     renamed["mcp"]["shapes"][2]["invocation"]["resume"] = json!("other");
     let renamed = loaded_from(&[renamed]).seat(Some("pi"), &argv);
     assert!(!renamed.rejoins(PI_TRANSCRIPT_KIND, unboxed));
 }
 
 #[test]
-fn opencode_only_offers_the_declared_unboxed_work_site_root() {
+fn opencode_offers_both_declared_work_site_standings() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../docs/examples/adapters/opencode.json");
     let example: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
@@ -1613,7 +1631,14 @@ fn opencode_only_offers_the_declared_unboxed_work_site_root() {
         hands: "boxed",
     });
     assert!(kinds.rejoins("opencode-session", unboxed));
-    assert!(!kinds.rejoins("opencode-session", namespace));
+    assert!(kinds.rejoins("opencode-session", namespace));
+    assert!(!kinds.rejoins(
+        "opencode-session",
+        Some(Standing {
+            boundary: "seatbelt",
+            hands: "boxed",
+        })
+    ));
     assert!(!kinds.rejoins("opencode-session", None));
     assert!(!kinds.rejoins_by_legacy(unboxed));
     assert_eq!(
@@ -1623,7 +1648,7 @@ fn opencode_only_offers_the_declared_unboxed_work_site_root() {
 }
 
 #[test]
-fn grok_root_is_offerable_at_its_unboxed_kept_standing_only() {
+fn grok_root_is_offerable_at_both_kept_standings() {
     use brokkr_core::seat::GROK_TRANSCRIPT_KIND;
     let argv = argv(&["{brokkr}", "driver", "grok", "--"]);
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -1639,8 +1664,8 @@ fn grok_root_is_offerable_at_its_unboxed_kept_standing_only() {
         hands: "boxed",
     };
     assert!(loaded.keeps_sessions_in_engine_tree(Some(unboxed)));
-    assert!(!loaded.keeps_sessions_in_engine_tree(Some(boxed)));
+    assert!(loaded.keeps_sessions_in_engine_tree(Some(boxed)));
     assert!(loaded.rejoins(GROK_TRANSCRIPT_KIND, Some(unboxed)));
-    assert!(!loaded.rejoins(GROK_TRANSCRIPT_KIND, Some(boxed)));
+    assert!(loaded.rejoins(GROK_TRANSCRIPT_KIND, Some(boxed)));
     assert!(!loaded.rejoins_by_legacy(Some(unboxed)));
 }

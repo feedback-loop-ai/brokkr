@@ -291,7 +291,7 @@ fn a_protected_result_without_one_consistent_checked_head_refuses_at_decide() {
         ),
     ];
     // Process memory names another head: decide never reads it.
-    engine.spans.checked = Some(Observed {
+    engine.attempt.spans.checked = Some(Observed {
         effect_id: "review".into(),
         head: Some(other.into()),
     });

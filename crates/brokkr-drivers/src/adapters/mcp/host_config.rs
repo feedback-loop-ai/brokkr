@@ -112,12 +112,24 @@ pub(crate) fn create_ultra_stage_dir(
     input: &Value,
     prefix: &str,
 ) -> Result<UltraStageDir, StageRootError> {
+    create_stage_dir(workdir, input, prefix, None)
+}
+
+/// A bound launch must stay below its engine-owned root. Never fall back
+/// to an unregistered directory if that root cannot be used.
+pub(crate) fn create_stage_dir(
+    workdir: &str,
+    input: &Value,
+    prefix: &str,
+    bound: Option<&Path>,
+) -> Result<UltraStageDir, StageRootError> {
     let mut before_create = |_: &Path| {};
     let mut after_stage_mkdir = |_: &OwnedFd, _: &OsStr| {};
     create_ultra_stage_dir_with(
         workdir,
         input,
         prefix,
+        bound,
         StageHooks {
             before_create: &mut before_create,
             after_stage_mkdir: &mut after_stage_mkdir,
@@ -130,10 +142,28 @@ fn create_ultra_stage_dir_with(
     workdir: &str,
     input: &Value,
     prefix: &str,
+    bound: Option<&Path>,
     mut hooks: StageHooks<'_>,
 ) -> Result<UltraStageDir, StageRootError> {
     let workdir_path = workdir_or_dot(workdir);
     let reach = sealed_reach(input);
+    if let Some(parent) = bound {
+        let check = |path: &Path| check_stage_root(path, workdir_path, input, &reach, None);
+        check(parent)?;
+        return create_stage_in(
+            &open_dir_nofollow(parent)?,
+            prefix,
+            &mut hooks,
+            &|resolved| {
+                if resolved.parent() != Some(parent) {
+                    return Err(StageRootError::StageDirReplaced {
+                        path: resolved.to_owned(),
+                    });
+                }
+                check(resolved)
+            },
+        );
+    }
     let (parent_fd, fallback_scratch) = match open_scratch_root(
         scratch_dir(input),
         workdir_path,

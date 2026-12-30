@@ -12,10 +12,10 @@
 //! graph cannot (ruling 9): `brokkr-hands` depends on this crate but reads
 //! no `native_controls`, nor does a primitive below it here.
 //!
-//! The scan is closed: every top-level module of the two crates is listed in
-//! exactly one of the two sets, this crate's root is `lib.rs` alone and the
-//! hands' root is read as the hands', every other module is every `.rs` file
-//! under its path, tests included, and a use is either a `use` statement
+//! The scan is closed: every top-level module name is listed once. Names
+//! shared by the two crates are scanned in both, under each crate's rules.
+//! Each root is `lib.rs` alone, every other module is every `.rs` file under
+//! its path, tests included, and a use is either a `use` statement
 //! whose tree names a module as the first segment of any path it spells
 //! (`use crate::adapters::x`, `use crate::oneshot as o`,
 //! `use crate::{adapters}`, `use crate::{secret, fake::run}`,
@@ -28,13 +28,16 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The modules of `brokkr-protocol`, by their path under `src/`: the crate
-/// root, the wire and the two documents it carries (a seat's input and a
+/// Each crate has its own root and its own side of a remote turn (0186).
+/// A path such as `brokkr_protocol::turn` names no hands-only module.
+const SHARED: [&str; 2] = ["lib", "turn"];
+
+/// The remaining modules of `brokkr-protocol`, by their path under `src/`:
+/// the wire and the two documents it carries (a seat's input and a
 /// checkpoint), the transport, the capability grammar, the pure data it
 /// and the engine read, the primitives below them, and what the drivers' and
 /// the hands' suites read under the `test-support` feature.
-const PROTOCOL: [&str; 14] = [
-    "lib",
+const PROTOCOL: [&str; 13] = [
     "wire",
     "seat_input",
     "checkpoint",
@@ -50,7 +53,11 @@ const PROTOCOL: [&str; 14] = [
     "test_support",
 ];
 
-/// The modules `brokkr-hands` holds, by their path under its `src/`, none of
+fn protocol_modules() -> impl Iterator<Item = &'static str> {
+    SHARED.into_iter().chain(PROTOCOL)
+}
+
+/// The modules only `brokkr-hands` holds, by their path under `src/`, none of
 /// which comes back here.
 const HANDS: [&str; 6] = ["hands", "protected", "secret", "broker", "tree", "egress"];
 
@@ -107,7 +114,7 @@ fn named(name: &str) -> Option<&'static str> {
 /// hands, and neither the hands nor a primitive below the grammar reads it.
 fn refused(reader: &str, read: &str) -> bool {
     DRIVERS.contains(&read)
-        || (HANDS.contains(&read) && PROTOCOL.contains(&reader))
+        || (HANDS.contains(&read) && protocol_modules().any(|module| module == reader))
         || (read == GRAMMAR && (HANDS.contains(&reader) || BELOW.contains(&reader)))
 }
 
@@ -447,14 +454,13 @@ fn roots() -> (PathBuf, PathBuf) {
 #[test]
 fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
     let (protocol, hands) = roots();
-    // Each module beside its crate's `src/` and the reader it is judged as:
-    // itself, but for the hands' crate root, which is one of the hands'.
-    let stays = PROTOCOL.map(|module| (&protocol, module, module));
+    let stays = protocol_modules().map(|module| (&protocol, module, module));
     let moved = HANDS.map(|module| (&hands, module, module));
-    let modules = stays.into_iter().chain(moved);
+    // The hands' root and turn executor follow the same rules as `hands`.
+    let shared = SHARED.map(|module| (&hands, module, HANDS[0]));
     let mut read = 0;
     let mut refusals = Vec::new();
-    for (src, module, reader) in modules.chain([(&hands, "lib", HANDS[0])]) {
+    for (src, module, reader) in stays.chain(moved).chain(shared) {
         for file in sources(src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
@@ -486,15 +492,17 @@ fn every_top_level_module_is_listed_in_exactly_one_set() {
     let set = |modules: &[&str]| -> BTreeSet<String> {
         modules.iter().map(|module| module.to_string()).collect()
     };
-    let listed: Vec<&str> = PROTOCOL.into_iter().chain(HANDS).collect();
+    let listed: Vec<&str> = protocol_modules().chain(HANDS).collect();
     assert_eq!(listed.len(), set(&listed).len(), "a module is listed twice");
     let (protocol, hands) = roots();
     // No driver is in either set, so one written in either crate fails this.
     let mut stays = set(&PROTOCOL);
+    stays.extend(set(&SHARED));
     stays.insert("module_layers_tests".to_string());
     assert_eq!(written(&protocol), stays);
     let mut moved = set(&HANDS);
-    moved.extend(set(&["lib", "path_writes_tests"]));
+    moved.extend(set(&SHARED));
+    moved.insert("path_writes_tests".to_string());
     assert_eq!(written(&hands), moved);
 }
 
@@ -536,11 +544,11 @@ fn a_driver_is_refused_below_the_hands_to_the_protocol_and_the_grammar_beneath_i
             assert!(refused(reader, hands), "{reader} reads {hands}");
         }
     }
-    for reader in PROTOCOL.into_iter().chain(HANDS) {
+    for reader in protocol_modules().chain(HANDS) {
         for driver in DRIVERS {
             assert!(refused(reader, driver), "{reader} reads {driver}");
         }
-        let stays = PROTOCOL.contains(&reader);
+        let stays = !HANDS.contains(&reader);
         for hands in HANDS {
             assert_eq!(refused(reader, hands), stays, "{reader} reads {hands}");
         }

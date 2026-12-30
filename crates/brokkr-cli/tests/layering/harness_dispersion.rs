@@ -129,6 +129,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
         &[
             "literal \"agy-conversation\"",
             "literal \"grok-session\"",
+            "literal \"muse-session\"",
             "literal \"opencode-session\"",
             "literal \"pi-session\"",
             "literal \"qoder-session\"",
@@ -173,18 +174,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
         &["literal \"dsh\""],
     ),
     ("crates/brokkr-runtime/src/argv.rs", &["literal \"exec\""]),
-    (
-        "crates/brokkr-runtime/src/bundle.rs",
-        &[
-            "literal \"claude\"",
-            "literal \"codex\"",
-            "literal \"codex\"",
-            "literal \"codex\"",
-            "literal \"exec\"",
-            "literal \"exec\"",
-            "literal \"lanetally\"",
-        ],
-    ),
+    ("crates/brokkr-runtime/src/bundle.rs", &["literal \"exec\""]),
     (
         "crates/brokkr-runtime/src/bundle/capability_record.rs",
         &["literal \"exec\""],
@@ -196,6 +186,15 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     (
         "crates/brokkr-runtime/src/bundle/compose/folder.rs",
         &["literal \"exec\""],
+    ),
+    (
+        "crates/brokkr-runtime/src/bundle/local_tools.rs",
+        &[
+            "literal \"claude\"",
+            "literal \"codex\"",
+            "literal \"codex\"",
+            "literal \"lanetally\"",
+        ],
     ),
     (
         "crates/brokkr-runtime/src/bundle/model_policy.rs",
@@ -214,6 +213,14 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     (
         "crates/brokkr-runtime/src/bundle/sandbox.rs",
         &["literal \"codex\"", "literal \"codex\""],
+    ),
+    (
+        "crates/brokkr-runtime/src/bundle/sandbox_admission.rs",
+        &["literal \"codex\""],
+    ),
+    (
+        "crates/brokkr-runtime/src/bundle/site_policy.rs",
+        &["literal \"exec\""],
     ),
     (
         "crates/brokkr-runtime/src/capabilities.rs",
@@ -880,10 +887,12 @@ fn scanned_roots_filters_production_targets_and_sorts_deterministically() {
         src_path: root.join(rel),
     };
     let pkg = |name: &str, targets: Vec<Target>| Package {
+        description: None,
         id: name.to_string(),
         name: name.to_string(),
         version: "0.0.0".to_string(),
         source: None,
+        publish: None,
         dependencies: Vec::new(),
         targets,
         manifest_path: root.join("crates").join(name).join("Cargo.toml"),

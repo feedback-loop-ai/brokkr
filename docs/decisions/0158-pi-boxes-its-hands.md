@@ -55,3 +55,26 @@ exit zero and answer after the server silently failed to start.
    `adapters::mcp::boxed_hands` serves both boxed drivers.
    `adapters::mcp::private_config_dir` creates their private directories
    and `adapters::mcp::written` writes the shared MCP document.
+
+## Proposed addendum — 2026-12-29, boxed kept sessions (#1827)
+
+Status: proposed
+
+The [Linux pi 1.10.0 captures](../evidence/adapters/pi-cli-1-10.md)
+extend decisions 0157 and 0161 to boxed work sites. Amend rulings 2–4.
+Both unboxed and namespace-boxed rejoin require exactly 1.10.0 and
+their own measured, sealed shape. Bind the hands standing to the kept
+header. Decline a changed or unreadable identity and start cold under
+the current restrictions. Keep the exact file and header checks.
+Only the session store persists. Each turn stages its own agent
+directory, MCP configuration and any Ultra credential (decision 0166).
+Probes and visits without an engine home use `--no-session`.
+
+Pi omits an unchanged tool declaration on rejoin. The recorded warm
+turn requests and executes the workspace tool, while a failed server
+produces a removal and exit zero. Require the exact declaration on cold
+turns. On a confirmed rejoin without a declaration, require a workspace
+start before accepting an answer or completion. Refuse missing evidence,
+a changed declaration or any foreign tool request, start or completion.
+A refused rejoin retracts its root under decision 0157. The boxed replay
+tests and the CLI's standard and Ultra launches exercise these rules.

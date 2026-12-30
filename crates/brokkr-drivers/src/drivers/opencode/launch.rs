@@ -18,13 +18,16 @@ use crate::drivers::durable_home::DurableHome;
 use crate::drivers::kept_rejoin::{Decline, Rule};
 use crate::drivers::{ArgvBuilder, LaunchContext};
 use crate::hands::SERVER_NAME;
+use crate::services::OpenCodeDatabase;
 
 use super::workspace_tool;
 
+mod hands;
 mod store;
+use hands::Hands;
 pub(crate) use store::Store;
 
-const VERSION: &str = "2.5.1";
+const VERSION: &str = "2.6.4";
 pub(crate) const INVOCATION_FLAGS: [&str; 2] = ["--standalone", "--print-logs"];
 pub(crate) const REJOIN: Rule = Rule::kept(
     AdapterKind::Opencode,
@@ -57,8 +60,6 @@ pub(crate) enum LaunchError {
     UltraCredential(#[from] super::auth::StageError),
     #[error(transparent)]
     StageRoot(#[from] mcp::StageRootError),
-    #[error("opencode cannot rejoin with boxed hands")]
-    BoxedResume,
     #[error("opencode cannot rejoin: the owned session store address differs")]
     Target,
     #[error("opencode could not open the kept session store: {0}")]
@@ -252,11 +253,6 @@ enum Local {
     Local,
 }
 
-enum Hands<'a> {
-    Native(Vec<&'a str>),
-    Boxed(Vec<String>),
-}
-
 #[derive(Serialize)]
 struct Provider<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -412,31 +408,39 @@ pub(crate) struct Plan {
     watched_secrets: Option<crate::drivers::secret_mask::AttemptSecrets>,
 }
 
-fn check_boxed_constraints(pin: &Pin, boxed: bool, has_session: bool) -> Result<(), LaunchError> {
-    if pin.is_ultra() && !boxed {
-        return Err(LaunchError::UltraUnboxed);
-    }
-    if boxed && has_session {
-        return Err(LaunchError::BoxedResume);
-    }
-    Ok(())
-}
-
 fn stage_ultra_secrets(
     ctx: &LaunchContext<'_>,
-    pin: &Pin,
     store: &Store,
     engine_path: &Path,
+    warm: bool,
 ) -> Result<Option<crate::drivers::secret_mask::AttemptSecrets>, LaunchError> {
-    if !pin.is_ultra() {
+    if !matches!(store.kind, store::Kind::Ultra) {
         return Ok(None);
     }
-    let secrets = super::auth::stage(store, engine_path)?;
-    ctx.secrets.watch_staged_database(
-        store.database(),
-        secrets,
-        super::auth::read_refreshed_secrets,
-    );
+    let service = ctx
+        .services
+        .opencode
+        .clone()
+        .ok_or(super::auth::StageError::MissingService)?;
+    let mode = if warm {
+        store.require_database().map_err(|_| {
+            super::auth::StageError::Write("invalid kept credential history".into())
+        })?;
+        OpenCodeDatabase::Warm
+    } else {
+        OpenCodeDatabase::Cold
+    };
+    let source = super::auth::operator_db()?;
+    let secrets = service.prepare(&source, engine_path, mode, &|| {
+        if !warm {
+            store.create_database()?;
+        }
+        Ok(store.database())
+    })?;
+    ctx.secrets
+        .watch_staged_database(store.database(), secrets, move |path| {
+            service.complete(path)
+        });
     Ok(Some(ctx.secrets.clone()))
 }
 
@@ -444,11 +448,12 @@ impl Plan {
     pub(crate) fn build(ctx: &LaunchContext<'_>, managed: &Path) -> Result<Self, LaunchError> {
         check_managed(managed)?;
         let pin = Pin::read(ctx)?;
-        let (hands, isolated) = planned_hands(ctx)?;
+        let (hands, isolated) = Hands::plan(ctx)?;
         let boxed = matches!(hands, Hands::Boxed(_));
-        check_boxed_constraints(&pin, boxed, ctx.session.is_some())?;
-        let (declared, durable) = declared_home(ctx, boxed)?;
-        let standing = REJOIN.assess(ctx.input, declared, isolated, durable.as_ref())?;
+        let kind = store::Kind::for_launch(boxed, &pin)?;
+        let (declared, durable) = declared_home(ctx)?;
+        let home = durable.as_ref();
+        let standing = REJOIN.assess(ctx.input, declared, isolated, home)?;
         let qualify = standing.is_ok();
         let directory = working_directory(ctx.workdir).map_err(LaunchError::Stage)?;
         let engine = stage(ctx, pin.is_ultra())?;
@@ -456,8 +461,8 @@ impl Plan {
             offered,
             store,
             decline,
-        } = choose_store(ctx, &directory, engine.path(), durable.as_ref(), standing)?;
-        let watched_secrets = stage_ultra_secrets(ctx, &pin, &store, engine.path())?;
+        } = choose_store(ctx, &directory, engine.path(), home, standing, kind)?;
+        let watched_secrets = stage_ultra_secrets(ctx, &store, engine.path(), offered.is_some())?;
         let mut env = configured_environment(engine.path(), &pin, hands, &store)?;
         if mcp::sealed_container(ctx.input).is_some() {
             let (key, value) = crate::hands::environment::seat_git_environment_for(&directory);
@@ -493,14 +498,21 @@ impl Plan {
         Ok(())
     }
 
-    pub(crate) fn decline_rejoin(&mut self, bin: &str, reason: Decline) -> Result<(), LaunchError> {
+    pub(crate) fn decline_rejoin(
+        &mut self,
+        ctx: &LaunchContext<'_>,
+        reason: Decline,
+    ) -> Result<(), LaunchError> {
+        let store = Store::cold(self.durable.as_ref(), self.engine.path(), self.store.kind)?;
+        let watched = stage_ultra_secrets(ctx, &store, self.engine.path(), false)?;
         self.offered = None;
         self.decline = Some(reason);
-        self.store = Store::cold(self.durable.as_ref(), self.engine.path())?;
+        self.watched_secrets = watched;
+        self.store = store;
         self.env
             .insert("OPENCODE_DB".into(), self.store.database().into());
         self.session = cold_session();
-        self.argv = argv(bin, &self.pin, &self.session);
+        self.argv = argv(ctx.bin, &self.pin, &self.session);
         Ok(())
     }
 }
@@ -513,11 +525,8 @@ impl Drop for Plan {
     }
 }
 
-fn declared_home(
-    ctx: &LaunchContext<'_>,
-    boxed: bool,
-) -> Result<(bool, Option<DurableHome>), LaunchError> {
-    let declared = !boxed && DeclaredTranscriptKind::read_from(ctx.input)? == Some(REJOIN.kind);
+fn declared_home(ctx: &LaunchContext<'_>) -> Result<(bool, Option<DurableHome>), LaunchError> {
+    let declared = DeclaredTranscriptKind::read_from(ctx.input)? == Some(REJOIN.kind);
     let home = ctx.input.get(KEPT_SESSION_HOME).filter(|_| declared);
     let durable = home
         .map(|home| {
@@ -540,12 +549,13 @@ fn choose_store(
     engine: &Path,
     durable: Option<&DurableHome>,
     standing: Result<&DurableHome, Decline>,
+    kind: store::Kind,
 ) -> Result<StoreChoice, LaunchError> {
     if let Some(home) = durable {
         home.check_site_for_launch(LaunchError::KeptSite)?;
     }
     let decline = match ctx.session {
-        Some(id) => match rejoin(ctx, id, directory, standing) {
+        Some(id) => match rejoin(ctx, id, directory, standing, kind) {
             Ok(store) => {
                 return Ok(StoreChoice {
                     offered: Some(id.to_owned()),
@@ -559,7 +569,7 @@ fn choose_store(
     };
     Ok(StoreChoice {
         offered: None,
-        store: Store::cold(durable, engine)?,
+        store: Store::cold(durable, engine, kind)?,
         decline,
     })
 }
@@ -569,9 +579,10 @@ fn rejoin(
     id: &str,
     directory: &Path,
     standing: Result<&DurableHome, Decline>,
+    kind: store::Kind,
 ) -> Result<Store, Decline> {
     let durable = REJOIN.offer(ctx.input, standing)?;
-    let store = Store::rejoin(ctx, id, durable).map_err(Decline::instance_changed)?;
+    let store = Store::rejoin(ctx, id, durable, kind).map_err(Decline::instance_changed)?;
     let kept = adapters::opencode::kept_directory(&store, id).map_err(Decline::instance_changed)?;
     if kept != directory {
         return Err(Decline::Directory {
@@ -594,20 +605,6 @@ fn argv(bin: &str, pin: &Pin, session: &str) -> Vec<String> {
         .arg(format!("{}#{}", pin.model, pin.effort))
         .args(["-s", session])
         .build()
-}
-
-fn planned_hands<'a>(ctx: &LaunchContext<'a>) -> Result<(Hands<'a>, bool), LaunchError> {
-    let edge = mcp::Edge::new(ctx.input);
-    let isolated = check_composition(ctx, &edge)?;
-    let grants = bash_grants(&ctx.seat.passthrough)?;
-    let hands = match mcp::boxed_hands("opencode", &edge, &isolated, ctx.workdir)? {
-        Some((program, args)) => Hands::Boxed(ArgvBuilder::new(program).args(args).build()),
-        None => Hands::Native(grants),
-    };
-    Ok((
-        hands,
-        isolated.resumes_sealed("opencode", REJOIN.standing.1),
-    ))
 }
 
 fn check_composition(
@@ -836,6 +833,7 @@ fn environment(
         ("TMPDIR", root.join("tmp").into()),
         ("OPENCODE_MODELS_PATH", root.join("catalog.json").into()),
         ("OPENCODE_DISABLE_PROJECT_CONFIG", "1".into()),
+        ("OPENCODE_DISABLE_DEFAULT_PLUGINS", "1".into()),
         ("OPENCODE_DISABLE_CLAUDE_CODE", "1".into()),
         ("OPENCODE_DISABLE_AUTOUPDATE", "1".into()),
         ("OPENCODE_DISABLE_FREE_MODELS", "1".into()),

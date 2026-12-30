@@ -1,0 +1,1 @@
+pi -p --mode json --session-dir /lab/pi/kept_sessions --session-id 22222222-3333-4444-8555-666666666666 --agent-dir /lab/pi/agent2 --no-approve --no-extensions -e builtin:mcp --no-builtin-tools --no-skills --no-prompt-templates --no-themes --offline --model deepseek/deepseek-flash --thinking high -- Turn 2 boxed rejoin

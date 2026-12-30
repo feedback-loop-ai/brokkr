@@ -225,8 +225,125 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
     // 3. Rebuild projections, verify JSONB columns, cooldown catch-up, and export/import round-trip.
     verify_live_rebuild_and_cooldowns(&cfg, &journal);
     verify_live_export_import_canonical(&base_cfg, &journal, &manifest);
+    verify_live_fleet_waits(&base_cfg);
     verify_live_skip_locked_and_unified(&cfg, journal.coordination());
     verify_live_advisory_lock_liveness(&cfg, journal.coordination());
+}
+
+/// Exercise the production SQL, including damaged canonical text beside
+/// a still valid JSONB index and non-object payloads containing "waits".
+fn verify_live_fleet_waits(base: &PgConfig) {
+    use brokkr_store::ports::{folded_run, KeptAsk, KeptRow};
+
+    let (_guard, cfg) = OwnedSchemaGuard::create(base, "fleet");
+    let store = PgStore::connect(&cfg).unwrap();
+    let feature = format!("title\n{}", "x".repeat(65_537));
+    let waits = json!([{"provider":"claude","route":"anthropic","words":"busy",
+        "seconds":18000,"until":"2026-01-02T05:00:00Z","rounds":1}]);
+    let mut ids = Vec::new();
+    for (id, rejected) in [
+        ("waiting", None),
+        ("damaged", None),
+        ("missing", None),
+        ("compact", None),
+        ("exponent", None),
+        ("plain", None),
+        ("array", Some(json!(["waits"]))),
+        ("string", Some(json!("waits"))),
+        ("null", Some(json!({"waits": null}))),
+    ] {
+        let ts = "2026-01-02T00:00:00Z";
+        let (manifest, _, mut start) = build_live_migration_fixture(id, &feature, ts);
+        start.payload["initial_phase"] = "implement".into();
+        if id != "plain" {
+            start.payload["waits"] = match id {
+                // Compact JSON fits in 16 KiB, JSONB separator spaces push it over.
+                "compact" => json!(vec![&waits[0]; 139]),
+                "exponent" => {
+                    let mut exponent = waits.clone();
+                    exponent[0]["rounds"] = json!(1e18);
+                    exponent
+                }
+                _ => waits.clone(),
+            };
+            start.payload["refused"] = json!({"note":feature});
+        }
+        start.correlation_id = feature.clone();
+        start.causation_id = Some(feature.clone());
+        let mut events = vec![start.sealed()];
+        if let Some(payload) = rejected {
+            events.push(
+                NewEvent {
+                    event_type: EventType::OperatorRejected,
+                    payload,
+                    causation_id: None,
+                    attempt_id: None,
+                    ts,
+                }
+                .seal(id, 2, format!("reject-{id}"), &events[0].event_hash),
+            );
+        }
+        let manifest = serde_json::from_str(&manifest).unwrap();
+        store.import_run_stream(id, &manifest, &events).unwrap();
+        store.keep_run(&folded_run(&store, id).unwrap()).unwrap();
+        ids.push(id.to_owned());
+    }
+    PgClient::connect(&cfg)
+        .unwrap()
+        .query(
+            r#"UPDATE brokkr_events SET envelope_json = CASE run_id
+                WHEN 'damaged' THEN '{' ELSE '{"payload":{}}' END
+                WHERE run_id IN ('damaged', 'missing')"#,
+            &[],
+        )
+        .unwrap();
+    let count = ids.len();
+    let rows = store.kept_runs(&KeptAsk::FleetOf(ids)).unwrap().unwrap();
+    assert_eq!(rows.len(), count);
+    for run in rows {
+        let id = run.run_id.as_str();
+        if matches!(id, "damaged" | "missing") {
+            assert!(run.kept.is_none());
+            continue;
+        }
+        let Some(KeptRow::Fleet(row, indexed, head)) = run.kept else {
+            panic!("missing fleet row for {id}")
+        };
+        assert_eq!(row.status, Some(brokkr_core::fold::Status::Running));
+        assert_eq!(row.feature_line, "title");
+        assert_eq!(row.folded, indexed);
+        let waiting = matches!(id, "waiting" | "compact" | "exponent");
+        assert_eq!(head.is_some(), waiting || id == "null", "{id}");
+        if let Some(head) = head {
+            assert_eq!(head.run_id, id);
+            assert_eq!((head.seq, &head.event_hash), (indexed.0, &indexed.1));
+            verify_projected_wait(&store, &head);
+            assert_eq!(head.payload.get("refused").is_some(), waiting);
+            assert!(head.payload.get("feature").is_none());
+        }
+    }
+}
+
+fn verify_projected_wait(store: &PgStore, head: &brokkr_core::EventEnvelope) {
+    let original = store
+        .read_stream(&head.run_id, head.seq)
+        .unwrap()
+        .pop()
+        .unwrap();
+    let waits = brokkr_core::provider_waits(head);
+    assert_eq!(waits, brokkr_core::provider_waits(&original));
+    if head.run_id == "compact" {
+        assert_eq!(waits.unwrap().unwrap().len(), 139);
+        assert!((16_000..=16_384).contains(&serde_json::to_vec(head).unwrap().len()));
+    } else if head.run_id == "exponent" {
+        assert_eq!(
+            waits,
+            Err(brokkr_core::ProviderWaitError::Field {
+                seq: 1,
+                field: "rounds".into(),
+            })
+        );
+    }
 }
 
 fn verify_concurrent_head_moved(cfg: &PgConfig, run_id: &str, head_seq: u64, head_hash: &str) {
@@ -412,7 +529,11 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgStore) {
     locker.query("ROLLBACK", &[]).expect("release lock on e1");
 
     let unified = PgStore::connect(cfg).expect("connect unified PgStore");
-    let claimed_by_w1 = claim_admitting(&unified, "worker-1", 1, "2026-11-27T12:06:05Z");
+    // Distinct blocks keep the long lease above the B-tree limit after compression.
+    let worker = (0..128)
+        .map(|_| uuid::Uuid::new_v4().simple().to_string())
+        .collect::<String>();
+    let claimed_by_w1 = claim_admitting(&unified, &worker, 1, "2026-11-27T12:06:05Z");
     let ClaimOutcome::Claimed(claimed_by_w1) = claimed_by_w1 else {
         panic!("worker 1 claims e1 once its lock is released, got {claimed_by_w1:?}");
     };
@@ -425,6 +546,30 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgStore) {
     assert_eq!(
         unified.list_run_ids().expect("list ids"),
         vec!["pg-live-run-1".to_string()]
+    );
+
+    let run = "pg-long-lease";
+    let (manifest, _, start) =
+        build_live_migration_fixture(run, "long-lease", "2026-11-27T12:06:15Z");
+    let lease = brokkr_store::ports::ClaimLease {
+        entry: e1,
+        worker: &worker,
+        generation: Generation(1),
+    };
+    unified
+        .create_run_with_events_fenced(
+            run,
+            &serde_json::from_str(&manifest).unwrap(),
+            &[start],
+            lease,
+        )
+        .unwrap();
+    let reopened = PgStore::connect(cfg).unwrap();
+    let token = brokkr_store::ports::lease_text(&worker, Generation(1));
+    assert_eq!(reopened.find_run_by_claim_lease(&token).unwrap(), [run]);
+    assert_eq!(
+        reopened.list_active_run_ids().unwrap(),
+        reopened.list_run_ids().unwrap()
     );
 }
 
@@ -613,6 +758,8 @@ impl OwnedSchemaGuard {
         client
             .query(&format!("CREATE SCHEMA {schema}"), &[])
             .expect("create owned schema");
+        // The live lane checks each target even when libtest reports an early return as ok.
+        println!("created live schema on port {}", base_cfg.port);
         let hint = base_cfg.hint_url();
         let sep = if hint.contains('?') { '&' } else { '?' };
         let scoped = PgConfig::parse(&format!("{hint}{sep}search_path={schema}"))
@@ -1030,6 +1177,32 @@ fn live_pg_split_role_and_least_privilege_without_pg_control_system() {
     }
 }
 
+fn assert_shared_rollback(
+    observer: &PgStore,
+    admin: &mut PgClient,
+    schema: &str,
+    first_hash: &str,
+    projected_hash: &str,
+) {
+    let run = "live-shared-1";
+    assert_eq!(observer.head(run).unwrap(), (1, first_hash.to_owned()));
+    assert_eq!(observer.pending_cooldown_runs().unwrap(), Vec::new());
+    let snapshot = admin
+        .query(
+            &format!(
+                r#"SELECT head_seq, head_hash,
+            (SELECT count(*) FROM "{schema}".brokkr_projected_events WHERE run_id = $1)
+            FROM "{schema}".brokkr_projected_runs WHERE run_id = $1"#
+            ),
+            &[Some(run)],
+        )
+        .unwrap();
+    let row = &snapshot.rows[0];
+    assert_eq!(row.get_i64(0).unwrap(), 1);
+    assert_eq!(row.get_str(1).unwrap(), projected_hash);
+    assert_eq!(row.get_i64(2).unwrap(), 1);
+}
+
 #[test]
 #[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
 fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
@@ -1047,18 +1220,19 @@ fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
         .expect("connect unified")
         .into_dyn_journal();
     let mf = json!({ "engine": "0.18.0", "feature": "live-shared", "bundle_name": "fast" });
-    j.start_run(
-        "live-shared-1",
-        &mf,
-        NewEvent {
-            event_type: EventType::RunStarted,
-            payload: json!({ "feature": "live-shared", "manifest": mf }),
-            causation_id: None,
-            attempt_id: None,
-            ts: "2026-12-10T00:00:00Z",
-        },
-    )
-    .expect("start shared run");
+    let first = j
+        .start_run(
+            "live-shared-1",
+            &mf,
+            NewEvent {
+                event_type: EventType::RunStarted,
+                payload: json!({ "feature": "live-shared", "manifest": mf }),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-12-10T00:00:00Z",
+            },
+        )
+        .expect("start shared run");
 
     let mut admin = PgClient::connect(&base_cfg).expect("admin conn");
     let err = j
@@ -1087,11 +1261,12 @@ fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
         "{err:?}"
     );
     let verify = PgStore::connect(&cfg).expect("verify unified");
-    assert_eq!(verify.head("live-shared-1").expect("head").0, 1);
+    let schema = &guard.schema;
+    let hash = &first.event_hash;
+    assert_shared_rollback(&verify, &mut admin, schema, hash, hash);
 
     // 2. Divergent projection inside shared fence returns FencedAppendRolledBack
     //    (never ProjectionLag) and rolls back the event.
-    let schema = &guard.schema;
     admin
         .query(
             &format!(
@@ -1129,7 +1304,7 @@ fn live_pg_shared_tx_rolls_back_and_projection_failure_reports_rolled_back() {
         ),
         "expected FencedAppendRolledBack on live PG, got: {proj_err:?}"
     );
-    assert_eq!(verify.head("live-shared-1").expect("head").0, 1);
+    assert_shared_rollback(&verify, &mut admin, schema, hash, "corrupt");
 }
 
 fn assert_live_split_takeover_holds(

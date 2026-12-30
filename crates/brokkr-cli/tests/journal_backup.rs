@@ -160,7 +160,7 @@ fn import_fixture_run(store: &mut Store, name: &str) {
         .join(format!("{name}.ndjson"));
     let ndjson = std::fs::read_to_string(&base).unwrap();
     let raw_manifest = std::fs::read_to_string(base.with_extension("manifest.json")).unwrap();
-    let manifest: Value = serde_json::from_str(&raw_manifest).unwrap();
+    let manifest = serde_json::from_str(&raw_manifest).unwrap();
     store.import_run(&ndjson, &manifest, &base).unwrap();
 }
 

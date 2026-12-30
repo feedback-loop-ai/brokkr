@@ -31,7 +31,7 @@ use brokkr_store::{QueueRefusal, StoreError};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use super::{checkpoints, cooldown, Engine, EngineError};
+use super::{checkpoints, contention, cooldown, Engine, EngineError};
 
 #[cfg(test)]
 pub(super) mod tests;
@@ -144,8 +144,8 @@ impl Engine {
             Err(EngineError::Store(StoreError::Queue(QueueRefusal::StartHeld(_)))) => {
                 // No start is journaled, so no terminal follows it: the
                 // spans armed for it are spent (decision 0106 ruling 2).
-                self.spans.abandon();
-                self.covering = None;
+                self.attempt.spans.abandon();
+                self.attempt.covering = None;
                 self.cooldown.fenced = launched.to_vec();
                 Ok(false)
             }
@@ -168,7 +168,10 @@ impl Engine {
     ) -> Result<EventEnvelope, EngineError> {
         // An ending of the attempt concluding carries its usage (decision
         // 0112 ruling 3), so a held outcome holds it too.
-        let payload = self.usage.stamp(event_type, attempt_id.as_deref(), payload);
+        let payload = self
+            .attempt
+            .usage
+            .stamp(event_type, attempt_id.as_deref(), payload);
         let now = (!routes.is_empty()).then(|| self.now());
         let terminal = matches!(
             event_type,
@@ -202,10 +205,8 @@ impl Engine {
         };
         let envelope = landed.envelope;
         if terminal {
-            self.active_sites.clear();
-            self.active_sites.clear();
-            self.stderr
-                .landed(event_type, envelope.attempt_id.as_deref());
+            self.attempt
+                .landed(event_type, envelope.attempt_id.as_deref(), &mut self.stderr);
         }
         self.fence.advance(&envelope, event_type);
         // On decoupled ports, apply route cooldowns in a separate idempotent
@@ -299,24 +300,24 @@ impl Engine {
                 // the disposable projection lagged. Disarm the fence and surface
                 // the lag without retrying or holding an already-landed terminal.
                 if terminal {
-                    self.active_sites.clear();
-                    self.stderr.landed(event_type, attempt_id.as_deref());
+                    self.attempt
+                        .landed(event_type, attempt_id.as_deref(), &mut self.stderr);
                 }
                 self.fence.head = None;
                 Err(lag.into())
             }
             contended if terminal && contended.is_contention() => {
-                self.held_outcome = Some(checkpoints::HeldOutcome {
+                self.attempt.held_outcome = Some(contention::HeldOutcome {
                     event_type,
                     payload,
                     attempt_id,
-                    stderr: self.stderr.active.take(),
-                    executed_sites: std::mem::take(&mut self.active_sites),
+                    stderr: self.attempt.stderr.active.take(),
+                    executed_sites: std::mem::take(&mut self.attempt.active_sites),
                 });
                 Err(contended.into())
             }
             contended if contended.is_contention() => {
-                self.stderr.keep_contended(attempt_id);
+                self.attempt.stderr.keep_contended(attempt_id);
                 Err(contended.into())
             }
             // The run was concluded beneath this driver: its report cannot
@@ -379,7 +380,7 @@ impl Engine {
         // stop surfaces as `StoreError::HeadMoved`.
         let landed = appended.map_err(|error| {
             if error.is_contention() {
-                self.stderr.keep_contended(None);
+                self.attempt.stderr.keep_contended(None);
             }
             self.journal_append_error(error)
         })?;

@@ -369,7 +369,7 @@ pub struct RunBoundary {
     /// when the run declares no hands at all.
     pub word: Cell,
     /// True exactly when a valid `effect/started.boundary` entry has
-    /// `gate` true and a word of `harness` or `open`.
+    /// `gate` true and a boundary without a local box.
     pub unboxed: bool,
     /// The rendered value: `harness · unboxed`, `namespace`, `not
     /// recorded`, or empty for a run that boxes nothing. The only
@@ -1249,7 +1249,7 @@ fn row_boundary(event: &EventEnvelope, scan: &Scan) -> Option<String> {
 
 /// The run-level fact, derived once (decision 0046 ruling 3; design
 /// DD12, DD13). `unboxed` is true exactly when a valid entry has `gate`
-/// true and a word of `harness` or `open`. Whether the run declares hands
+/// true and a boundary without a local box. Whether the run declares hands
 /// at all is read from the journaled `run/started` manifest — the one
 /// boolean read there, beside the agents roster the notices already
 /// read — and only for this fact: a run whose manifest declares hands
@@ -1312,6 +1312,7 @@ fn session_id(transcript: Option<&Transcript>, told: Option<&String>) -> Option<
             | Kind::CodexThread
             | Kind::DshSession
             | Kind::AgyConversation
+            | Kind::MuseSession
             | Kind::PiSession
             | Kind::OpencodeSession
             | Kind::QoderSession

@@ -91,6 +91,7 @@ fn project_message(
         }),
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
+        | TranscriptKind::MuseSession
         | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession
         | TranscriptKind::QoderSession

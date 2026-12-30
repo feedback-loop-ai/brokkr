@@ -119,6 +119,7 @@ fn realm_json(name: &str, with_dialect: bool, boundary: Option<Boundary>) -> ser
 /// realms rather than being chosen by hand at each call.
 fn world_of(dir: &Path, realms: Vec<serde_json::Value>) -> brokkr_runtime::realms::World {
     let schema = match realms.iter().any(|realm| realm.get("boundary").is_some()) {
+        true if realms.iter().any(|realm| realm["boundary"] == "microvm") => "forge.realms/v10",
         true => "forge.realms/v4",
         false => "forge.realms/v3",
     };
@@ -549,51 +550,13 @@ fn doctor_says_when_the_box_could_not_be_built() {
     );
 }
 
-/// Decision 0046 ruling 1 makes the boundary the REALM's own, so one map
-/// may stand `app` behind a namespace and `docs` in the open. Each
-/// dialect line must be answered on the surface ITS realm's gate will run
-/// on: doctor judging every realm by the boundary of whichever realm
-/// holds the current directory is issue #218's defect moved from the
-/// host/box axis to the realm axis — a box built for a realm whose
-/// dialect gate is refused at compile, or the host read for a realm that
-/// will run boxed.
-#[test]
-fn each_realm_is_probed_under_its_own_boundary() {
-    let dir = tempfile::tempdir().unwrap();
-    dialect_realm(dir.path(), "app");
-    dialect_realm(dir.path(), "docs");
-    let world = world_of(
-        dir.path(),
-        vec![
-            realm_json("app", true, Some(Boundary::Namespace)),
-            realm_json("docs", true, Some(Boundary::Open)),
-        ],
-    );
-    let report = dialects(&world, openspec_present, box_openspec);
-    let rendered = report.render();
-    assert!(
-        rendered.contains(
-            "ok       dialect app: openspec · tool 'openspec' OpenSpec 1.12.0 · \
-             pinned 1.12.0 · probed inside the box"
-        ),
-        "{rendered}"
-    );
-    assert!(
-        rendered.contains(
-            "ok       dialect docs: openspec · tool 'openspec' OpenSpec 1.12.0 · \
-             pinned 1.12.0 · probed on the host PATH (boundary `open` builds no box \
-             of Brokkr's)"
-        ),
-        "{rendered}"
-    );
-    assert!(report.healthy, "{rendered}");
-}
+mod boundaries;
 
 /// Phase 2 slice (i), proof 3, dialect half: one realm's BROKEN
 /// declaration is named as that realm's failure and leaves its
 /// neighbour's line untouched.
 ///
-/// `each_realm_is_probed_under_its_own_boundary` above proves two healthy
+/// `boundaries::each_realm_is_probed_under_its_own_boundary` proves two healthy
 /// realms are each answered on their own surface, and
 /// `a_declared_broken_dialect_is_refused_only_for_its_realm`
 /// (`crates/brokkr-runtime/src/realms/tests.rs`) proves the refusal WORDS

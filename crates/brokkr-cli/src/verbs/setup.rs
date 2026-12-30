@@ -608,7 +608,11 @@ pub(crate) fn driver(args: DriverArgs, argv: &[OsString]) -> Result<ExitCode> {
         result?;
         return Ok(Exit::Completed.into());
     }
-    brokkr_drivers::adapters::serve(kind, extra, confine)?;
+    let services = brokkr_drivers::services::DriverServices {
+        opencode: Some(std::rc::Rc::new(brokkr_provider_io::OpenCodeSqlite)),
+        vibe: Some(std::rc::Rc::new(brokkr_provider_io::VibeOidc)),
+    };
+    brokkr_drivers::adapters::serve_with_services(kind, extra, confine, services)?;
     Ok(Exit::Completed.into())
 }
 

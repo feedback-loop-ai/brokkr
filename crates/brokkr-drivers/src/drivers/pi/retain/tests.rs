@@ -31,8 +31,9 @@ fn pi_settled_publish_emits_the_exact_checked_row_for_cold_and_resumed_turns() {
     .unwrap();
     let session = Session::locate(dir.path(), &header).unwrap();
     let publication = Publication {
+        boxed: false,
         transcript: true,
-        version: Some("1.9.0".into()),
+        version: Some(super::super::VERSION.into()),
         refusal: None,
     };
 

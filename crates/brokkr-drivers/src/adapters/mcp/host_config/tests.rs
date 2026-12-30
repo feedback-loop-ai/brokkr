@@ -356,6 +356,7 @@ fn run_stage_hooks(
         workdir.to_str().unwrap(),
         input,
         "brokkr-pi-",
+        None,
         StageHooks {
             before_create,
             after_stage_mkdir,
@@ -663,4 +664,32 @@ fn ultra_stage_dir_runs_mount_guard_on_the_open_descriptor_path() {
         "could not stage the private engine directory and launch configuration: permission denied"
     );
     assert_eq!(std::fs::read_dir(&external).unwrap().count(), 0);
+}
+
+#[test]
+fn bound_stage_refuses_a_mounted_parent_or_an_escaped_directory_without_fallback() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let workdir = tempfile::tempdir_in(&root).unwrap();
+    let work = workdir.path();
+    let cwd = work.to_str().unwrap();
+    assert!(matches!(
+        create_stage_dir(cwd, &json!({}), "bound-", Some(work)),
+        Err(StageRootError::InsideMount { root, bind }) if root == work && bind == work
+    ));
+
+    let escaped = root.parent().unwrap().join("elsewhere");
+    let result = create_ultra_stage_dir_with(
+        cwd,
+        &json!({}),
+        "bound-",
+        Some(&root),
+        StageHooks {
+            before_create: &mut |_| {},
+            after_stage_mkdir: &mut |_, _| {},
+            fd_path: &|_| Ok(escaped.clone()),
+        },
+    );
+    assert!(matches!(result, Err(StageRootError::StageDirReplaced { path }) if path == escaped));
+    assert_eq!(std::fs::read_dir(root).unwrap().count(), 1);
 }

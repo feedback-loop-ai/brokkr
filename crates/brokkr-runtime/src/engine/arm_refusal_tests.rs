@@ -1100,11 +1100,20 @@ fn assert_refused_verify_snapshot(engine: &mut Engine, marker: &Path) {
     );
 }
 
-fn verify_snapshot_case(refuse_second: bool) {
+fn verify_snapshot_setup(
+    refuse_second: bool,
+) -> (
+    Fixture,
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    Engine,
+) {
     use brokkr_hands::hands::GitEnvironment;
     let refuse = if refuse_second { 1 } else { 0 };
     let mut fixture = Layout::Ordinary(brokkr_hands::hands::corpus::Ordinary::Plain).build();
     let probe = tempfile::tempdir().unwrap();
+    let db = probe.path().join("forge.db");
     let marker = probe.path().join("verify-body-ran");
     std::fs::write(fixture.repo.join("src/one"), b"delivered\n").unwrap();
     second_arm_wrapper(&mut fixture, probe.path(), refuse);
@@ -1116,15 +1125,17 @@ fn verify_snapshot_case(refuse_second: bool) {
         &verify_body,
         Some(json!({"ignore": []})),
     );
-    let mut engine = crate::engine::decide::snapshot_tests::start_engine(
-        bundle,
-        &probe.path().join("forge.db"),
-        &fixture.repo,
-    );
+    let mut engine =
+        crate::engine::decide::snapshot_tests::start_engine(bundle, &db, &fixture.repo);
     engine.trees = TreeReads::Git {
         trust: GitTrust::Ownership,
         git: GitEnvironment::from(&fixture),
     };
+    (fixture, probe, db, marker, engine)
+}
+
+fn verify_snapshot_case(refuse_second: bool) {
+    let (_fixture, _probe, _db, marker, mut engine) = verify_snapshot_setup(refuse_second);
     let (end, attempts) = brokkr_hands::hands::with_launch_attempts(|| engine.drive());
     let end = end.unwrap();
     let arms = attempts
@@ -1158,6 +1169,21 @@ fn verify_snapshot_rearms_and_settles_a_refused_second_arm_once() {
     own_engine!();
     verify_snapshot_case(true);
     verify_snapshot_case(false);
+}
+
+#[test]
+fn verify_snapshot_second_arm_settlement_store_failure_propagates() {
+    own_engine!();
+    let (_fixture, _probe, db, marker, mut engine) = verify_snapshot_setup(true);
+    crate::engine::tests::fail_event(&db, "effect/indeterminate");
+    let err = engine.drive().unwrap_err();
+    assert!(
+        matches!(err, crate::engine::EngineError::Store(_)),
+        "{err:?}"
+    );
+    assert!(!marker.exists(), "a refused second arm launches no body");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(events.last().unwrap().event_type, EventType::EffectStarted);
 }
 
 #[test]

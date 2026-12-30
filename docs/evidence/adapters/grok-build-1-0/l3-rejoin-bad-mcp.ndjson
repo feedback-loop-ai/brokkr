@@ -1,0 +1,4 @@
+{"type":"system","subtype":"init","apiKeySource":"env","cwd":"/lab/grok/ws","session_id":"33333333-4444-4555-8666-777777777777","model":"grok-4.6","permissionMode":"default"}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Turn 4 bad mcp"}]},"session_id":"33333333-4444-4555-8666-777777777777"}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"SIMPLE-OK-TURN-8"}]},"session_id":"33333333-4444-4555-8666-777777777777"}
+{"type":"result","subtype":"success","duration_ms":128,"duration_api_ms":128,"is_error":false,"result":"SIMPLE-OK-TURN-8","session_id":"33333333-4444-4555-8666-777777777777","request_id":"aaeac0d3-8034-47b8-8110-f0bf1c9cca0c","usage":{"inputTokens":640,"outputTokens":10,"cacheReadTokens":0,"cacheWriteTokens":0}}

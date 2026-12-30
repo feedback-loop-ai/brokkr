@@ -630,7 +630,7 @@ against `.github/delivery-classes.json`; prose goes straight to the
 review seat, code goes through the verifier first — `cargo fmt --all
 -- --check`, `bash scripts/lint-non-rust.sh --seat`, `cargo clippy
 --workspace --all-targets --all-features --locked -- -D warnings`,
-`cargo test --workspace` and `cargo run -p brokkr-cli -- library
+`cargo test --workspace --no-fail-fast` and `cargo run -p brokkr-cli -- library
 compile --bundle recipes/self`, in that order
 (`recipes/brokkr-fast/scripts/verify-seat.sh`, #427), in the box with no
 network because this repository's realm declares no boundary and so

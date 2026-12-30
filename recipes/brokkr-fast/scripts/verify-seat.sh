@@ -17,7 +17,8 @@ done < "$prompt_file"
 mkdir -p "$(dirname "$result_path")"
 output="$(dirname "$result_path")/verify-seat-output.$$"
 notes_file="$(dirname "$result_path")/verify-seat-notes.$$"
-trap 'rm -f "$output" "$notes_file"' EXIT
+flake_notes="$notes_file.flakes"
+trap 'rm -f "$output" "$notes_file" "$flake_notes"' EXIT
 
 write_result() {
     seat_result="$1"
@@ -53,7 +54,7 @@ failure_notes() {
         grep -E '^test .+ \.\.\. FAILED$' "$output" | tail -n 20 >> "$notes_file" || true
         awk '/panicked at/ { print; if (getline > 0) print }' "$output" \
             | tail -n 20 >> "$notes_file" || true
-        grep -E '^test result: FAILED|^error: test failed' "$output" \
+        grep -E '^test result: FAILED|^error: test failed|^quarantine: ' "$output" \
             | tail -n 20 >> "$notes_file" || true
         grep -E '(^|[[:space:]])(error|Error|ERROR|Caused by|not found|offline)' "$output" \
             | tail -n 20 >> "$notes_file" || true
@@ -65,6 +66,7 @@ failure_notes() {
         printf 'counts: %s successful test-suite summaries, %s failed\n' \
             "$successful_summaries" "$failed_summaries" >> "$notes_file"
     fi
+    if [ -f "$flake_notes" ]; then grep '^flake #' "$flake_notes" >> "$notes_file" || true; fi
     write_result fail
     exit 0
 }
@@ -85,13 +87,25 @@ lint_notes="$(grep '^lint-non-rust: ' "$output")"
 if ! cargo clippy --workspace --all-targets --all-features --locked -- -D warnings > "$output" 2>&1 </dev/null; then
     failure_notes "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings"
 fi
-if ! cargo test --workspace > "$output" 2>&1 </dev/null; then
-    failure_notes "cargo test --workspace"
+test_status=0
+cargo test --workspace --no-fail-fast > "$output" 2>&1 </dev/null || test_status=$?
+if [ "$test_status" != 0 ]; then
+    if [ "$test_status" != 101 ] ||
+        ! bash scripts/quarantine.sh verify "$output" > "$flake_notes" 2>> "$output" </dev/null ||
+        ! grep -q '^flake #' "$flake_notes"; then
+        if [ -f "$flake_notes" ]; then cat "$flake_notes" >> "$output"; fi
+        failure_notes "cargo test --workspace"
+    fi
 fi
 test_summaries="$(grep -c '^test result: ok' "$output" || true)"
 if ! cargo run -p brokkr-cli -- library compile --bundle recipes/self > "$output" 2>&1 </dev/null; then
     failure_notes "cargo run -p brokkr-cli -- library compile --bundle recipes/self"
 fi
 printf 'cargo fmt --all -- --check: clean; cargo clippy --workspace --all-targets --all-features --locked -- -D warnings: clean\n%s\n' "$lint_notes" > "$notes_file"
-printf 'cargo test --workspace: %s successful test-suite summaries, 0 failed; cargo run -p brokkr-cli -- library compile --bundle recipes/self: 1 bundle compiled, 0 failed (offline from the bound Cargo registry cache)' "$test_summaries" >> "$notes_file"
+test_outcome='0 failed'
+if [ -f "$flake_notes" ]; then
+    grep '^flake #' "$flake_notes" >> "$notes_file"
+    test_outcome='0 unresolved failures'
+fi
+printf 'cargo test --workspace: %s successful test-suite summaries, %s; cargo run -p brokkr-cli -- library compile --bundle recipes/self: 1 bundle compiled, 0 failed (offline from the bound Cargo registry cache)' "$test_summaries" "$test_outcome" >> "$notes_file"
 write_result pass

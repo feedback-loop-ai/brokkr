@@ -137,13 +137,10 @@ fn every_run_reader_reads_through_the_pages() {
     let mut watched = Vec::new();
     let mut tick = clock;
     watch_loop(
-        &db,
+        &crate::run_view::Watching::Sqlite(db.clone()),
         "r1",
         1000,
-        false,
-        &style,
-        &mut watched,
-        &mut tick,
+        crate::WatchFrames::new(false, &style, &mut watched, &mut tick),
         &mut |_| {},
         1,
     )
@@ -186,7 +183,11 @@ fn inspect_args(db: &Path, run: &str, json: bool, call: Option<&str>) -> Inspect
 /// `brokkr runs seats --run <run>`, `--json` as `json` asks, over `db`.
 fn seats_args(db: &Path, run: &str, json: bool) -> SeatsArgs {
     let (run, journal) = (run.to_string(), crate::tests::at(db));
-    SeatsArgs { run, journal, json }
+    SeatsArgs {
+        run,
+        target: journal.into(),
+        json,
+    }
 }
 
 /// `inspect` and `seats` print the pages (decision 0089 slice 3), each
@@ -951,4 +952,38 @@ fn inspect_capability_call_from_parent_cwd_without_repo_uses_recorded_checkout()
         super::call_run_local(&work, None, "disp-parent", &legacy_port).unwrap(),
         external
     );
+}
+
+#[test]
+fn watch_over_port_store_sleeps_between_iterations_without_sqlite_feed() {
+    use brokkr_core::canonical::ZERO_HASH;
+    use brokkr_store::ports::{EventLog, FsEventLog};
+    use brokkr_store_pg::test_support::{sample_manifest, sealed_env};
+
+    let dir = tempfile::tempdir().unwrap();
+    let log = FsEventLog::open(dir.path().join("runs")).unwrap();
+    let manifest = sample_manifest("watch-port");
+    let start = sealed_env(
+        "watch-port-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature": "watch-port", "manifest": manifest}),
+        "2026-11-28T10:00:00Z",
+    );
+    log.import_run_stream("watch-port-1", &manifest, &[start])
+        .unwrap();
+
+    let args = crate::cli_args::WatchArgs {
+        run: "watch-port-1".into(),
+        target: crate::TargetArgs {
+            store: Some(format!("fs:{}", dir.path().display())),
+            ..Default::default()
+        },
+        once: false,
+        interval_ms: 1,
+        no_view: true,
+    };
+    let exit = super::watch(dir.path(), args, Some(2), &crate::run_view::PRODUCTION).unwrap();
+    assert_eq!(exit, std::process::ExitCode::from(crate::Exit::Running));
 }

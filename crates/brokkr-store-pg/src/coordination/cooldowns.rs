@@ -176,7 +176,12 @@ pub(crate) fn lock_derived_routes_tx(
         }
     }
     for &(provider, route) in &routes {
-        crate::locks::lock_route_xact(tx, provider, route)?;
+        // The fence may have lost its connection and released the key.
+        // Test actual contention before checking for a self-wait.
+        if !has_active_fence_on_thread() || !crate::locks::try_lock_route_xact(tx, provider, route)?
+        {
+            crate::locks::lock_route_xact(tx, provider, route)?;
+        }
     }
     let routes_vec: Vec<(&str, &str)> = routes.into_iter().collect();
     let subjects = crate::fence_epochs::route_epoch_subjects(&routes_vec);
@@ -460,7 +465,7 @@ pub(crate) fn append_clear_fenced(
     let mut client = coord.lock()?;
     let sorted: BTreeSet<(&str, &str)> = routes.iter().copied().collect();
     let at = now.unix_timestamp();
-    let mut deferred = Vec::new();
+    let mut deferred = None;
     let mut split_committed = None;
     let res = client.in_transaction(
         |tx| {
@@ -500,9 +505,9 @@ pub(crate) fn append_clear_fenced(
             let guard = ActiveFenceTxGuard::enter(
                 run_id,
                 link.store_id,
-                &sorted,
-                at,
-                Arc::clone(identity),
+                (&sorted, at),
+                coord.colocated(),
+                (Arc::clone(identity), coord.client_ptr()),
                 expected_epochs,
                 tx,
             );
@@ -512,17 +517,27 @@ pub(crate) fn append_clear_fenced(
     );
     match res {
         Ok(envelope) => {
-            crate::projection::apply_deferred_projections(deferred)?;
+            if let Some(batch) = deferred {
+                crate::projection::apply_deferred_projections(batch)?;
+            }
             Ok(envelope)
         }
         Err(err) => {
-            if let Some(envelope) = split_committed {
-                return Err(StoreError::FencedAppendLanded {
-                    envelope: Box::new(envelope),
-                    source: Box::new(err),
-                });
+            let Some(envelope) = split_committed else {
+                return Err(err);
+            };
+            if lag_identifies(&err, &envelope) {
+                return Err(err);
             }
-            Err(err)
+            Err(StoreError::FencedAppendLanded {
+                envelope,
+                source: Box::new(err),
+            })
         }
     }
+}
+
+fn lag_identifies(error: &StoreError, tip: &EventEnvelope) -> bool {
+    matches!(error, StoreError::ProjectionLag { run_id, committed_head: Some(head), .. }
+        if *run_id == tip.run_id && head.0 == tip.seq && head.1 == tip.event_hash)
 }

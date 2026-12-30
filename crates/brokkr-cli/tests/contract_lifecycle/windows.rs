@@ -33,7 +33,9 @@ const LANDING_LINE: u64 = 17;
 /// Closed list of `Last written` cells for journal `reader` or `retired` rows
 /// whose loader does not dispatch by engine line (decision 0082 ruling 3).
 /// Entries stay when their row retires.
-const JOURNAL_LAST_WRITTEN: [(&str, &str); 4] = [
+const JOURNAL_LAST_WRITTEN: [(&str, &str); 5] = [
+    // The last v1 writer at fc42a5552b has Cargo.toml 0.20.0 (decision 0186).
+    ("contracts/effect-boundary.v1.schema.json", "0.20"),
     // Superseded by `brokkr.dialect/v2` in `7e129dadf8` (`Cargo.toml` 0.8.0).
     ("contracts/dialect.v1.schema.json", "0.8"),
     // Superseded by `brokkr.dialect/v3` in `5bc8cf305a` (`Cargo.toml` 0.10.0).

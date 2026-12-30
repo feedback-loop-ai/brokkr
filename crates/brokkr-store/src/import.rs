@@ -54,9 +54,22 @@ pub enum ImportError {
     Store(#[from] StoreError),
 }
 
+/// The only sidecar fact consulted on adoption. The export can carry any
+/// manifest fields, but a present redaction marker must be a boolean.
+#[derive(Debug, Default, serde::Deserialize)]
+pub struct ImportSidecar {
+    #[serde(default)]
+    redacted: bool,
+    // Require an object even when it carries no marker. No sidecar value
+    // supplies run metadata, which comes from the sealed start event.
+    #[serde(flatten)]
+    _manifest: std::collections::BTreeMap<String, serde::de::IgnoredAny>,
+}
+
 /// A run's arrival: store bookkeeping BESIDE the chain, never inside it.
 /// Absent means the run was driven here natively.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Arrival {
     /// When the run landed in THIS journal (RFC3339).
     pub imported_at: String,
@@ -96,8 +109,8 @@ fn adoptable(character: char) -> bool {
 }
 
 /// Gate a run id for adoption or NDJSON import: 1..=[`RUN_ID_MAX`] characters,
-/// each allowed by [`adoptable`].
-pub(crate) fn admit_run_id(run_id: &str) -> Result<(), ImportError> {
+/// each an ASCII letter, digit, hyphen or underscore.
+pub fn admit_run_id(run_id: &str) -> Result<(), ImportError> {
     if run_id.is_empty() || run_id.chars().count() > RUN_ID_MAX || !run_id.chars().all(adoptable) {
         return Err(ImportError::UnadoptableRunId(escaped(run_id)));
     }
@@ -245,6 +258,49 @@ fn adopt_once(
     Ok(())
 }
 
+/// The same export checks and receipt for SQLite and port adoption.
+pub(crate) fn incoming(
+    ndjson: &str,
+    manifest: &ImportSidecar,
+    origin: &Path,
+) -> Result<(Vec<EventEnvelope>, RunState, Adoption), ImportError> {
+    let named = origin
+        .file_name()
+        .unwrap_or(origin.as_os_str())
+        .to_string_lossy()
+        .to_string();
+    // Gate 1, twice — the two marks `journal export --redact` writes. The
+    // filename catches the pair as published; the manifest flag
+    // catches a copy somebody renamed back.
+    if named.contains(".redacted.") {
+        return Err(ImportError::Redacted(named));
+    }
+    if manifest.redacted {
+        return Err(ImportError::Redacted(named));
+    }
+
+    // Gates 2 and 3: parse, chain, fold — the same three checks
+    // `journal verify` makes offline, on the same bytes, before this
+    // journal is touched.
+    let (events, state) = verified_events(ndjson)?;
+    let head_hash = events
+        .last()
+        .expect("a folded journal has a last event")
+        .event_hash
+        .clone();
+    let arrival = Arrival {
+        imported_at: now_rfc3339(),
+        imported_from: origin.display().to_string(),
+    };
+    let adoption = Adoption {
+        run_id: events[0].run_id.clone(),
+        events: events.len(),
+        head_hash,
+        arrival,
+    };
+    Ok((events, state, adoption))
+}
+
 impl Store {
     /// Adopt an exported run into this journal byte-identically — the
     /// verb paired with [`Store::export_ndjson`]. Journals never merge,
@@ -299,38 +355,11 @@ impl Store {
     pub fn import_run(
         &mut self,
         ndjson: &str,
-        manifest: &Value,
+        manifest: &ImportSidecar,
         origin: &Path,
     ) -> Result<Adoption, ImportError> {
-        let named = origin
-            .file_name()
-            .unwrap_or(origin.as_os_str())
-            .to_string_lossy()
-            .to_string();
-        // Gate 1, twice — the two marks `journal export --redact` writes. The
-        // filename catches the pair as published; the manifest flag
-        // catches a copy somebody renamed back.
-        if named.contains(".redacted.") {
-            return Err(ImportError::Redacted(named));
-        }
-        if manifest.get("redacted") == Some(&Value::Bool(true)) {
-            return Err(ImportError::Redacted(named));
-        }
-
-        // Gates 2 and 3: parse, chain, fold — the same three checks
-        // `journal verify` makes offline, on the same bytes, before this
-        // journal is touched.
-        let (events, state) = verified_events(ndjson)?;
+        let (events, state, adoption) = incoming(ndjson, manifest, origin)?;
         let row = RunsRow::of(&events, state)?;
-        let head_hash = events
-            .last()
-            .expect("a folded journal has a last event")
-            .event_hash
-            .clone();
-        let arrival = Arrival {
-            imported_at: now_rfc3339(),
-            imported_from: origin.display().to_string(),
-        };
         // The verified run's summary, folded before the lock is taken.
         let listing = Listing {
             feature: &row.feature,
@@ -341,18 +370,13 @@ impl Store {
 
         let conn = &mut self.conn;
         patiently("import_run", self.patience, &self.path, || {
-            adopt_once(conn, &row, &arrival, &events, (&account, &summary))
+            adopt_once(conn, &row, &adoption.arrival, &events, (&account, &summary))
         })
         .map_err(|refused| match refused {
             StoreError::RunExists(run_id) => ImportError::Collision(run_id),
             refused => ImportError::Store(refused),
         })?;
-        Ok(Adoption {
-            run_id: row.run_id.to_string(),
-            events: events.len(),
-            head_hash,
-            arrival,
-        })
+        Ok(adoption)
     }
 
     /// How a run got here: `None` for a run driven natively in this

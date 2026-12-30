@@ -7,8 +7,6 @@
 //! against a live PostgreSQL instance named by `BROKKR_TEST_PG_URL`.
 
 use std::process::Command;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use brokkr_core::envelope::EventType;
 use brokkr_store::Store;
@@ -22,70 +20,14 @@ use live_pg::live_pg_config;
 #[path = "../../../tests/support/live_pg.rs"]
 mod live_pg;
 
-static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn unique_schema_name(suffix: &str) -> String {
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .expect("system clock after UNIX_EPOCH")
-        .as_nanos();
-    let seq = SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let pid = std::process::id();
-    format!("brokkr_e2e_{pid:x}_{seq:x}_{nanos:x}_{suffix}")
-}
-
-fn config_in_schema(base: &PgConfig, schema: &str) -> PgConfig {
-    let hint = base.hint_url();
-    let sep = if hint.contains('?') { '&' } else { '?' };
-    let scoped_url = format!("{hint}{sep}search_path={schema}");
-    PgConfig::parse(&scoped_url)
-        .expect("valid schema-scoped URL")
-        .with_password(base.password.clone())
-        .expect("preserve password")
-}
-
-struct ScratchSchemaGuard {
-    base_cfg: PgConfig,
-    schema: String,
-}
+#[path = "../../../tests/support/live_pg_schema.rs"]
+mod live_pg_schema;
+use live_pg_schema::ScratchSchemaGuard;
 
 pub(crate) fn live_test_schema(suffix: &str) -> (impl Drop, PgConfig) {
     let base =
         live_pg_config().expect("set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test");
     ScratchSchemaGuard::create(&base, suffix)
-}
-
-impl ScratchSchemaGuard {
-    fn create(base_cfg: &PgConfig, suffix: &str) -> (Self, PgConfig) {
-        let schema = unique_schema_name(suffix);
-        let mut client =
-            PgClient::connect(base_cfg).expect("connect live postgres to create schema");
-        let stmt = format!("CREATE SCHEMA {schema}");
-        client.query(&stmt, &[]).expect("create test-owned schema");
-        let scoped = config_in_schema(base_cfg, &schema);
-        (
-            Self {
-                base_cfg: base_cfg.clone(),
-                schema,
-            },
-            scoped,
-        )
-    }
-
-    fn drop_schema(&self) {
-        let mut client =
-            PgClient::connect(&self.base_cfg).expect("connect live postgres for schema cleanup");
-        let stmt = format!("DROP SCHEMA IF EXISTS {} CASCADE", self.schema);
-        client
-            .query(&stmt, &[])
-            .expect("drop test-owned schema cascade");
-    }
-}
-
-impl Drop for ScratchSchemaGuard {
-    fn drop(&mut self) {
-        let _ = std::panic::catch_unwind(|| self.drop_schema());
-    }
 }
 
 fn run_brokkr_pg(

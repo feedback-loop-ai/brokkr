@@ -13,7 +13,7 @@ use super::{
 };
 
 /// The boundary word, judged before the shape is read, so a refusal can
-/// name the realm that wrote it and the five words it may write
+/// name the realm that wrote it and the words it may write
 /// (decision 0046 ruling 1) rather than serde's anonymous "unknown
 /// variant". Only a string is judged here; any other shape is the
 /// malformed-map refusal, as for every other field.
@@ -41,6 +41,21 @@ pub(super) fn judge_boundaries(content: &Value) -> Result<(), Unusable> {
 
 /// The map as serde reads it, with its own account of why it does not.
 pub(super) fn read_map(path: &str, content: &Value) -> Result<RealmMap, RealmsError> {
+    if content.get("schema").and_then(Value::as_str) == Some(super::SCHEMA_V10)
+        && content
+            .get("realms")
+            .and_then(Value::as_array)
+            .is_some_and(|realms| {
+                realms
+                    .iter()
+                    .any(|realm| realm.get("boundary").is_some_and(Value::is_null))
+            })
+    {
+        return Err(RealmsError::Malformed {
+            path: path.into(),
+            detail: "boundary must be a word".into(),
+        });
+    }
     serde_json::from_value(content.clone()).map_err(|error| RealmsError::Malformed {
         path: path.to_string(),
         detail: error.to_string(),
@@ -116,6 +131,11 @@ fn judge_realm(map: &RealmMap, index: usize) -> Result<(), Unusable> {
     // are held to theirs (decision 0046 ruling 1).
     if realm.boundary.is_some() && older_than(&map.schema, Word::Boundary.introduced()) {
         return Err(unversioned(realm, Word::Boundary, &map.schema));
+    }
+    if realm.boundary == Some(Boundary::MicroVm)
+        && older_than(&map.schema, Word::MicroVm.introduced())
+    {
+        return Err(unversioned(realm, Word::MicroVm, &map.schema));
     }
     judge_house_and_dialect(map, realm)?;
     judge_crossing_lists(map, realm)?;

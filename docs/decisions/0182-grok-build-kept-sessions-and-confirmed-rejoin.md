@@ -92,3 +92,15 @@ and `kept_rejoin` qualification, decline and retraction law.
 - `docs/examples/adapters/grok.json` declares `record_kinds`, the unboxed
   `resume` MCP shape, and `supported` `resume.print-work-site` on `1.0.106`
   with the unmeasured writeback limitation recorded explicitly.
+
+## Addendum — 2026-12-29, boxed rejoin (#1828)
+
+Extend rulings 1–3 to Linux Grok Build 1.0.106 at `namespace` with boxed
+hands (`print-work-site-boxed`). The locked identity records `boxed`
+(default false for earlier native stores) and, only for boxed turns,
+`events_bytes` and `events_sha256`. Decline a different standing or
+changed pre-turn event file cold. After confirmation under decision 0184,
+atomically replace the identity before publishing the root. Version drift
+also starts cold under the requested standing.
+
+[Linux evidence](../evidence/adapters/grok-build-1-0.md#level-23-boxed-rejoin-2026-12-29)

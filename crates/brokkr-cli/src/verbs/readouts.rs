@@ -12,23 +12,35 @@ use brokkr_core::fold::fold;
 use brokkr_runtime::engine::artifacts::artifact_root;
 use brokkr_runtime::engine::evidence::{self, Retirement, RetirementHistory};
 use brokkr_runtime::realms::Hearth;
+use brokkr_store::ports::{EventLog, SqlitePorts};
 use brokkr_store::{Store, StoreError};
 use brokkr_view::capability_calls::{CallEvidence, CapabilityCall, NO_RETAINED};
 
-use crate::cli_args::{CompareArgs, CostsArgs, InspectArgs, JournalArgs, LedgerArgs, RealmsArgs};
-use crate::cli_args::{ReadViewArgs, ReplayArgs, RunsArgs};
+use crate::cli_args::TargetArgs;
+use crate::cli_args::{CompareArgs, InspectArgs, JournalArgs, LedgerArgs, RealmsArgs};
+use crate::cli_args::{ReadViewArgs, RunReadArgs, RunsArgs};
 use crate::cli_args::{SeatsArgs, TuiArgs, UiArgs, WatchArgs};
 use crate::run_pages::{self, Rows, Shows};
-use crate::store_target::read::{self as port_read, PortRunsAsk, PortTarget};
-use crate::store_target::StoreTarget;
+use crate::store_target::read::{self as port_read, PortRunsAsk, Source};
 use crate::{compare, fleet, ledger, realms, render, run_view, selector, tui};
 use crate::{hearths_of, journal_of, now_rfc3339, open_journal, resolve_in_hearths};
 use crate::{ui_journal, watch_loop, Access, Exit, Invocation};
 
 /// `brokkr stats costs`: per-seat cost and session accounting.
-pub(crate) fn costs(workspace: &Path, CostsArgs { run, journal }: CostsArgs) -> Result<ExitCode> {
-    let store = open_journal(&journal.journal(workspace)?, Access::Read)?;
-    let report = compare::costs(&store, &run)?;
+pub(crate) fn costs(
+    workspace: &Path,
+    RunReadArgs { run, target }: RunReadArgs,
+) -> Result<ExitCode> {
+    let report = match target.read(workspace)? {
+        Source::Sqlite(journal) => compare::costs(
+            &open_journal(&journal.journal(workspace)?, Access::Read)?,
+            &run,
+        )?,
+        Source::Port(port) => {
+            let (id, events) = port.selected(&run)?;
+            compare::stream_costs(id, events)
+        }
+    };
     println!("{}", serde_json::to_string_pretty(&report)?);
     Ok(Exit::Completed.into())
 }
@@ -36,17 +48,27 @@ pub(crate) fn costs(workspace: &Path, CostsArgs { run, journal }: CostsArgs) -> 
 /// `brokkr stats ledger`: the shipper's delivery ledger.
 pub(crate) fn ledger(
     workspace: &Path,
-    LedgerArgs { run, journal, repo }: LedgerArgs,
+    LedgerArgs { run, target, repo }: LedgerArgs,
 ) -> Result<ExitCode> {
-    let db = journal.journal(workspace)?;
-    anyhow::ensure!(
-        db.is_file(),
-        "journal does not exist: {}; ledger reads never create one",
-        db.display()
-    );
-    let store = Store::open_read_only(&db)?;
-    let run = selector::resolve_run(&store, &run)?;
-    let events = store.load(&run)?;
+    let (run, events) = match target.read(workspace)? {
+        Source::Port(port) => {
+            let (id, events) = port.selected(&run)?;
+            brokkr_store::admit_run_id(&id)?;
+            (id, events)
+        }
+        Source::Sqlite(journal) => {
+            let db = journal.journal(workspace)?;
+            anyhow::ensure!(
+                db.is_file(),
+                "journal does not exist: {}; ledger reads never create one",
+                db.display()
+            );
+            let store = Store::open_read_only(&db)?;
+            let run = selector::resolve_run(&store, &run)?;
+            let events = store.load(&run)?;
+            (run, events)
+        }
+    };
     match repo {
         Some(repo) => println!("{}", ledger::write(&run, events, &repo)?.display()),
         None => print!("{}", ledger::render(&run, events, workspace)?),
@@ -71,9 +93,20 @@ pub(crate) fn ui(
 /// `brokkr tui`: the console, drawn by `run_tui` over the world's hearths.
 pub(crate) fn tui(
     workspace: &Path,
-    TuiArgs { run, realms, db }: TuiArgs,
+    TuiArgs { run, target }: TuiArgs,
     run_tui: impl FnOnce(Vec<Hearth>, Option<String>, usize) -> Result<tui::Closed>,
+    viewer: &run_view::Viewer,
 ) -> Result<ExitCode> {
+    let JournalArgs { realms, db } = match target.read(workspace)? {
+        Source::Sqlite(journal) => journal,
+        Source::Port(port) => {
+            let id = run
+                .map(|name| port.selected(&name).map(|(id, _)| id))
+                .transpose()?;
+            (viewer.browse)(port, id, tui::Watched::Console)?;
+            return Ok(Exit::Completed.into());
+        }
+    };
     let hearths = hearths_of(workspace, realms, db)?;
     // Selectors resolve through decision 0015's one resolver —
     // but resolving needs a store, and `brokkr tui` refuses a
@@ -180,41 +213,23 @@ type Loaded = (
     LoadedInspect,
 );
 
-/// The journal read of `inspect`: [`run_view_of`] resolves, and announces,
-/// the journal the world names, exactly once.
-fn load_sqlite(
+/// Resolve once for both inspect and seats. SQLite keeps its paged read.
+fn load_inspect(
     workspace: &Path,
-    realms: Option<PathBuf>,
-    db: Option<PathBuf>,
+    target: TargetArgs,
     (run, shows, now): (&str, Shows, &str),
     read: Reads<'_>,
 ) -> Result<Loaded> {
-    let (v, s, r, st, rows) = run_view_of(workspace, realms, db, run, shows, now, read)?;
-    Ok((v, r, st, LoadedInspect::Sqlite(Box::new((s, rows)))))
-}
-
-/// `target` is the backend the operator named, or `None` where none is
-/// named and the journal is the world's.
-fn load_inspect(
-    workspace: &Path,
-    realms: Option<PathBuf>,
-    target: Option<&StoreTarget>,
-    secrets_file: Option<&Path>,
-    ask @ (run, _, now): (&str, Shows, &str),
-    read: Reads<'_>,
-) -> Result<Loaded> {
-    let port = match target {
-        None => return load_sqlite(workspace, realms, None, ask, read),
-        Some(StoreTarget::Sqlite(db)) => {
-            return load_sqlite(workspace, realms, Some(db.clone()), ask, read);
+    match target.read(workspace)? {
+        Source::Sqlite(JournalArgs { realms, db }) => {
+            let (v, s, r, st, rows) = run_view_of(workspace, realms, db, run, shows, now, read)?;
+            Ok((v, r, st, LoadedInspect::Sqlite(Box::new((s, rows)))))
         }
-        Some(StoreTarget::Fs(d)) => PortTarget::Fs(d),
-        Some(StoreTarget::Postgres(c)) => PortTarget::Postgres(c),
-        Some(StoreTarget::Http(endpoint)) => PortTarget::Http(endpoint, workspace, secrets_file),
-    };
-    crate::validate_realms(workspace, realms.as_deref())?;
-    let (v, r, st, evs) = port_read::inspect_load(port, run, now)?;
-    Ok((v, r, st, LoadedInspect::Port(evs)))
+        Source::Port(port) => {
+            let (v, r, st, events) = port.inspect(run, now)?;
+            Ok((v, r, st, LoadedInspect::Port(events)))
+        }
+    }
 }
 
 /// [`inspect`], its run read by `read`.
@@ -222,13 +237,7 @@ fn inspect_with(
     workspace: &Path,
     InspectArgs {
         run,
-        read:
-            ReadViewArgs {
-                journal: JournalArgs { realms, db },
-                store,
-                secrets_file,
-                json,
-            },
+        read: ReadViewArgs { target, json },
         phase,
         seat,
         capability_call,
@@ -239,18 +248,8 @@ fn inspect_with(
 ) -> Result<ExitCode> {
     let whole = json || capability_call.is_some();
     let now = crate::now_rfc3339();
-    // Only a named backend is resolved here: a journal the world names is
-    // resolved, and its map announced, once, by the read itself.
-    let target = StoreTarget::explicit_from_env(store.as_deref(), db.as_deref(), realms.is_some())
-        .transpose()?;
-    let (view, run, state, loaded) = load_inspect(
-        workspace,
-        realms,
-        target.as_ref(),
-        secrets_file.as_deref(),
-        (&run, Shows::of(whole), &now),
-        read,
-    )?;
+    let (view, run, state, loaded) =
+        load_inspect(workspace, target, (&run, Shows::of(whole), &now), read)?;
     if let Some(call_id) = capability_call {
         return print_call(
             (workspace, repo.as_deref(), &run, &loaded),
@@ -487,11 +486,7 @@ pub(crate) fn seats(workspace: &Path, args: SeatsArgs, out: &mut dyn Write) -> R
 /// the default, never the terminal's own width (#1167).
 fn seats_with(
     workspace: &Path,
-    SeatsArgs {
-        run,
-        journal: JournalArgs { realms, db },
-        json,
-    }: SeatsArgs,
+    SeatsArgs { run, target, json }: SeatsArgs,
     out: &mut dyn Write,
     read: Reads<'_>,
     style: impl FnOnce(render::Width) -> render::Style,
@@ -501,13 +496,10 @@ fn seats_with(
     // seats block of `inspect`'s readout or `inspect --json`'s
     // own bytes. Nothing is derived here and no wire object is
     // versioned for the verb.
-    let (view, ..) = run_view_of(
+    let (view, ..) = load_inspect(
         workspace,
-        realms,
-        db,
-        &run,
-        Shows::of(json),
-        &crate::now_rfc3339(),
+        target,
+        (&run, Shows::of(json), &crate::now_rfc3339()),
         read,
     )?;
     if json {
@@ -525,8 +517,7 @@ pub(crate) fn watch(
     workspace: &Path,
     WatchArgs {
         run,
-        realms,
-        db,
+        target,
         once,
         interval_ms,
         no_view,
@@ -534,14 +525,10 @@ pub(crate) fn watch(
     watch_iteration_limit: Option<usize>,
     viewer: &run_view::Viewer,
 ) -> Result<ExitCode> {
-    let db = journal_of(workspace, realms, db)?;
-    // Selectors resolve once, before the loop: a prefix that is
-    // unique now stays this frame's run even if another run is
-    // started while we watch.
-    let run = selector::resolve_run(&open_journal(&db, Access::Read)?, &run)?;
+    let (source, run) = run_view::Watching::resolve(workspace, target.read(workspace)?, &run)?;
     let (stdin, stdout) = (viewer.terminal)();
     if !once && run_view::opens(stdin, stdout, no_view) {
-        return run_view::watch(&db, &run, viewer);
+        return source.watch(&run, viewer);
     }
     let style = render::Style::detect();
     let is_tty = std::io::stdout().is_terminal();
@@ -550,15 +537,33 @@ pub(crate) fn watch(
     } else {
         watch_iteration_limit.unwrap_or(usize::MAX)
     };
+    // Arm before the first head read. Frames coalesce a backlog at the
+    // latest verified head, including after a missed wake.
+    let mut feed = if iterations > 1 {
+        match &source {
+            run_view::Watching::Sqlite(db) => open_journal(db, Access::Read)
+                .ok()
+                .and_then(|store| SqlitePorts::new(&store).subscriber())
+                .and_then(|open| open().ok()),
+            run_view::Watching::Port(_) => None,
+        }
+    } else {
+        None
+    };
     watch_loop(
-        &db,
+        &source,
         &run,
         interval_ms,
-        is_tty,
-        &style,
-        &mut std::io::stdout(),
-        &mut now_rfc3339,
-        &mut |ms| std::thread::sleep(std::time::Duration::from_millis(ms)),
+        crate::WatchFrames::new(is_tty, &style, &mut std::io::stdout(), &mut now_rfc3339),
+        &mut |ms| {
+            let timeout = Duration::from_millis(ms);
+            if !feed
+                .as_mut()
+                .is_some_and(|reader| reader.wait(timeout).is_ok())
+            {
+                std::thread::sleep(timeout);
+            }
+        },
         iterations,
     )
 }
@@ -566,11 +571,15 @@ pub(crate) fn watch(
 /// `brokkr runs replay`: rebuild state from the journal twice and compare.
 pub(crate) fn replay(
     workspace: &Path,
-    ReplayArgs { run, journal }: ReplayArgs,
+    RunReadArgs { run, target }: RunReadArgs,
 ) -> Result<ExitCode> {
-    let store = open_journal(&journal.journal(workspace)?, Access::Read)?;
-    let run = selector::resolve_run(&store, &run)?;
-    let events = store.load(&run)?;
+    let events = match target.read(workspace)? {
+        Source::Sqlite(journal) => {
+            let store = open_journal(&journal.journal(workspace)?, Access::Read)?;
+            store.load(&selector::resolve_run(&store, &run)?)?
+        }
+        Source::Port(port) => port.selected(&run)?.1,
+    };
     let first = format!("{:?}", fold(&events)?);
     let second = format!("{:?}", fold(&events)?);
     anyhow::ensure!(first == second, "replay was not deterministic");
@@ -594,9 +603,12 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
     let RunsArgs {
         read:
             ReadViewArgs {
-                journal: JournalArgs { realms, db },
-                store,
-                secrets_file,
+                target:
+                    TargetArgs {
+                        journal: JournalArgs { realms, db },
+                        store,
+                        secrets_file,
+                    },
                 json,
             },
         limit,
@@ -781,10 +793,13 @@ pub(crate) fn compare(
     CompareArgs {
         run_a,
         run_b,
-        journal,
+        target,
     }: CompareArgs,
 ) -> Result<ExitCode> {
-    compare::compare(&run_a, &run_b, &journal.journal(workspace)?)?;
+    match target.read(workspace)? {
+        Source::Sqlite(journal) => compare::compare(&run_a, &run_b, &journal.journal(workspace)?)?,
+        Source::Port(port) => compare::compare_port(&port, [&run_a, &run_b])?,
+    }
     Ok(Exit::Completed.into())
 }
 

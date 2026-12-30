@@ -253,9 +253,6 @@ macro_rules! delegate_sqlite_coordination_common {
         fn try_lock_dispatch(&self) -> Result<super::PortLockOutcome, crate::StoreError> {
             $crate::ports::sqlite_coord_ops::delegate::try_lock_dispatch()
         }
-        fn fenced_append_handles_cooldown_lock(&self) -> bool {
-            $crate::ports::sqlite_coord_ops::delegate_cooldowns::fenced_append_handles_cooldown_lock()
-        }
     };
 }
 pub(in crate::ports) use delegate_port_ops;

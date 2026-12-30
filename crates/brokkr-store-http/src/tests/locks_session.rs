@@ -149,6 +149,7 @@ impl brokkr_store::ports::ProjectionStore for NestedLockLostProj {
     ) -> Result<(), StoreError> {
         self.0.store(false, Ordering::SeqCst);
         Err(StoreError::ProjectionLag {
+            committed_head: None,
             run_id: run_id.to_string(),
             source: Box::new(StoreError::LockLost),
         })

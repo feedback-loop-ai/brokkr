@@ -199,7 +199,21 @@ impl SchemaKind {
         match self {
             SchemaKind::Coordination => ADDITIVE_COORDINATION_TABLES,
             SchemaKind::Projection => &[kept_runs::KEPT_RUNS_TABLE],
-            SchemaKind::EventLog => &[],
+            SchemaKind::EventLog => &[TableSpec {
+                name: ARRIVALS,
+                columns: &[
+                    col!(
+                        "run_id",
+                        Text,
+                        false,
+                        "PRIMARY KEY REFERENCES brokkr_runs(run_id)"
+                    ),
+                    col!("receipt", Text, false, ""),
+                ],
+                checks: &[],
+                table_constraints: &[],
+                indexes: &[],
+            }],
         }
     }
 
@@ -301,6 +315,8 @@ use worktrees::{verify_no_stale_worktree_branch_index, WORKTREES_TABLE};
 pub(crate) use worktrees::{
     WORKTREES_BRANCH_CONSTRAINT, WORKTREES_PATH_CONSTRAINT, WORKTREES_PKEY_CONSTRAINT,
 };
+
+pub(crate) const ARRIVALS: &str = "brokkr_arrivals";
 
 const EVENT_LOG_TABLES: &[TableSpec] = &[
     TableSpec {
@@ -536,6 +552,22 @@ pub(crate) fn init_all_schemas_tx(tx: &mut PgClient) -> Result<(), PgError> {
     Ok(())
 }
 
+fn ensure_schema_indexes(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+    if matches!(kind, SchemaKind::EventLog) {
+        ensure_claim_lease_index(tx)?;
+    }
+    for index_sql in kind
+        .tables()
+        .iter()
+        .chain(kind.additive_tables())
+        .flat_map(|table| table.indexes)
+    {
+        tx.query(index_sql, &[])?;
+    }
+    ensure_extra_indexes(tx, &kind.extra_indexes())?;
+    drop_legacy_indexes(tx, kind.legacy_indexes())
+}
+
 pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
     let lock_key = SCHEMA_INIT_LOCK_KEY.to_string();
     tx.query(ACQUIRE_SCHEMA_LOCK_SQL, &[Some(lock_key.as_str())])?;
@@ -545,18 +577,12 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
         tx.query(&table.create_table_sql(), &[])?;
     }
     migrate_older_if_present(tx, kind)?;
-    for table in all_tables.clone() {
+    for table in all_tables {
         verify_table_columns(tx, table)?;
         verify_table_checks(tx, table)?;
         verify_no_stale_worktree_branch_index(tx, table)?;
     }
-    for table in all_tables {
-        for index_sql in table.indexes {
-            tx.query(index_sql, &[])?;
-        }
-    }
-    ensure_extra_indexes(tx, &kind.extra_indexes())?;
-    drop_legacy_indexes(tx, kind.legacy_indexes())?;
+    ensure_schema_indexes(tx, kind)?;
     verify_schema_version(tx, kind.component())
 }
 
@@ -706,6 +732,41 @@ fn normalize_check_expr(expr: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+const CLAIM_LEASE_INDEX: &str = "brokkr_runs_claim_lease_idx";
+
+fn stale_claim_lease_index(tx: &mut PgClient, schema: &str) -> Result<bool, PgError> {
+    let params = [Some(schema), Some("brokkr_runs"), Some(CLAIM_LEASE_INDEX)];
+    let result = tx.query(SELECT_INDEX_DEF_SQL, &params)?;
+    let Some(row) = result.rows.first() else {
+        return Ok(false);
+    };
+    let def = row.get_str(0)?;
+    // The predicate may name the lease, but INCLUDE stores it in every index tuple.
+    let columns = def.split(" WHERE ").next().unwrap_or(def);
+    let (keys, included) = columns.split_once(" INCLUDE ").unwrap_or((columns, ""));
+    Ok(!keys.contains("(md5(claim_lease))") || included.contains("claim_lease"))
+}
+
+// Older read-only journals can lack this index. A writable open must
+// retire the raw lease key installed by earlier versions.
+fn ensure_claim_lease_index(tx: &mut PgClient) -> Result<(), PgError> {
+    let schema = current_schema(tx)?;
+    if stale_claim_lease_index(tx, &schema)? {
+        let drop_sql = format!(
+            "DROP INDEX IF EXISTS {}.{}",
+            quote_pg_ident(&schema),
+            quote_pg_ident(CLAIM_LEASE_INDEX)
+        );
+        tx.query(&drop_sql, &[])?;
+    }
+    tx.query(
+        "CREATE INDEX IF NOT EXISTS brokkr_runs_claim_lease_idx
+             ON brokkr_runs (md5(claim_lease)) WHERE claim_lease IS NOT NULL",
+        &[],
+    )?;
+    Ok(())
 }
 
 fn ensure_extra_indexes(

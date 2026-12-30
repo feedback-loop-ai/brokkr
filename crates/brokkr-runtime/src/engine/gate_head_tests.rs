@@ -170,7 +170,12 @@ fn drive_without_tree(engine: &mut Engine) {
             .map(|event| event.event_type),
         None
     );
-    assert_eq!(engine.spans.observed.as_ref().unwrap().head, None);
+    let success = journal
+        .iter()
+        .find(|e| e.event_type == EventType::EffectSucceeded)
+        .unwrap();
+    assert_eq!(success.payload["result"].get("covered"), None);
+    assert_eq!(engine.attempt.spans.observed, None);
     assert_eq!(*count.lock().unwrap(), 0);
 }
 
@@ -566,8 +571,8 @@ fn container_read_only_non_gate_span_passes_cleanly_without_recording_head() {
         .finish_gate_head_check(heads::Span::Effect, "eff-ro-clean", None)
         .unwrap();
     assert!(event.is_none());
-    assert!(engine.spans.observed.is_none());
-    assert!(engine.spans.checked.is_none());
+    assert!(engine.attempt.spans.observed.is_none());
+    assert!(engine.attempt.spans.checked.is_none());
 }
 
 #[test]
