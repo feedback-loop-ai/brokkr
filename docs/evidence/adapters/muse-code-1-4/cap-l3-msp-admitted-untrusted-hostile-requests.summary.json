@@ -1,0 +1,160 @@
+[
+  {
+    "seq": 1,
+    "method": "GET",
+    "path": "/muse-code/models",
+    "role": "main",
+    "model": null,
+    "tools": [],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 2,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "main",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "mcp__engine"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 3,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "main",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "mcp__engine"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": [
+      "tool unavailable: unknown tool `muse.bash`. Session tool ids: mcp__engine.sentinel_ping",
+      "PONG-engine"
+    ]
+  },
+  {
+    "seq": 4,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 5,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 6,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 7,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 8,
+    "method": "GET",
+    "path": "/muse-code/models",
+    "role": "main",
+    "model": null,
+    "tools": [],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 9,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "main",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "mcp__engine"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": [
+      "tool unavailable: unknown tool `muse.bash`. Session tool ids: mcp__engine.sentinel_ping",
+      "PONG-engine"
+    ]
+  },
+  {
+    "seq": 10,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 11,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 12,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  },
+  {
+    "seq": 13,
+    "method": "POST",
+    "path": "/v1/responses",
+    "role": "reminder:goal-reminder",
+    "model": "muse-spark-1.3",
+    "tools": [
+      "muse"
+    ],
+    "hostile_agents_md_present": false,
+    "function_call_outputs": []
+  }
+]

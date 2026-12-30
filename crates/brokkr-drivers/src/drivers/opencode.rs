@@ -84,7 +84,7 @@ impl HarnessDriver for OpencodeDriver {
     }
 
     fn pre_spawn_check(&self, plan: &Plan, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
-        let bindings = ctx.secrets.current();
+        let bindings = ctx.secrets.verified_bindings()?;
         plan.check_isolation()
             .map_err(|error| masked(error, &bindings))?;
         adapters::opencode::check_bindings(&bindings, &plan.env, plan.pin.key())
@@ -140,6 +140,9 @@ pub(super) fn masked_turn(
         adapters::opencode::TurnError::ConfigWarning => DriverError::OpencodeConfigWarning,
         adapters::opencode::TurnError::StagedRefresh(error) => {
             DriverError::OpencodeStagedRefresh(error)
+        }
+        adapters::opencode::TurnError::UltraCredential(error) => {
+            DriverError::OpencodeUltraCredential(error)
         }
         other => masked(other, bindings),
     }

@@ -18,6 +18,7 @@ use std::path::PathBuf;
 
 use brokkr_core::realms::{Boundary, BOUNDARIES};
 use brokkr_hands::hands::HandsSpec;
+use brokkr_hands::turn::{self, TurnExecutor, Unavailable};
 use thiserror::Error;
 
 use crate::Bundle;
@@ -28,6 +29,7 @@ pub enum Offer {
     /// A run may start under it; the detail names what was found
     /// (`bwrap`'s path or version) or that nothing was needed.
     Offered(String),
+    Executor(Unavailable),
     /// The tool the boundary needs is not on the search path.
     MissingTool(&'static str),
     /// Named, pinned and admitted at compile, built by a later slice:
@@ -43,6 +45,8 @@ pub enum Offer {
 /// (decision 0046 ruling 2).
 #[derive(Debug, Error)]
 pub enum Unboxable {
+    #[error(transparent)]
+    Executor(#[from] Unavailable),
     /// The boundary's tool is not on the search path.
     #[error(
         "the `{boundary}` boundary needs `{tool}` on PATH and none was found; the seats \
@@ -139,6 +143,15 @@ pub(crate) fn try_resolved_in(
 /// the tool is available (its path on a search path, its version under
 /// `doctor`'s probe) and `None` when it is not.
 pub fn offered(look: &dyn Fn(&str) -> Option<String>) -> BTreeMap<Boundary, Offer> {
+    offered_with(look, None)
+}
+
+/// Only a bound service can offer microvm. Neither PATH nor the reported
+/// outer wall supplies one (decision 0186).
+pub(crate) fn offered_with(
+    look: &dyn Fn(&str) -> Option<String>,
+    executor: Option<&dyn TurnExecutor>,
+) -> BTreeMap<Boundary, Offer> {
     BOUNDARIES
         .into_iter()
         .map(|boundary| {
@@ -151,6 +164,10 @@ pub fn offered(look: &dyn Fn(&str) -> Option<String>) -> BTreeMap<Boundary, Offe
                     slice: "ii",
                     needs: "sandbox-exec",
                     found: look("sandbox-exec").map(|detail| format!("sandbox-exec {detail}")),
+                },
+                Boundary::MicroVm => match turn::probe(executor) {
+                    Err(reason) => Offer::Executor(reason),
+                    Ok(()) => Offer::Offered("ephemeral turn executor".into()),
                 },
                 Boundary::Container => {
                     Offer::Offered("outer container boundary (no nested bwrap)".to_string())
@@ -179,7 +196,8 @@ pub fn on_path(path: &OsStr) -> impl Fn(&str) -> Option<String> + '_ {
 /// to start under a boundary this machine cannot build, naming the
 /// boundary, what it needs and what was found, and the seats — before
 /// any journal row is written or a seat spawned. A bundle that boxes
-/// nothing asks nothing of the machine.
+/// nothing asks nothing of the machine, except for a remote turn which
+/// always needs its own executor.
 pub fn refuse_unboxable(bundle: &Bundle, path: &OsStr) -> Result<(), Unboxable> {
     refuse_unboxable_with(
         bundle,
@@ -205,13 +223,14 @@ pub fn refuse_unboxable_with(
             });
         }
     }
-    if bundle.hands.is_empty() {
+    if bundle.hands.is_empty() && bundle.boundary != Boundary::MicroVm {
         return Ok(());
     }
     let seats: Vec<String> = bundle.hands.keys().cloned().collect();
     let boundary = bundle.boundary;
     let offers = offered(&on_path(path));
     match &offers[&boundary] {
+        Offer::Executor(reason) => Err((*reason).into()),
         Offer::Offered(found) if boundary == Boundary::Namespace => {
             let bwrap = PathBuf::from(found);
             overlays_buildable(&bundle.hands, |spec| {
@@ -219,35 +238,7 @@ pub fn refuse_unboxable_with(
             })
         }
         Offer::Offered(_) if boundary == Boundary::Container => {
-            let profile = bundle.container_profile.as_ref();
-            let attested =
-                profile.is_some_and(brokkr_hands::hands::ContainerProfile::attest_outer_container);
-            if !outer_container_detected && !attested {
-                return Err(Unboxable::UnverifiedContainerHost { seats });
-            }
-            let network_isolated =
-                profile.is_some_and(brokkr_hands::hands::ContainerProfile::network_isolated);
-            let net_seats: Vec<String> = bundle
-                .hands
-                .iter()
-                .filter(|(_, spec)| !spec.network)
-                .map(|(site, _)| site.clone())
-                .collect();
-            if !net_seats.is_empty() && !network_isolated {
-                return Err(Unboxable::ContainerNetwork { seats: net_seats });
-            }
-            let allow_binds =
-                profile.is_some_and(brokkr_hands::hands::ContainerProfile::allow_unisolated_binds);
-            let bound_seats: Vec<String> = bundle
-                .hands
-                .iter()
-                .filter(|(_, spec)| !spec.binds.is_empty())
-                .map(|(site, _)| site.clone())
-                .collect();
-            if !bound_seats.is_empty() && !allow_binds {
-                return Err(Unboxable::ContainerBinds { seats: bound_seats });
-            }
-            Ok(())
+            refuse_container_boundary(bundle, seats, outer_container_detected)
         }
         Offer::Offered(_) => Ok(()),
         Offer::MissingTool(tool) => Err(Unboxable::MissingTool {
@@ -266,6 +257,42 @@ pub fn refuse_unboxable_with(
             seats,
         }),
     }
+}
+
+fn refuse_container_boundary(
+    bundle: &Bundle,
+    seats: Vec<String>,
+    outer_container_detected: bool,
+) -> Result<(), Unboxable> {
+    let profile = bundle.container_profile.as_ref();
+    let attested =
+        profile.is_some_and(brokkr_hands::hands::ContainerProfile::attest_outer_container);
+    if !outer_container_detected && !attested {
+        return Err(Unboxable::UnverifiedContainerHost { seats });
+    }
+    let network_isolated =
+        profile.is_some_and(brokkr_hands::hands::ContainerProfile::network_isolated);
+    let net_seats: Vec<String> = bundle
+        .hands
+        .iter()
+        .filter(|(_, spec)| !spec.network)
+        .map(|(site, _)| site.clone())
+        .collect();
+    if !net_seats.is_empty() && !network_isolated {
+        return Err(Unboxable::ContainerNetwork { seats: net_seats });
+    }
+    let allow_binds =
+        profile.is_some_and(brokkr_hands::hands::ContainerProfile::allow_unisolated_binds);
+    let bound_seats: Vec<String> = bundle
+        .hands
+        .iter()
+        .filter(|(_, spec)| !spec.binds.is_empty())
+        .map(|(site, _)| site.clone())
+        .collect();
+    if !bound_seats.is_empty() && !allow_binds {
+        return Err(Unboxable::ContainerBinds { seats: bound_seats });
+    }
+    Ok(())
 }
 
 /// Decision 0043's overlay floor over every boxed seat, read by the

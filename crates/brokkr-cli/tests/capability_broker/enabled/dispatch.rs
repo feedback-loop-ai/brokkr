@@ -160,7 +160,7 @@ fn each_shipped_recipes_first_seat_dispatches_with_nothing_at_stake() {
         .map(|entry| entry.file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names.len(), 19, "{names:?}");
+    assert_eq!(names.len(), 20, "{names:?}");
     let mut seen = Vec::new();
     for name in &names {
         let bundle = std::fs::canonicalize(root.join("recipes").join(name)).unwrap();

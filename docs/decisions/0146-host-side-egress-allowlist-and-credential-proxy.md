@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-08
 
-Built: partial (#1609)
+Built: built — Slices A1 and A2 (#1609). Slice B (microvm) remains out of scope.
 Amends: 0012
 
 ## Context
@@ -19,14 +19,14 @@ hosts.
 
 Issue `#1609` advances `#216` ("The network inside the namespace box is a list,
 not a switch") and `#1461` in incremental slices:
-- **Slice A1 (built here):** pure closed egress allowlist and credential-binding
+- **Slice A1 (built):** pure closed egress allowlist and credential-binding
   policy model plus shared private/local/SSRF IP classifier in
   `brokkr-core::egress` (re-exported via `brokkr-protocol::hands_data::egress`
   and shared with `brokkr-store-pg`), together with the bounded, TLS-backed
   host-side `EgressProxy` library seam in `brokkr-hands::egress` reusing the
   workspace's existing `rustls`, `rustls-pki-types`, `webpki-roots`, and
   `zeroize` crates with zero new registry packages in `Cargo.lock`.
-- **Slice A2 (unbuilt):** wiring `hands.egress` through recipe/bundle schemas,
+- **Slice A2 (built):** wiring `hands.egress` through recipe/bundle schemas,
   run manifests, engine launch (`--unshare-net` socket mount), and journal
   decision recording.
 - **Slice B (`boundary: microvm`):** remains outside this decision so the proxy
@@ -192,3 +192,97 @@ not a switch") and `#1461` in incremental slices:
    no equivalent authenticated close. Exceeding `max_response_body_bytes`
    closes the client socket and records `UpstreamFailedAfterEgress` with
    `ResponseTooLarge`.
+
+## Addendum 2026-12-28 — Namespace launch (Slice A2, proposed)
+
+An inline workspace site or its agent may declare the following hands.
+
+```json
+{
+  "kind": "workspace",
+  "network": false,
+  "egress": {
+    "rules": [{
+      "host": "api.example.org",
+      "methods": ["GET"],
+      "path_prefixes": ["/v1"],
+      "credential": {
+        "header_name": "Authorization",
+        "scheme": "Bearer",
+        "secret_name": "DOCS_TOKEN"
+      }
+    }]
+  }
+}
+```
+
+Only the namespace boundary can enforce this transport. Direct networking
+stays disabled. A proxied site has external reach for replay and for the
+rule excluding networked hands beside an MCP capability. The canonical
+policy digest is a virtual file at `./@egress/<site>` in the existing manifest
+`files` map. The closed `hands` projection stays unchanged. A site without
+a policy has no such pin and starts no listener.
+
+The rule itself binds a host store name. Ordinary seat `secrets` remain
+incompatible with hands under 0043. A harness route credential using the
+same name refuses launch. Each site gets its own engine-owned proxy. Only
+the socket identity and opaque placeholders travel in its sealed reach,
+so an MCP server can rebuild the box even if the harness clears its
+environment. Bubblewrap mounts the held socket descriptor with
+`--unshare-net` active. A client can use the example policy as follows.
+
+```sh
+curl --unix-socket "$EGRESS_PROXY_SOCKET" \
+  -H "Authorization: Bearer $DOCS_TOKEN" http://api.example.org:443/v1/items
+```
+
+The local leg uses plain HTTP over the socket. The proxy authenticates the
+upstream over TLS and substitutes the bound value only on a matching rule.
+With credentials bound it buffers the bounded response and refuses a raw
+credential reflected in the headers or body before returning any bytes.
+The A1 framing limits above still apply.
+
+On completion the engine joins the proxy and removes its private socket
+directory. An abandoned launch drops the same guard. When requests were
+denied, the engine writes an `egress-denied` marker on `effect/checkpointed`.
+The event payload carries `egress.site` and `egress.denied` counts keyed by
+typed denial reason alongside the closed checkpoint. These counts continue
+after the detail log fills. No request text or credential enters that evidence.
+
+## Addendum 2026-12-28 — Slice A2 review (proposed)
+
+Policy, rule and credential objects require named fields. Placeholder names
+must leave the host and box environment controls intact, including Git
+identity, toolchain, loader, temporary directory and proxy settings.
+The proxy also reserves every harness home in the container forwarding
+list and Pi's separate `PI_CODING_AGENT_DIR` so a placeholder cannot
+redirect driver credential lookup.
+The proxy replaces client `Accept-Encoding` with `identity` and refuses
+any other response content coding before sending the head. It reserves
+space for the entire bounded scan before writing response bytes. Blocked
+reflections count as denials while the detailed log still records that
+the request reached the upstream.
+
+Each panel worker shuts down its listener and releases credentials as soon
+as its driver ends. The coordinator journals the counts in member order.
+Only the matching in-flight attempt can receive a denial checkpoint.
+Between attempts, a cooldown probe reports the same redacted counts on
+the engine diagnostic stream. The engine authorship field distinguishes
+this marker from a driver's ordinary `egress-denied` telemetry.
+
+Site policy pins remain in the run manifest. The base recipe digest
+excludes those virtual entries so a crew's choice of agent cannot change
+the identity of the recipe (decision 0136 ruling 7).
+
+## Addendum 2026-12-28 — Namespace environment and failed attempts (proposed)
+
+Only the namespace builder sets the socket and placeholder variables inside
+the box. The host driver keeps its own environment, including Vibe's choice
+of OIDC when no API key is set. Policy validation reserves the provider and
+telemetry settings shared with driver binding checks, harness prefixes, and
+variables that control code loading or certificate trust.
+
+The proxy reserves the response head limit before reading. Header fields
+and connection tokens borrow from wiped storage. A failed driver or panel
+checkpoint write still closes the listener and releases credentials. The
+engine returns the original store error without writing a denial checkpoint.

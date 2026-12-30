@@ -23,7 +23,7 @@ fn at(db: &Path) -> JournalArgs {
 }
 
 /// The repo's fixture journals, read and never regenerated.
-fn fixture(name: &str) -> (String, PathBuf, serde_json::Value) {
+fn fixture(name: &str) -> (String, PathBuf, brokkr_store::ImportSidecar) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let journal = root
         .join("fixtures/journals")

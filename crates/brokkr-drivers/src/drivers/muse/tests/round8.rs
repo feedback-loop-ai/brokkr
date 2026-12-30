@@ -846,8 +846,18 @@ fn observe_recorded_sources(corpus: &mut ObservedCorpus) {
                     .unwrap()
                     .parse()
                     .unwrap();
-                proof::read_session_log(&mut Cursor::new(&raw), session, PIN)
-                    .unwrap_or_else(|err| panic!("{name}: read_session_log failed: {err}"));
+                // A retained log spans visits, but each proof covers one turn.
+                let mut lines = raw.split_inclusive('\n');
+                let mut turn = String::new();
+                for row in &rows {
+                    turn.push_str(lines.next().unwrap());
+                    if row["payload_type"] == "session.end" {
+                        proof::read_session_log(&mut Cursor::new(&turn), session, PIN)
+                            .unwrap_or_else(|err| panic!("{name}: read_session_log failed: {err}"));
+                        turn.clear();
+                    }
+                }
+                assert!(turn.is_empty(), "{name}: unfinished turn");
                 corpus.observe_rows(&rows, JsonSource::SessionLog);
             }
             Disposition::Include(CorpusKind::Export) => observe_export_recording(name, corpus),

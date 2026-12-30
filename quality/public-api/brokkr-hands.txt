@@ -233,6 +233,11 @@ pub brokkr_hands::egress::ProxyEndpoint::UnixSocket(std::path::PathBuf)
 pub enum brokkr_hands::egress::ProxyListen
 pub brokkr_hands::egress::ProxyListen::Loopback
 pub brokkr_hands::egress::ProxyListen::Unix
+pub enum brokkr_hands::egress::WorkspaceProxyError
+pub brokkr_hands::egress::WorkspaceProxyError::Proxy(brokkr_hands::egress::EgressProxyError)
+pub brokkr_hands::egress::WorkspaceProxyError::Socket(core::io::error::Error)
+pub brokkr_hands::egress::WorkspaceProxyError::Store(brokkr_hands::secret::StoreError)
+pub brokkr_hands::egress::WorkspaceProxyError::Unsealed
 pub struct brokkr_hands::egress::EgressProxy
 impl brokkr_hands::egress::EgressProxy
 pub fn brokkr_hands::egress::EgressProxy::decisions(&self) -> brokkr_hands::egress::ProxySummary
@@ -240,6 +245,8 @@ pub fn brokkr_hands::egress::EgressProxy::endpoint(&self) -> &brokkr_hands::egre
 pub fn brokkr_hands::egress::EgressProxy::seat_config(&self) -> brokkr_hands::egress::SeatEgressConfig
 pub fn brokkr_hands::egress::EgressProxy::shutdown(self) -> brokkr_hands::egress::ProxySummary
 pub fn brokkr_hands::egress::EgressProxy::start(brokkr_core::egress::EgressPolicy, alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, brokkr_hands::egress::ProxyListen, brokkr_hands::egress::ProxyConfig) -> core::result::Result<Self, brokkr_hands::egress::EgressProxyError>
+impl brokkr_hands::egress::EgressProxy
+pub fn brokkr_hands::egress::EgressProxy::start_workspace(&brokkr_core::egress::EgressPolicy, &brokkr_protocol::hands_data::sealed::Sealed) -> core::result::Result<(Self, brokkr_protocol::hands_data::sealed::Sealed), brokkr_hands::egress::WorkspaceProxyError>
 impl core::fmt::Debug for brokkr_hands::egress::EgressProxy
 pub fn brokkr_hands::egress::EgressProxy::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for brokkr_hands::egress::EgressProxy
@@ -259,6 +266,7 @@ impl core::default::Default for brokkr_hands::egress::ProxyConfig
 pub fn brokkr_hands::egress::ProxyConfig::default() -> Self
 pub struct brokkr_hands::egress::ProxySummary
 pub brokkr_hands::egress::ProxySummary::decisions: alloc::vec::Vec<brokkr_core::egress::EgressDecision>
+pub brokkr_hands::egress::ProxySummary::denials: alloc::collections::btree::map::BTreeMap<brokkr_core::egress::EgressDenyReason, u64>
 pub brokkr_hands::egress::ProxySummary::dropped_decisions: usize
 pub struct brokkr_hands::egress::SeatEgressConfig
 pub brokkr_hands::egress::SeatEgressConfig::endpoint: brokkr_hands::egress::ProxyEndpoint
@@ -422,6 +430,7 @@ pub brokkr_hands::hands::CleanupReason::Io(alloc::string::String)
 pub brokkr_hands::hands::CleanupReason::NotADirectory
 pub brokkr_hands::hands::CleanupReason::OverlapsCommonDir
 pub enum brokkr_hands::hands::ContainerHandsError
+pub brokkr_hands::hands::ContainerHandsError::Egress
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore
 pub brokkr_hands::hands::ContainerHandsError::ExposedSecretsStore::path: std::path::PathBuf
 pub brokkr_hands::hands::ContainerHandsError::UnisolatedBinds
@@ -1168,3 +1177,18 @@ pub brokkr_hands::tree::Counted::bytes: u64
 pub brokkr_hands::tree::Counted::unreadable: core::option::Option<std::path::PathBuf>
 pub fn brokkr_hands::tree::count_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
 pub fn brokkr_hands::tree::remove_tree(&std::path::Path) -> core::result::Result<core::option::Option<u64>, brokkr_hands::tree::TreeError>
+pub mod brokkr_hands::turn
+pub enum brokkr_hands::turn::Resources
+pub brokkr_hands::turn::Resources::Absent
+pub brokkr_hands::turn::Resources::Present
+pub enum brokkr_hands::turn::Unavailable
+pub brokkr_hands::turn::Unavailable::Missing
+pub brokkr_hands::turn::Unavailable::Unconfigured
+pub trait brokkr_hands::turn::TurnExecutor: core::marker::Send
+pub fn brokkr_hands::turn::TurnExecutor::boot(&mut self, &str, brokkr_protocol::Message, core::time::Duration) -> core::result::Result<brokkr_protocol::Message, brokkr_protocol::turn::Fault>
+pub fn brokkr_hands::turn::TurnExecutor::destroy(&mut self, &str) -> core::result::Result<(), brokkr_protocol::turn::Fault>
+pub fn brokkr_hands::turn::TurnExecutor::execute(&mut self, brokkr_protocol::Message) -> core::result::Result<brokkr_protocol::turn::Reply, brokkr_protocol::turn::Fault>
+pub fn brokkr_hands::turn::TurnExecutor::inspect(&self, &str) -> core::result::Result<brokkr_hands::turn::Resources, brokkr_protocol::turn::Fault>
+pub fn brokkr_hands::turn::TurnExecutor::probe(&self) -> core::result::Result<(), brokkr_hands::turn::Unavailable>
+pub fn brokkr_hands::turn::dispatch(&mut dyn brokkr_hands::turn::TurnExecutor, &brokkr_protocol::turn::Turn<'_>, core::time::Duration) -> core::result::Result<brokkr_protocol::turn::Returned, brokkr_protocol::turn::Fault>
+pub fn brokkr_hands::turn::probe(core::option::Option<&dyn brokkr_hands::turn::TurnExecutor>) -> core::result::Result<(), brokkr_hands::turn::Unavailable>

@@ -11,7 +11,24 @@ use super::{contracts_tree, digest, workspace};
 /// Recorded from this tree before the agent library existed, plus the
 /// realms map v1 — pinned when decision 0026 landed `forge.realms/v2`
 /// beside it, so "beside, never inside" is machine-checked.
-const FROZEN: [(&str, &str); 71] = [
+const FROZEN: [(&str, &str); 75] = [
+    (
+        "contracts/realms.v10.schema.json",
+        "e4d88dbc4a9a17d39d1e1556961692586913e500ffbe30e084a4272cb36c7574",
+    ),
+    (
+        "contracts/run-manifest.v17.schema.json",
+        "8f7b363afb206c3c0c8d7ba0cef675b2a87193fb0e22dbf85e88d4b5cd36636c",
+    ),
+    // Decision 0147 ruling 3 adds the optional approval gates beside v15.
+    (
+        "contracts/run-manifest.v16.schema.json",
+        "d40c579d12df68b8e1e2909d02e39ab41967676ede1a168c2ced7330f77cd137",
+    ),
+    (
+        "contracts/effect-boundary.v2.schema.json",
+        "70fa7013ad3bc11fe24575ebce0cc3f636fea3629ee96a9840f8720940a9e5c7",
+    ),
     // Decision 0109 ruling 8 (#1088 Slice 1; decision 0154) adds
     // `gate-read.v1` as an optional additive payload extension at event_schema 1.
     (

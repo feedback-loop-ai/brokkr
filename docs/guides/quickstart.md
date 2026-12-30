@@ -131,15 +131,15 @@ absolute checkout path with `git config --global --add safe.directory /absolute/
 realm applies scoped Git trust once the run starts.
 
 Which shipped bundles run under `harness` today is a fact of the tree,
-not a promise: the twelve whose hands sites are their own `./` exec gates
-compile — `recipes/fast`, `recipes/landing`, `recipes/standby`, `recipes/node`, `recipes/preflight`,
+not a promise: the thirteen whose hands sites are their own `./` exec gates
+compile — `recipes/brokkr-fast`, `recipes/fast`, `recipes/landing`, `recipes/standby`, `recipes/node`, `recipes/preflight`,
 `recipes/review-first`, `recipes/research`, `recipes/research-dsh`, `recipes/wager-harness`,
 `recipes/wager-harness-dsh`, `recipes/wager-harness-muse` and
-`recipes/verify`. Six refuse, each naming the ground the compiler
+`recipes/verify`. Seven refuse, each naming the ground the compiler
 reaches first: `recipes/self` and `recipes/panel-review` because their
 reviewer's chain reaches claude and `adapters/claude.json` declares no
 `hands.harness.gate` until the operator's measurement lands (see
-[provider adapters](provider-adapters.md)); `recipes/triage` and
+[provider adapters](provider-adapters.md)); `recipes/commission`, `recipes/triage` and
 `recipes/night-shift`, and `recipes/gpt-flash`, which extends `triage`,
 because their `analyze:check` dialect step is an exec gate whose argv is
 not the bundle's own script, refused under `harness` and `open` until a
@@ -154,7 +154,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.21.0
+brokkr 0.22.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -172,7 +172,7 @@ brokkr 0.21.0
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.21.0, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.22.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …
@@ -806,7 +806,7 @@ added agent 'fast-reviewer' at /home/you/my-app/.brokkr/agents/fast-reviewer.jso
 In a folder, `fast`'s verify and ship are the folder's own, the seats
 `brokkr init` wrote (decision 0091,
 [`recipes/fast/README.md`](../../recipes/fast/README.md)). The other
-seventeen recipes in Brokkr's `recipes/` are **Brokkr-only**, written
+eighteen recipes in Brokkr's `recipes/` are **Brokkr-only**, written
 for Brokkr's own runs and realm. Decision
 [0087](../decisions/0087-the-base-offices-are-the-ones-init-writes.md)'s
 ruling 5 gives each recipe's class and its reason.

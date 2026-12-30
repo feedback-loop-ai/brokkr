@@ -395,7 +395,7 @@ pub fn import_fixtures(store: &mut Store) -> (Vec<String>, Vec<String>) {
     for (journal, ndjson, events) in fixture_events() {
         let sidecar = std::fs::read_to_string(journal.with_extension("manifest.json"));
         let manifest = sidecar.map_or_else(
-            |_| serde_json::json!({}),
+            |_| crate::ImportSidecar::default(),
             |text| serde_json::from_str(&text).expect("a sidecar manifest is JSON"),
         );
         let run_id = events[0].run_id.clone();

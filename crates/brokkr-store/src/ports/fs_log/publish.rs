@@ -78,7 +78,11 @@ pub(super) fn populate_run_dir(
     metadata: Option<&RunMetadata>,
     claim_lease: Option<&str>,
     envelopes: &[EventEnvelope],
+    arrival: Option<&crate::Arrival>,
 ) -> Result<(), StoreError> {
+    if let Some(receipt) = arrival {
+        write_json_synced_file(&staging.join(super::ARRIVAL_FILE), receipt)?;
+    }
     populate_initial_events(staging, envelopes)?;
     write_json_synced_file(&staging.join(MANIFEST_FILE), manifest)?;
     write_new_synced_file(&staging.join(LOCK_FILE), &[])?;
@@ -97,13 +101,13 @@ pub(super) fn create_run_dir_atomic(
     run_id: &str,
     manifest: &Value,
     metadata: Option<&RunMetadata>,
-    claim_lease: Option<&str>,
+    arrival: Option<&crate::Arrival>,
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     create_run_dir_atomic_with(
         root,
         run_id,
-        |staging| populate_run_dir(staging, manifest, metadata, claim_lease, envelopes),
+        |staging| populate_run_dir(staging, manifest, metadata, None, envelopes, arrival),
         sync_dir,
     )
 }

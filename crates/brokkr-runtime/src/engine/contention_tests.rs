@@ -1270,6 +1270,58 @@ fn lock_before_append(db: PathBuf, peer: WriteLock, skip: usize) {
 }
 
 #[test]
+fn pinned_first_turn_recovers_a_contended_terminal_append() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("realm.db");
+    let (started, _) = failing_with_cap(dir.path(), 1);
+    let run = started.run_id.clone();
+    let bundle = started.bundle.clone();
+    drop(started);
+    let mut engine = Engine::resume(
+        Store::open(&db).unwrap(),
+        bundle,
+        &run,
+        Some(dir.path().join("work")),
+    )
+    .unwrap();
+    engine
+        .store
+        .set_patience(std::time::Duration::from_millis(25))
+        .unwrap();
+    let seq = engine.pin_resume_history().unwrap().last().unwrap().seq;
+    let peer = WriteLock::default();
+    lock_before_append(db, peer.clone(), 2);
+    let end = engine
+        .drive_racing(|error| {
+            assert!(matches!(
+                error,
+                EngineError::Store(StoreError::Contended {
+                    operation: "append",
+                    ..
+                })
+            ));
+            drop(peer.borrow_mut().take().unwrap());
+        })
+        .unwrap();
+    assert_eq!(end.state.run.status(), Status::AwaitingOperator);
+    let events = engine.store.load(&run).unwrap();
+    let suffix: Vec<_> = events[seq as usize..]
+        .iter()
+        .map(|event| event.event_type)
+        .collect();
+    assert_eq!(
+        suffix,
+        [
+            EventType::EffectStarted,
+            EventType::EffectCheckpointed,
+            EventType::EffectFailed,
+            EventType::RunParked
+        ]
+    );
+    assert_eq!(fold(&events).unwrap().last_hash, end.state.last_hash);
+}
+
+#[test]
 fn a_held_outcomes_contended_park_reaches_the_lawful_end_again() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("realm.db");
@@ -1626,8 +1678,8 @@ fn a_terminal_event_behind_a_held_lock_gets_every_settling_patience_first() {
 }
 
 /// `result`, held as `attempt_id`'s success of effect-1.
-fn held_success(attempt_id: &str, result: Value) -> checkpoints::HeldOutcome {
-    checkpoints::HeldOutcome {
+fn held_success(attempt_id: &str, result: Value) -> contention::HeldOutcome {
+    contention::HeldOutcome {
         event_type: EventType::EffectSucceeded,
         payload: json!({"effect_id": "effect-1", "attempt_id": attempt_id, "result": result}),
         attempt_id: Some(attempt_id.into()),
@@ -1636,8 +1688,8 @@ fn held_success(attempt_id: &str, result: Value) -> checkpoints::HeldOutcome {
     }
 }
 
-fn land_refused_held(mut engine: Engine, held: checkpoints::HeldOutcome) -> EventEnvelope {
-    engine.held_outcome = Some(held);
+fn land_refused_held(mut engine: Engine, held: contention::HeldOutcome) -> EventEnvelope {
+    engine.attempt.held_outcome = Some(held);
     let end = engine
         .lawful_end_under_contention(contended("append"))
         .expect("a refusal of a held result is an outcome, not an error");
@@ -1846,13 +1898,13 @@ fn a_held_refused_composite_result_evaluates_actual_executed_sites() {
 fn an_outcome_held_for_another_attempt_is_never_journaled_for_this_one() {
     let dir = tempfile::tempdir().unwrap();
     let mut engine = in_flight(dir.path());
-    engine.held_outcome = Some(held_success("attempt-0", json!({"result": "complete"})));
+    engine.attempt.held_outcome = Some(held_success("attempt-0", json!({"result": "complete"})));
     let end = engine
         .lawful_end_under_contention(contended("append"))
         .expect("a settled attempt parks lawfully")
         .expect("with no outcome held for this attempt, the park ends the drive");
     assert_eq!(end.state.run.status(), Status::AwaitingOperator);
-    assert!(engine.held_outcome.is_none());
+    assert!(engine.attempt.held_outcome.is_none());
     let events = engine.store.load(&engine.run_id).unwrap();
     let tail: Vec<_> = events[events.len() - 2..]
         .iter()

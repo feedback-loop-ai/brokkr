@@ -1,0 +1,50 @@
+name: live PostgreSQL
+
+on:
+  pull_request:
+    paths:
+      - 'crates/brokkr-store*/**'
+      - 'crates/brokkr-runtime/**'
+      - 'crates/brokkr-cli/**'
+      - 'crates/brokkr-core/**'
+      - 'tests/support/live_pg.rs'
+      - 'Cargo.*'
+      - 'scripts/live-postgres.*'
+      - 'scripts/tests/test_live_postgres.py'
+      - 'scripts/run-it-tests.sh'
+      - 'scripts/test-summary.sh'
+      - '.github/workflows/live-postgres.yml'
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  live-postgres:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: 1.98.0
+      - name: Prepare PostgreSQL and the locked Cargo cache
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y postgresql-16
+          echo /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+          cargo fetch --locked
+      - name: Check missing configuration, execution counts and teardown
+        run: python3 scripts/tests/test_live_postgres.py -v
+      - name: Run store and served journal cases on disposable clusters
+        env:
+          BROKKR_TEST_PG_URL: postgres://postgres@127.0.0.1:55432/postgres
+        run: exec python3 scripts/live-postgres.py

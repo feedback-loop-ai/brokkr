@@ -289,7 +289,7 @@ pub(super) fn at_seats(key: &str) -> Tui {
 /// files share: its backend displays the text the snapshots hold, and its
 /// buffer keeps the styles that text drops.
 pub(super) fn drawn(tui: &Tui, views: &Views, width: u16, height: u16) -> Terminal<TestBackend> {
-    let mut terminal = Terminal::new(TestBackend::new(width, height)).unwrap();
+    let mut terminal = test_terminal(width, height);
     terminal.draw(|frame| draw(frame, tui, views)).unwrap();
     terminal
 }
@@ -1315,7 +1315,7 @@ fn the_panic_hook_restores_first_chains_second_and_is_put_back_after() {
 fn the_shell_redraws_keeps_keys_live_through_a_bad_journal_and_gives_up_at_last() {
     let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
     let saved = std::panic::take_hook();
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut terminal = test_terminal(100, 30);
 
     // A source that answers "nothing moved" keeps the frame it has.
     script(&[Key::Down, Key::Char('r'), Key::Quit]);
@@ -1397,7 +1397,7 @@ fn the_shell_redraws_keeps_keys_live_through_a_bad_journal_and_gives_up_at_last(
 #[test]
 fn the_shell_asks_for_the_seats_subject_only_while_that_seat_is_open() {
     let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut terminal = test_terminal(100, 30);
     script(&[
         Key::Down,
         Key::Enter,
@@ -2881,7 +2881,7 @@ fn a_whole_tui_session_writes_nothing_at_all() {
         Key::Quit,
     ]);
     let mut source = reading(&db);
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut terminal = test_terminal(100, 30);
     let mut tui = Tui::new(None);
     let code = drive(&mut terminal, &test_ops(), &mut source, &mut tui, 40).unwrap();
     assert_eq!(code, Closed::Quit);
@@ -4832,7 +4832,7 @@ fn asking_tabs(hearths: Vec<Hearth>, keys: &[Key]) -> (Vec<usize>, Tui) {
         asked.push(ask.tab);
         inner(ask)
     };
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut terminal = test_terminal(100, 30);
     script(keys);
     let mut tui = tabbed_tui(&["alpha", "beta"]);
     drive(&mut terminal, &test_ops(), &mut source, &mut tui, 6).unwrap();
@@ -4893,7 +4893,7 @@ fn a_hearth_with_no_journal_yet_is_empty_and_does_not_end_the_console() {
     let beta = dir.path().join("beta.db");
 
     let mut source = crate::tui_read::tui_source(alpha_and_beta(&alpha, &beta));
-    let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
+    let mut terminal = test_terminal(100, 30);
     script(&[Key::Char(']')]);
     let mut tui = tabbed_tui(&["alpha", "beta"]);
     // Well past the give-up bound: the old behaviour bailed on the
@@ -5719,24 +5719,40 @@ fn the_unknown_record_notice_reaches_the_pane_and_both_doors() {
     assert!(all.contains("unrecognized transcript records: 3"), "{all}");
 }
 
+type SavedPanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
+
+fn lock_test_terminal(
+    w: u16,
+    h: u16,
+) -> (
+    std::sync::MutexGuard<'static, ()>,
+    SavedPanicHook,
+    Terminal<TestBackend>,
+) {
+    let serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
+    let saved = std::panic::take_hook();
+    (serialized, saved, test_terminal(w, h))
+}
+
+fn transcript_views(turns: usize, notice: Option<&str>) -> Views {
+    let mut view = views();
+    let mut read = read_of(turns_of(turns), false);
+    if let Some(notice) = notice {
+        read.notices = vec![notice.to_string()];
+    }
+    view.transcript = Some(read);
+    view
+}
+
 /// M6: a notice-only refresh leaves the turns alone but must recompose an
 /// open transcript door, so the pane and the door always report the same
 /// snapshot. This drives the real `drive` transition, not `apply` alone.
 #[test]
 fn a_notice_only_refresh_recomposes_the_open_transcript_door() {
-    let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let saved = std::panic::take_hook();
-    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    let (_serialized, saved, mut terminal) = lock_test_terminal(140, 30);
 
-    let mut first = views();
-    let mut first_read = read_of(turns_of(2), false);
-    first_read.notices = vec!["first notice".to_string()];
-    first.transcript = Some(first_read);
-
-    let mut second = views();
-    let mut second_read = read_of(turns_of(2), false);
-    second_read.notices = vec!["second notice".to_string()];
-    second.transcript = Some(second_read);
+    let first = transcript_views(2, Some("first notice"));
+    let second = transcript_views(2, Some("second notice"));
 
     script(&[Key::Enter, Key::Quit]);
     let mut tui = at_transcript(&first);
@@ -6661,16 +6677,11 @@ fn transcript_invalidates_compares_every_identity_member() {
 /// from the fresh fold closes the door in the same frame.
 #[test]
 fn drive_recomposes_a_turn_door_then_clears_a_vanished_subject() {
-    let _serialized = TERMINAL.lock().unwrap_or_else(|error| error.into_inner());
-    let saved = std::panic::take_hook();
-    let mut terminal = Terminal::new(TestBackend::new(140, 30)).unwrap();
+    let (_serialized, saved, mut terminal) = lock_test_terminal(140, 30);
 
-    let mut first = views();
-    first.transcript = Some(read_of(turns_of(2), false));
-    let mut refreshed = views();
-    refreshed.transcript = Some(read_of(turns_of(2), false));
-    let mut readable_again = views();
-    readable_again.transcript = Some(read_of(turns_of(2), false));
+    let first = transcript_views(2, None);
+    let refreshed = transcript_views(2, None);
+    let readable_again = transcript_views(2, None);
     let mut vanished = views_with("absent");
     if let Some(run) = vanished.run.as_mut() {
         run.participants.clear();

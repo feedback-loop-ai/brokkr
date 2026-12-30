@@ -154,6 +154,18 @@ pub(super) fn check_todos(value: &Value, source: JsonSource) -> Result<(), Error
     gate::todo_count(value).map(|_| ()).ok_or(source.error())
 }
 
+pub(super) fn check_intake(command: &Value, source: JsonSource) -> Result<(), Error> {
+    let start = command.get("background_tasks").is_some();
+    let metadata = command.get("session_metadata").is_some();
+    let submit = command.get("acceptance_identity").is_some();
+    let prompt = command.get("prompt").is_some();
+    match (command["kind"].as_str(), start, metadata, submit, prompt) {
+        (Some("session_start"), true, true, false, false)
+        | (Some("turn_submit"), false, false, true, true) => Ok(()),
+        _ => Err(source.error()),
+    }
+}
+
 pub(super) fn check_word(value: &Value, word: &str, source: JsonSource) -> Result<(), Error> {
     (value == word).then_some(()).ok_or(source.error())
 }

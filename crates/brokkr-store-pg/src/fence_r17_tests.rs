@@ -588,7 +588,9 @@ fn r17_split_path_projection_checks_store_identity() {
         .unwrap_err();
     assert!(matches!(
         err,
-        StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles)
+        StoreError::FencedAppendLanded { envelope, source }
+            if envelope.event_hash == phase.event_hash
+            && matches!(*source, StoreError::UnsupportedTopology(TopologyRefusal::MixedStoreHandles))
     ));
 }
 
@@ -852,6 +854,44 @@ fn r17_malformed_wait_inside_shared_and_split_fence_poisons() {
         )
         .unwrap_err();
     assert!(matches!(split_bad, StoreError::ProviderWait(_)));
+}
+
+fn deny_index_ddl(srv: &MockPgServer, sql: &str) {
+    srv.db.lock().unwrap().on_query = Some((
+        sql.into(),
+        std::sync::Arc::new(|db| {
+            db.denied_ddl_roles.insert("brokkr".into());
+        }),
+    ));
+}
+
+#[test]
+fn writer_fallback_refuses_raw_claim_lease_index() {
+    let srv = MockPgServer::start();
+    let cfg = srv.config();
+    PgStore::connect(&cfg).unwrap();
+    deny_index_ddl(
+        &srv,
+        "CREATE INDEX IF NOT EXISTS brokkr_runs_claim_lease_idx ON brokkr_runs (md5(claim_lease)) WHERE claim_lease IS NOT NULL",
+    );
+    PgStore::connect(&cfg).unwrap();
+
+    let key = ("public".into(), "brokkr_runs_claim_lease_idx".into());
+    for columns in ["(claim_lease)", "(md5(claim_lease)) INCLUDE (claim_lease)"] {
+        let def = format!("CREATE INDEX brokkr_runs_claim_lease_idx ON public.brokkr_runs USING btree {columns} WHERE (claim_lease IS NOT NULL)");
+        srv.db.lock().unwrap().index_defs.insert(key.clone(), def);
+        deny_index_ddl(
+            &srv,
+            r#"DROP INDEX IF EXISTS "public"."brokkr_runs_claim_lease_idx""#,
+        );
+        assert!(
+            matches!(
+                PgStore::connect(&cfg),
+                Err(PgError::IncompatibleSchema(msg)) if msg == "index 'brokkr_runs_claim_lease_idx' needs recreation"
+            ),
+            "{columns}"
+        );
+    }
 }
 
 #[test]

@@ -34,7 +34,7 @@ fn unsettled_notice(fx: &LinkedFixture, path: &Path) -> String {
 #[test]
 fn an_unsettled_gate_only_move_keeps_the_store_unreclaimed_and_tells_the_step() {
     let (fx, mut eng, path, tip) = moved_store("gate-unsettled");
-    eng.stderr.active = Some("gate said\n".into());
+    eng.attempt.stderr.active = Some("gate said\n".into());
 
     let refused = eng.promote_sequence_private_git(true, false).unwrap_err();
 
@@ -48,7 +48,7 @@ fn an_unsettled_gate_only_move_keeps_the_store_unreclaimed_and_tells_the_step() 
         }
     );
     let told = format!("gate said\n{}", unsettled_notice(&fx, &path));
-    assert_eq!(eng.stderr.active.as_deref(), Some(told.as_str()));
+    assert_eq!(eng.attempt.stderr.active.as_deref(), Some(told.as_str()));
     assert!(path.join("worktrees/wt-a/index").is_file());
     assert_eq!(git_ok(&fx.main, &["rev-parse", BRANCH]), fx.base_oid);
     std::fs::remove_dir_all(path).unwrap();
@@ -64,9 +64,13 @@ fn a_kept_notice_joins_a_steps_stderr_on_a_line_of_its_own() {
         (Some("said"), "said\nkept"),
         (Some("said\n"), "said\nkept"),
     ] {
-        eng.stderr.active = existing.map(str::to_string);
+        eng.attempt.stderr.active = existing.map(str::to_string);
         eng.append_kept_notice_to_stderr("kept");
-        assert_eq!(eng.stderr.active.as_deref(), Some(told), "{existing:?}");
+        assert_eq!(
+            eng.attempt.stderr.active.as_deref(),
+            Some(told),
+            "{existing:?}"
+        );
     }
 }
 
@@ -92,7 +96,7 @@ fn a_gate_defect_store_the_runner_cannot_take_back_keeps_its_branch_name() {
         (kept_path.as_path(), reference.as_str()),
         (path.as_path(), BRANCH)
     );
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
     std::fs::remove_dir(path).unwrap();
 }
 
@@ -102,14 +106,14 @@ fn a_store_only_a_gate_moved_is_discarded_and_an_unmoved_one_promotes_nothing() 
     let mut reason = String::from("step failed");
     eng.settle_non_success_sequence_private_git(false, true, &mut reason);
     assert_eq!(reason, "step failed");
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
     assert!(!path.exists());
     assert_eq!(git_ok(&fx.main, &["rev-parse", BRANCH]), fx.base_oid);
 
     let (mut idle, path) = fx.stage_engine("idle", "run-idle", BranchPolicy::RequireBranch);
     idle.settle_non_success_sequence_private_git(false, true, &mut reason);
     assert_eq!(reason, "step failed");
-    assert!(idle.private_git.is_none());
+    assert!(idle.attempt.private_git.is_none());
     assert!(!path.exists());
 }
 

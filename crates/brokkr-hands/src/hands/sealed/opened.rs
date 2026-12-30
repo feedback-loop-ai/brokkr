@@ -62,7 +62,9 @@ pub(in crate::hands) enum Expected {
 pub(in crate::hands) fn open_sources(
     sealed: &Sealed,
 ) -> Result<Vec<(PathBuf, Option<OwnedFd>)>, Drifted> {
-    let sources = sources(sealed).into_iter();
+    let sources = sources(sealed)
+        .into_iter()
+        .chain(sealed.egress().map(|mount| &mount.socket));
     let held = sources.map(|source| Ok((source.path().to_path_buf(), held(source)?)));
     let held = held.collect::<Result<Vec<_>, Drifted>>()?;
     #[cfg(test)]

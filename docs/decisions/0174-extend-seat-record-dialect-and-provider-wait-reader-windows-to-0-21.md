@@ -5,17 +5,7 @@ Date: 2026-12-18
 
 Built: built — docs-only lifecycle extension in `docs/guides/versioning.md`; existing readers in `brokkr_store::SeatRecordVersion`, `brokkr_runtime::dialect::SCHEMAS` and `brokkr_core::provider_waits` remain active through the `0.21` minor line
 Supersedes in part: 0143
-Extends the reader of: contracts/seat-record.v1.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v2.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v3.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v4.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v5.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v6.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v7.schema.json to 0.21
-Extends the reader of: contracts/seat-record.v8.schema.json to 0.21
-Extends the reader of: contracts/dialect.v1.schema.json to 0.21
-Extends the reader of: contracts/dialect.v2.schema.json to 0.21
-Extends the reader of: contracts/provider-wait.v1.schema.json to 0.21
+Superseded in part by: 0200
 
 ## Context
 

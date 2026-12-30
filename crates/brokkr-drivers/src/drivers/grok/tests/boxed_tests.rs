@@ -465,7 +465,11 @@ fn grok_boxed_verify_refuses_recorded_mcp_start_failure() {
 
 #[test]
 fn grok_boxed_events_cover_every_refusal_branch() {
-    boxed::check_events(&mut Cursor::new(VALID_EVENTS), SERVER_NAME, TOOL_NAME).unwrap();
+    let check_events = |reader: &mut dyn std::io::BufRead| {
+        boxed::check_events(reader, SERVER_NAME, TOOL_NAME, &mut Default::default())
+    };
+
+    check_events(&mut Cursor::new(VALID_EVENTS)).unwrap();
 
     for (row, expected_server) in [
         (
@@ -484,7 +488,7 @@ fn grok_boxed_events_cover_every_refusal_branch() {
     ] {
         assert!(
             matches!(
-                boxed::check_events(&mut Cursor::new(row), SERVER_NAME, TOOL_NAME),
+                check_events(&mut Cursor::new(row)),
                 Err(boxed::Error::McpServerFailed { server }) if server == expected_server
             ),
             "{row}"
@@ -503,7 +507,7 @@ fn grok_boxed_events_cover_every_refusal_branch() {
     ] {
         assert!(
             matches!(
-                boxed::check_events(&mut Cursor::new(bad_isolation), SERVER_NAME, TOOL_NAME),
+                check_events(&mut Cursor::new(bad_isolation)),
                 Err(boxed::Error::McpIsolation { .. })
             ),
             "{bad_isolation}"
@@ -517,7 +521,7 @@ fn grok_boxed_events_cover_every_refusal_branch() {
     ] {
         assert!(
             matches!(
-                boxed::check_events(&mut Cursor::new(incomplete), SERVER_NAME, TOOL_NAME),
+                check_events(&mut Cursor::new(incomplete)),
                 Err(boxed::Error::McpNotConnected { expected: "brokkr" })
             ),
             "{incomplete}"
@@ -525,7 +529,7 @@ fn grok_boxed_events_cover_every_refusal_branch() {
     }
 
     assert!(matches!(
-        boxed::check_events(&mut Cursor::new(&b"\xff\n"[..]), SERVER_NAME, TOOL_NAME),
+        check_events(&mut Cursor::new(&b"\xff\n"[..])),
         Err(boxed::Error::Events(_))
     ));
     for malformed in [
@@ -544,7 +548,7 @@ fn grok_boxed_events_cover_every_refusal_branch() {
     ] {
         assert!(
             matches!(
-                boxed::check_events(&mut Cursor::new(malformed), SERVER_NAME, TOOL_NAME),
+                check_events(&mut Cursor::new(malformed)),
                 Err(boxed::Error::Events(_))
             ),
             "{malformed}"
@@ -599,20 +603,20 @@ fn grok_boxed_tool_definitions_and_session_files_cover_every_refusal() {
     let session_dir = dir.path().join("session");
     fs::create_dir(&session_dir).unwrap();
     assert!(matches!(
-        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME),
+        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME, None),
         Err(boxed::Error::Events(_))
     ));
     let outside = dir.path().join("outside-events");
     fs::write(&outside, VALID_EVENTS).unwrap();
     symlink(&outside, session_dir.join(boxed::EVENTS_FILE)).unwrap();
     assert!(matches!(
-        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME),
+        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME, None),
         Err(boxed::Error::Events(_))
     ));
     fs::remove_file(session_dir.join(boxed::EVENTS_FILE)).unwrap();
     fs::write(session_dir.join(boxed::EVENTS_FILE), VALID_EVENTS).unwrap();
     assert!(matches!(
-        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME),
+        boxed::verify_session(&session_dir, SERVER_NAME, TOOL_NAME, None),
         Err(boxed::Error::ToolDefinitions(_))
     ));
 }
@@ -715,6 +719,7 @@ pub(super) fn boxed_probe_argv_spec() -> SeatArgvSpec {
         Path::new("/agent.md"),
         default_pin(),
         "high",
+        None,
     );
     let (mut required_value_flags, required_bool_flags, mut fixed_values) =
         extract_builder_flags(&argv);
@@ -1046,7 +1051,7 @@ fn grok_boxed_canonical_session_file_handles_symlink_ancestors_and_refuses_symli
     let link_parent = dir.path().join("link");
     symlink(&real_parent, &link_parent).unwrap();
     let aliased_session = link_parent.join("session");
-    boxed::verify_session(&aliased_session, SERVER_NAME, TOOL_NAME).unwrap();
+    boxed::verify_session(&aliased_session, SERVER_NAME, TOOL_NAME, None).unwrap();
 
     // Missing session_dir refuses with NotFound.
     assert_eq!(

@@ -8,7 +8,6 @@ use std::time::Duration;
 
 use brokkr_store::{ImportError, Store, StoreError};
 use rusqlite::Connection;
-use serde_json::json;
 
 const RUN: &str = "conclude-parked-hand-built";
 
@@ -39,7 +38,9 @@ fn listing_arrival_and_adoption_answer_typed_contention() {
     store.set_patience(Duration::from_millis(50)).unwrap();
 
     let holder = lock_on(&db, "BEGIN IMMEDIATE");
-    let refused = store.import_run(&ndjson, &json!({}), &export).unwrap_err();
+    let refused = store
+        .import_run(&ndjson, &Default::default(), &export)
+        .unwrap_err();
     let ImportError::Store(adopting) = refused else {
         panic!("{refused}");
     };
@@ -47,7 +48,9 @@ fn listing_arrival_and_adoption_answer_typed_contention() {
     drop(holder);
     // Nothing was written, and the same call lands once the peer lets go.
     assert_eq!(store.list_runs().unwrap(), []);
-    let adoption = store.import_run(&ndjson, &json!({}), &export).unwrap();
+    let adoption = store
+        .import_run(&ndjson, &Default::default(), &export)
+        .unwrap();
     drop(store);
 
     // Readers share a WAL journal with any writer, so the reads meet a

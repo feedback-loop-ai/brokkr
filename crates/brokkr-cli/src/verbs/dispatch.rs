@@ -428,7 +428,7 @@ fn drive(
     let journal = target.journal.journal(workspace)?;
     let (request, run) = dispatch::driven(&journal, EntryId(entry), claim, host_path())?;
     let mut engine = launch::resume(request, &run)?;
-    drive_to_end(&mut engine, Engine::drive)
+    drive_to_end(&mut engine, None, Engine::drive)
 }
 
 /// `brokkr queue dispatch set-bound`: the journal's bound on counted refusals,

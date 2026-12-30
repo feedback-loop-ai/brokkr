@@ -19,7 +19,7 @@ use super::*;
 use crate::bundle::SeatClass;
 use crate::bundle::{HandsState, SiteFacts};
 use crate::engine::broker::admission::tests::{Coordinated, Host};
-use crate::engine::broker::observed;
+use crate::engine::broker::{admission::Target, observed, Attempt};
 use crate::engine::sequence::SequenceAt;
 use crate::engine::tests::{bundle, driver_command, own_engine, run_sequence, single_body};
 use crate::engine::{DriverRun, Engine, Selection};
@@ -177,7 +177,7 @@ impl LinkedFixture {
                 .unwrap()
                 .unwrap();
         let path = staged.1.store_path().to_path_buf();
-        engine.private_git = Some(staged);
+        engine.attempt.private_git = Some(staged);
         (engine, path)
     }
 
@@ -413,15 +413,23 @@ fn apply_to_single_refuses_concurrent_move_and_unsettled_cleanup() {
 /// host cannot expire these direct admissions before they seal.
 const ADMISSION_BOUND: Duration = Duration::from_secs(30);
 
-fn admit_fixture_work(engine: &mut Engine, ids: [&str; 3]) -> bool {
+fn admit_fixture_work(engine: &mut Engine, effect: &str, attempt: &str) -> bool {
     let body = engine.bundle.seats["work"].body.clone();
     let (execution, _) = body.selected(None).unwrap();
     engine
         .admit(
-            ids,
-            (execution, false),
+            &Attempt {
+                effect,
+                attempt,
+                site: "work",
+            },
+            Target {
+                body: execution,
+                gate: false,
+            },
             &Selection::default(),
-            (Instant::now(), ADMISSION_BOUND),
+            Instant::now(),
+            ADMISSION_BOUND,
             &observed(),
         )
         .unwrap()
@@ -457,17 +465,18 @@ fn engine_admits_parallel_slice1_sibling_worktrees_with_private_common_and_clean
 
     let mut eng_a = fx.boxed_engine(&fx.wt_a, &db_a, "a");
     let mut eng_b = fx.boxed_engine(&fx.wt_b, &db_b, "b");
-    assert!(admit_fixture_work(&mut eng_a, ["e1", "a1", "work"]));
-    assert!(admit_fixture_work(&mut eng_b, ["e2", "b1", "work"]));
+    assert!(admit_fixture_work(&mut eng_a, "e1", "a1"));
+    assert!(admit_fixture_work(&mut eng_b, "e2", "b1"));
 
     let common = fx.main.join(".git");
     for eng in [&eng_a, &eng_b] {
-        assert!(eng.private_git.is_some());
-        let sealed = eng.reach.sealed(&HandsSpec::default()).unwrap();
+        assert!(eng.attempt.private_git.is_some());
+        let sealed = eng.attempt.reach.sealed(&HandsSpec::default()).unwrap();
         assert!(sealed.private_common().is_some());
     }
 
     let store_a = eng_a
+        .attempt
         .private_git
         .as_ref()
         .unwrap()
@@ -475,6 +484,7 @@ fn engine_admits_parallel_slice1_sibling_worktrees_with_private_common_and_clean
         .store_path()
         .to_path_buf();
     let store_b = eng_b
+        .attempt
         .private_git
         .as_ref()
         .unwrap()
@@ -505,9 +515,9 @@ fn engine_refuses_malformed_gitfile_before_starting_boxed_driver() {
     let host = Host::new();
     let _coord = Coordinated::at(host.home());
     let (mut eng_bad, _) = malformed_gitfile_engine(&fx, "bad");
-    let admitted = admit_fixture_work(&mut eng_bad, ["e3", "c1", "work"]);
+    let admitted = admit_fixture_work(&mut eng_bad, "e3", "c1");
     assert!(!admitted, "malformed .git must fail closed at admission");
-    assert!(eng_bad.private_git.is_none());
+    assert!(eng_bad.attempt.private_git.is_none());
     let events = eng_bad.store.load(&eng_bad.run_id).unwrap();
     let failed = events
         .iter()
@@ -592,7 +602,7 @@ fn sequence_refuses_completion_on_concurrent_host_branch_move() {
     let mut eng_seq = fx.boxed_engine(&fx.wt_a, &db_seq, "seq");
     let (scope_s, store_s, raced_s) = stage_raced_commit(&fx, "run-seq", "seq.txt");
     let kept_s = store_s.store_path().to_path_buf();
-    eng_seq.private_git = Some((scope_s, store_s));
+    eng_seq.attempt.private_git = Some((scope_s, store_s));
     let cmd_s = driver_command("eff-s", "att-s", outcome.clone());
     let (step, seq_input) =
         single_seq_fixture(&fx.root, "do", SeatClass::Work, cmd_s, "seq-result.json");
@@ -746,7 +756,7 @@ fn assert_panel_refuses_concurrent_host_move(
     let mut eng_pan = fx.boxed_engine(&fx.wt_a, &db_pan, "pan");
     let (scope_p, store_p, raced_p) = stage_raced_commit(&fx, "run-pan", "pan.txt");
     let kept_p = store_p.store_path().to_path_buf();
-    eng_pan.private_git = Some((scope_p, store_p));
+    eng_pan.attempt.private_git = Some((scope_p, store_p));
     run_private_panel(
         &mut eng_pan,
         &fx.root,
@@ -800,7 +810,7 @@ fn sequence_promotes_work_step_and_refuses_gate_step_that_commits() {
             store.store_path(),
             &["rev-parse", "refs/heads/brokkr/entry-1"],
         );
-        eng.private_git = Some((scope, store));
+        eng.attempt.private_git = Some((scope, store));
         let outcome = AttemptOutcome::Succeeded {
             result: json!({"result": "complete", "notes": "ok"}),
         };
@@ -870,7 +880,7 @@ fn panel_unsettled_member_preserves_store_without_promoting_and_lets_caller_park
     let wt_store = store.store_path().join("worktrees/wt-a");
     commit_in_wt_store(&fx.wt_a, &wt_store, "unsettled.txt", "unsettled");
     let kept_path = store.store_path().to_path_buf();
-    eng.private_git = Some((scope, store));
+    eng.attempt.private_git = Some((scope, store));
     let mut report = succeeded_report();
     report.cleanup = Cleanup::Unresolved {
         reason: Unsettled::Group { group: 77 },
@@ -1021,7 +1031,7 @@ fn mixed_sequence_catches_gate_commit_before_promotion_and_preserves_host_branch
     .unwrap()
     .unwrap();
     let wt_store = store.store_path().join("worktrees/wt-a");
-    eng.private_git = Some((scope, store));
+    eng.attempt.private_git = Some((scope, store));
 
     let work_cmd = driver_command(
         "eff-mgc",
@@ -1087,8 +1097,8 @@ fn mixed_sequence_records_work_commit_as_checked_head_and_promotes_it() {
     let fx = LinkedFixture::new();
     let (mut eng, kept_path) =
         fx.stage_engine("mixed-work-gate", "run-mwg", BranchPolicy::RequireBranch);
-    eng.spans.protected = true;
-    eng.covering = Some(crate::engine::verdict::Covering::Head);
+    eng.attempt.spans.protected = true;
+    eng.attempt.covering = Some(crate::engine::verdict::Covering::Head);
     let wt_store = kept_path.join("worktrees/wt-a");
     let work_commit_prelude =
         private_commit_prelude(&fx.wt_a, &wt_store, "deliverable.txt", "work commit C");
@@ -1545,46 +1555,47 @@ fn cased_select_seat_on_detached_head_admits_gate_case_and_refuses_work_case() {
     let now = Instant::now();
     let bound = ADMISSION_BOUND;
 
-    let (feat_exec, feat_case) = review_seat.body.selected(Some("feature")).unwrap();
-    let feat_gate = review_seat
-        .body
-        .selected_is_gate(feat_case, review_seat.has_gate());
-    assert!(feat_gate, "review:feature must derive gate = true");
-    let admitted_feat = eng
-        .admit(
-            ["e-feat", "a-feat", "review:feature"],
-            (feat_exec, feat_gate),
-            &sel,
-            (now, bound),
-            &obs,
-        )
-        .unwrap();
+    let admit = |eng: &mut Engine, case: &str, ids: Attempt<'_>, expected_gate| {
+        let (body, selected) = review_seat.body.selected(Some(case)).unwrap();
+        let gate = review_seat
+            .body
+            .selected_is_gate(selected, review_seat.has_gate());
+        assert_eq!(gate, expected_gate, "gate status of {}", ids.site);
+        eng.admit(&ids, Target { body, gate }, &sel, now, bound, &obs)
+            .unwrap()
+    };
+    let admitted_feat = admit(
+        &mut eng,
+        "feature",
+        Attempt {
+            effect: "e-feat",
+            attempt: "a-feat",
+            site: "review:feature",
+        },
+        true,
+    );
     assert!(
         admitted_feat,
         "cased Select gate seat `review:feature` must be admitted on detached HEAD"
     );
-    assert!(eng.private_git.as_ref().unwrap().1.is_detached());
+    assert!(eng.attempt.private_git.as_ref().unwrap().1.is_detached());
     eng.settle("a-feat", Ok(())).unwrap();
 
-    let (chore_exec, chore_case) = review_seat.body.selected(Some("chore")).unwrap();
-    let chore_gate = review_seat
-        .body
-        .selected_is_gate(chore_case, review_seat.has_gate());
-    assert!(!chore_gate, "review:chore must derive gate = false");
-    let admitted_chore = eng
-        .admit(
-            ["e-chore", "a-chore", "review:chore"],
-            (chore_exec, chore_gate),
-            &sel,
-            (now, bound),
-            &obs,
-        )
-        .unwrap();
+    let admitted_chore = admit(
+        &mut eng,
+        "chore",
+        Attempt {
+            effect: "e-chore",
+            attempt: "a-chore",
+            site: "review:chore",
+        },
+        false,
+    );
     assert!(
         !admitted_chore,
         "cased Select work seat `review:chore` must be refused on detached HEAD"
     );
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
     let events = eng.store.load(&eng.run_id).unwrap();
     let failed = events
         .iter()
@@ -1822,7 +1833,7 @@ fn unreserved_panel_checkpoint_error_preserves_private_admin() {
         fx.root.join("panel-checkpoint.db"),
         &mut eng,
     );
-    assert!(eng.held.is_none());
+    assert!(eng.attempt.held.is_none());
     let cause =
         crate::engine::EngineError::Invariant("simulated checkpoint failure", "disk full".into());
     let error = cause.to_string();

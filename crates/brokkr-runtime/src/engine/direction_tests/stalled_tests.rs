@@ -62,7 +62,7 @@ fn a_head_the_arm_cannot_read_refuses_the_arm() {
     let marker = probe.path().join("ran");
     let (_dir, mut engine) = gate_running(&fixture, &marker, "");
     let pin = engine.arm_span_checkout();
-    engine.spans.effect_pin = Some(pin.expect("arm_span_checkout"));
+    engine.attempt.spans.effect_pin = Some(pin.expect("arm_span_checkout"));
     stall_branch(&fixture.repo);
     let (start, waited) = stalled(|| engine.read_gate_start());
     let refused = arm_refused_evidence(&start.unwrap_err());

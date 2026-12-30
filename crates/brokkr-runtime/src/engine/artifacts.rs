@@ -363,6 +363,37 @@ fn put(rooted: &Rooted, sha256: &str, bytes: &[u8], hook: Hook) -> Result<(), Un
     }
 }
 
+#[derive(serde::Serialize)]
+pub(super) struct Publication {
+    patch: Option<String>,
+    artifacts: Vec<String>,
+}
+
+/// Check the entire reply against the per-blob retention limit before
+/// creating a digest directory or making even the patch durable.
+pub(super) fn publish_returned(
+    sealed: &Sealed,
+    output: &brokkr_protocol::turn::Returned,
+) -> Result<Publication, Unpublished> {
+    let mut blobs = output.patch.iter().chain(&output.artifacts);
+    if blobs.any(|bytes| bytes.len() as u64 > ARTIFACT_BYTES_MAX) {
+        return Err(Unpublished::Undurable);
+    }
+    let store = |bytes: &Vec<u8>| {
+        let digest = canonical::sha256_bytes(bytes);
+        put(&rooted(sealed)?, &digest, bytes, unhooked)?;
+        Ok::<_, Unpublished>(digest)
+    };
+    Ok(Publication {
+        patch: output.patch.as_ref().map(store).transpose()?,
+        artifacts: output
+            .artifacts
+            .iter()
+            .map(store)
+            .collect::<Result<_, _>>()?,
+    })
+}
+
 /// The verified artifact `found`, standing at its digest path `sha256` in
 /// `rooted`, synced, and the digests and the root synced after it
 /// ([`synced`], at [`Step::Standing`]), before it is reused: one an earlier

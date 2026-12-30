@@ -21,6 +21,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_store::ports::{
     lease_text, ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, DynJournal, Judgement,
+    QueueClaims, QueuePorts, QueueRead,
 };
 use brokkr_store::{
     Attribution, Disposal, EntryId, EntryState, Generation, QueueEntry, StoreError,
@@ -103,10 +104,10 @@ fn find_run_carrying_entry(
     expected_lease: &str,
     expected_claim: Generation,
 ) -> Result<Option<String>, StoreError> {
-    for run_id in journal.event_log().list_run_ids()? {
-        if journal.event_log().run_claim_lease(&run_id)?.as_deref() != Some(expected_lease) {
-            continue;
-        }
+    for run_id in journal
+        .event_log()
+        .find_run_by_claim_lease(expected_lease)?
+    {
         let manifest = journal.manifest(&run_id)?;
         let carried_entry = manifest
             .pointer("/queue_entry/entry")
@@ -532,7 +533,8 @@ fn run_port_pass_held(
     req: &PortPassRequest<'_>,
     (open_run_journal, on_started, notice): PortHooks<'_>,
 ) -> Result<PortPassReport, LaunchError> {
-    let entries = journal.coordination().list_queue()?;
+    let queue = QueuePorts::new(journal.coordination().as_ref());
+    let entries = queue.list_active_queue()?;
     let (adopted, reconciled_reclaimed) =
         reconcile_port(journal, dispatcher, req.local_path.as_deref(), &entries)?;
     latch_port_realm_drift(journal, &dispatcher.worker, &entries)?;
@@ -564,7 +566,7 @@ fn run_port_pass_held(
                     &acc.tried,
                 )
             };
-            journal.coordination().claim_next(&ask, &mut judge)?
+            queue.claim_next(&ask, &mut judge)?
         };
         if let Some(err) = census_err {
             return Err(err.into());

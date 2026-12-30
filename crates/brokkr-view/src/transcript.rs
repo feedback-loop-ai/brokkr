@@ -340,6 +340,7 @@ pub fn full_session(reference: &ValidReference, path: Option<&str>) -> Option<St
         }
         TranscriptKind::DshSession
         | TranscriptKind::AgyConversation
+        | TranscriptKind::MuseSession
         | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession
         | TranscriptKind::QoderSession
@@ -852,6 +853,7 @@ fn project_snapshot(
         TranscriptKind::CodexThread => project_codex(&admitted, &mut projection),
         TranscriptKind::DshSession => project_dsh(&admitted, &mut projection),
         TranscriptKind::AgyConversation => agy::project(&admitted, &mut projection),
+        TranscriptKind::MuseSession => muse::project(&admitted, locator, &mut projection),
         TranscriptKind::PiSession => pi::project(&admitted, &mut projection),
         TranscriptKind::OpencodeSession => opencode::project(&admitted, locator, &mut projection),
         TranscriptKind::QoderSession => qoder::project(&admitted, locator, &mut projection),
@@ -1580,6 +1582,7 @@ mod agy;
 mod dsh_versions;
 mod grok;
 mod kind;
+mod muse;
 mod opencode;
 mod pi;
 mod qoder;

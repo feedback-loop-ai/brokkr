@@ -78,6 +78,9 @@ fn boxed_tool(input: &Value, kind: AdapterKind) -> (String, String) {
     if kind == AdapterKind::Opencode {
         return (crate::drivers::opencode::workspace_tool(), String::new());
     }
+    if kind == AdapterKind::Muse {
+        return (crate::drivers::muse::workspace_tool(), String::new());
+    }
     if kind == AdapterKind::Grok {
         let workspace = crate::drivers::grok::workspace_tool();
         let guidance = format!(

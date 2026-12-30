@@ -4,6 +4,7 @@ use super::*;
 use crate::adapter_data::AdapterKind;
 use crate::drivers::tests::helpers::{launch_ctx, strings};
 use crate::drivers::SeatArgv;
+use crate::native_controls::SealedServers;
 use serde_json::json;
 
 #[test]
@@ -96,7 +97,8 @@ fn muse_launch_golden_with_and_without_grants() {
         let plan = Plan::stage_with(
             &ctx,
             Pin::read(&ctx).unwrap(),
-            composition(&ctx).unwrap(),
+            composition(&ctx).unwrap().0,
+            None,
             dir.path(),
             engine,
             &|name| {
@@ -305,6 +307,7 @@ fn two_homes_linking_one_login_share_one_lock_and_no_deadline_refuses_at_once() 
         &ctx,
         Pin::read(&ctx).unwrap(),
         Vec::new(),
+        None,
         &home_a,
         Path::new("/engine/brokkr"),
         &|_| None,
@@ -314,6 +317,7 @@ fn two_homes_linking_one_login_share_one_lock_and_no_deadline_refuses_at_once() 
         &ctx,
         Pin::read(&ctx).unwrap(),
         Vec::new(),
+        None,
         &home_b,
         Path::new("/engine/brokkr"),
         &|_| None,
@@ -411,6 +415,7 @@ fn passed_deadline_refuses_before_trying_a_free_or_released_lock() {
             &ctx,
             Pin::read(&ctx).unwrap(),
             Vec::new(),
+            None,
             dir.path(),
             Path::new("/engine/brokkr"),
             &|_| None,
@@ -473,7 +478,7 @@ fn credential_lock_composition_and_binary_error_paths_refuse() {
     let boxed_input = json!({ crate::native_controls::SERVING_INPUTS: boxed.value() });
     assert!(matches!(
         composition(&launch_ctx("muse", &seat, ".", &boxed_input)),
-        Err(Error::Boxed)
+        Err(Error::Isolation(McpRefusal::NotSealed { provider: "muse" }))
     ));
 
     let mut unboxed = crate::native_controls::SealedServing::default();
@@ -482,6 +487,7 @@ fn credential_lock_composition_and_binary_error_paths_refuse() {
     let unboxed_input = json!({ crate::native_controls::SERVING_INPUTS: unboxed.value() });
     assert!(composition(&launch_ctx("muse", &seat, ".", &unboxed_input))
         .unwrap()
+        .0
         .is_empty());
 
     let managed_input = json!({
@@ -601,7 +607,7 @@ fn stage_home_writes_through_validated_descriptor_ignoring_replaced_scratch_syml
     let (prompt, _) = stage_home(
         &mut home,
         &auth,
-        Path::new("/engine/brokkr"),
+        Some(Path::new("/engine/brokkr")),
         &[],
         "secret prompt",
     )

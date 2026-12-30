@@ -22,6 +22,7 @@ fn launch_on_host(
 ) -> Result<(LaunchPlan, Vec<String>), codex::Unlaunched> {
     let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
     let ctx = crate::drivers::LaunchContext {
+        services: crate::DriverServices::default(),
         bin,
         seat: &seat,
         prompt: "",

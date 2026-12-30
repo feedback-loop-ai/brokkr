@@ -1,0 +1,1 @@
+pi -p --mode json --session-dir /lab/pi/kept_unboxed --session-id 22222222-3333-4444-8555-666666666667 --agent-dir /lab/pi/agent1 --no-approve --no-extensions --no-mcp --no-skills --no-prompt-templates --no-themes --offline --model deepseek/deepseek-flash --thinking high --tools read,bash,edit,write -- Unboxed

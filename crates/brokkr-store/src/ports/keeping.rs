@@ -11,13 +11,17 @@ use brokkr_core::summary::{Account, Carried, Listing};
 
 use serde::{Deserialize, Serialize};
 
-use super::{EventLog, ProjectionStore, SqliteProjectionStore};
+use super::{append_ops::AppendState, EventLog, ProjectionStore, SqliteProjectionStore};
 use crate::StoreError;
 
 /// What [`ProjectionStore::kept_runs`] is asked for.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeptAsk {
+    /// Named fleet candidates, with their index heads and any wait events.
+    FleetOf(Vec<String>),
+    /// Recheck retained fleet rows by event key, even without a kept row.
+    HeadsOf(Vec<String>),
     /// Every run, its page row alone.
     Rows,
     /// Every run, whole.
@@ -39,6 +43,10 @@ pub struct ListedRun {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum KeptRow {
+    /// Page row, indexed head and optional wait event, without whole values.
+    Fleet(Box<Row>, (u64, String), Option<Box<EventEnvelope>>),
+    /// Only the event key for a fleet recheck, never an admission check.
+    Head(u64, String),
     Row(Box<Row>),
     Whole(Box<Kept>),
 }
@@ -74,6 +82,7 @@ impl Reading {
         run_id: &str,
     ) -> Result<(Reading, Option<EventEnvelope>), StoreError> {
         let mut events = log.read_stream(run_id, 1)?;
+        super::verify_chain_checked(run_id, (0, brokkr_core::canonical::ZERO_HASH), &events)?;
         let reading = Reading::of(log, run_id, &events)?;
         Ok((reading, events.pop()))
     }
@@ -140,7 +149,7 @@ impl Keeping {
         let rests = appended
             .iter()
             .all(|event| event.event_type == EventType::EffectCheckpointed)
-            || log.in_shared_fence_tx(run_id);
+            || matches!(AppendState::of(log, run_id), AppendState::Shared(_));
         if rests {
             *slot = carried.map(Box::new);
             return;

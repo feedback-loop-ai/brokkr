@@ -32,7 +32,6 @@ use super::{Engine, EngineError};
 pub(super) struct ApprovalDispatch {
     /// The opening event supplies both digests and every gate for this engine.
     policy: std::sync::OnceLock<Result<Option<PinnedApprovalPolicy>, ApprovalRefusal>>,
-    pub(super) target: Option<ApprovedTarget>,
     pub(super) seams: ApprovalSeams,
 }
 
@@ -256,7 +255,7 @@ impl Engine {
         &mut self,
         at: &Dispatch<'_>,
     ) -> Result<bool, EngineError> {
-        let Some(target) = self.approvals.target.clone() else {
+        let Some(target) = self.attempt.approved.clone() else {
             return Ok(true);
         };
         if let Some(hook) = self.approvals.seams.before_handoff.take() {
@@ -273,7 +272,7 @@ impl Engine {
         if matched {
             return Ok(true);
         }
-        self.spans.abandon();
+        self.attempt.spans.abandon();
         let (observed_commit, observed_tree, observed_desc) = describe_handoff_drift(observed);
         let reason = format!(
             "approval gate handoff refused on phase '{}': worktree drifted from consumed target commit {} (tree {}) to {observed_desc}",

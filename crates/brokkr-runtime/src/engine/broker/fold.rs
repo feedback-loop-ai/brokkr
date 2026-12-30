@@ -213,7 +213,7 @@ impl Engine {
         begun: Option<Begun>,
         report: AttemptReport,
     ) -> Result<AttemptReport, EngineError> {
-        ended(&mut self.held, site, &report.cleanup);
+        ended(&mut self.attempt.held, site, &report.cleanup);
         self.settled_by([effect, attempt], spawn, begun, report)
     }
 
@@ -251,7 +251,7 @@ impl Engine {
         mut report: AttemptReport,
         between: B,
     ) -> Result<AttemptReport, EngineError> {
-        let unproven = self.held.as_ref().is_some_and(|held| held.unproven);
+        let unproven = self.attempt.held.as_ref().is_some_and(|held| held.unproven);
         if !matches!(report.cleanup, Cleanup::Settled) | unproven {
             return Ok(report);
         }
@@ -291,7 +291,7 @@ impl Engine {
             let rows = attempt.settled(rows);
             confirmed(journal, (&attempt, begun), &rows, &mut between)
         };
-        match &self.held {
+        match &self.attempt.held {
             Some(held) => settled_calls(held, which, &mut append),
             None => Ok(Tally::refused(Unfolded::Unpublished(Unpublished::Unbound))),
         }
@@ -327,7 +327,7 @@ impl Engine {
         let Some((held, drivers)) = adoption else {
             return self.ended_restarted(events, [effect, attempt], &[], &[]);
         };
-        self.held = Some(held);
+        self.attempt.held = Some(held);
         let mut tallies = Vec::with_capacity(drivers.len());
         let sites: Vec<String> = drivers.iter().map(|driver| driver.site.clone()).collect();
         for driver in &drivers {

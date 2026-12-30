@@ -64,12 +64,10 @@ impl Clock {
 }
 
 /// The engine's cool-down seam: the host file its launch found, the clock
-/// and sleep the wait reads, and the probes' answers the retry journals,
-/// one per answered cooled member (decision 0103 ruling 4(a), slice 4c2a).
+/// and sleep the wait reads, and the waits carried between turns.
 pub(crate) struct Seam {
     pub(crate) host: Option<PathBuf>,
     pub(crate) clock: Clock,
-    pub(crate) answers: Vec<ProbeAnswer>,
     /// Where this drive stands on a held wait (decision 0106 ruling 2).
     pub(crate) held: HeldDrive,
     /// The hold the probe in flight took on its route (fix round 0106b1r4).
@@ -79,10 +77,8 @@ pub(crate) struct Seam {
     /// What the last wait charged, carried to the next turn's wait on the
     /// same waits (fix round 0106b1r15, M1).
     pub(crate) charged: Option<wait::Carried>,
-    /// The routes the retry being started was refused on, by its waits,
-    /// and those its refused start found held, which the effect's next
+    /// Routes a refused start found held, which the effect's next
     /// wait reads with its own (fix round 0106b1r15, R1).
-    pub(crate) refused: Vec<(String, String)>,
     pub(crate) fenced: Vec<(String, String)>,
     pub(crate) fenced_charge: wait::FencedCharges,
 }
@@ -92,12 +88,10 @@ impl Default for Seam {
         Seam {
             host: None,
             clock: Clock::real(),
-            answers: Vec::new(),
             held: HeldDrive::Unheld,
             hold: None,
             reaped: false,
             charged: None,
-            refused: Vec::new(),
             fenced: Vec::new(),
             fenced_charge: wait::FencedCharges::default(),
         }
@@ -467,7 +461,7 @@ pub(super) struct Episode {
 pub(in crate::engine) enum CooldownSource<'a> {
     Engine(&'a super::EngineStore),
     Sqlite(&'a brokkr_store::Store),
-    Ports(&'a brokkr_store::ports::DynJournal),
+    Ports(&'a dyn brokkr_store::ports::CooldownStore),
 }
 
 pub(super) fn episode_by_site(
@@ -492,12 +486,12 @@ pub(super) fn episode_by_site_in(
         |run, seq, site| match source {
             CooldownSource::Engine(s) => s.cooldown_rounds(run, seq, site),
             CooldownSource::Sqlite(s) => s.cooldown_rounds(run, seq, site),
-            CooldownSource::Ports(j) => j.coordination().cooldown_rounds(run, seq, site),
+            CooldownSource::Ports(store) => store.cooldown_rounds(run, seq, site),
         },
         |run, seq, site| match source {
             CooldownSource::Engine(s) => s.cooldown_held_rounds(run, seq, site),
             CooldownSource::Sqlite(s) => s.cooldown_held_rounds(run, seq, site),
-            CooldownSource::Ports(j) => j.coordination().cooldown_held_rounds(run, seq, site),
+            CooldownSource::Ports(store) => store.cooldown_held_rounds(run, seq, site),
         },
     )
 }

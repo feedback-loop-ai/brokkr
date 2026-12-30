@@ -250,13 +250,14 @@ fn a_held_connection_whose_peer_resets_ends_the_hold_and_invalidates_its_proof()
     let server = Server::new(Local::new().ports, crate::tests::config()).unwrap();
     let released = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&released);
-    let reply = Reply::Held(HeldLock {
+    let held = HeldLock {
         subject: LockSubject::Dispatch,
         hold: Hold::Backend {
             held: PortLock::new(move || flag.store(true, Ordering::SeqCst)),
         },
-    });
+    };
     let proof = Uuid::new_v4();
+    let reply = Reply::Held(server.backend().insert_lock(proof, held));
     let (mut client, stream) = tcp_pair();
     let stop = Arc::new(AtomicBool::new(false));
     let unblock = Arc::clone(&stop);
@@ -361,4 +362,133 @@ fn broken_tls_configs_refuse_connections_and_turn_away_cleanly() {
     let (client, stream) = tcp_pair();
     turn_away(stream, Some(&tls));
     assert_closed_without_plaintext(client);
+}
+
+#[test]
+fn idle_subscription_refreshes_the_deadline_for_tls_close_notify() {
+    use brokkr_store::ports::subscription::Cursor;
+    use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cert = dir.path().join("cert.pem");
+    let key = dir.path().join("key.pem");
+    let cfg = dir.path().join("test.cnf");
+    std::fs::write(&cfg, "[req]\ndistinguished_name=dn\nprompt=no\nx509_extensions=ext\n[dn]\nCN=localhost\n[ext]\nsubjectAltName=DNS:localhost\nbasicConstraints=critical,CA:FALSE\n").unwrap();
+    let made = std::process::Command::new("openssl")
+        .args(["req", "-x509", "-nodes", "-newkey", "rsa:2048", "-config"])
+        .arg(cfg)
+        .arg("-out")
+        .arg(&cert)
+        .arg("-keyout")
+        .arg(&key)
+        .output()
+        .unwrap();
+    assert!(
+        made.status.success(),
+        "{}",
+        String::from_utf8_lossy(&made.stderr)
+    );
+    let cert = CertificateDer::from_pem_file(cert).unwrap();
+    let mut roots = rustls::RootCertStore::empty();
+    roots.add(cert.clone()).unwrap();
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let tls = rustls::ServerConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert], PrivateKeyDer::from_pem_file(key).unwrap())
+        .unwrap();
+    let client = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let session =
+        rustls::ClientConnection::new(Arc::new(client), "localhost".try_into().unwrap()).unwrap();
+    let (peer, socket) = tcp_pair();
+    peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut reader = rustls::StreamOwned::new(session, peer);
+    let local = Local::new();
+    let open = local.ports.subscriber().unwrap();
+    let mut config = crate::tests::config();
+    config.read_wait = Duration::from_millis(150);
+    let server = Server::new(local.ports, config).unwrap();
+    let stop = AtomicBool::new(false);
+    thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            let mut stream = Transport::new(socket, Some(&Arc::new(tls)), Instant::now()).unwrap();
+            let cursor = Cursor {
+                run_id: "idle".into(),
+                after: 0,
+                event_type: None,
+            };
+            server
+                .stream_events(&mut stream, cursor, open, &stop)
+                .unwrap();
+            stream.finish();
+        });
+        let mut bytes = Vec::new();
+        let mut byte = [0];
+        while !bytes.ends_with(b": waiting\n\n") {
+            reader.read_exact(&mut byte).unwrap();
+            bytes.push(byte[0]);
+        }
+        thread::sleep(Duration::from_millis(180));
+        stop.store(true, Ordering::SeqCst);
+        handle.join().unwrap();
+        // rustls reports UnexpectedEof if the peer omitted close_notify.
+        assert_eq!(reader.read(&mut byte).unwrap(), 0);
+    });
+}
+
+#[test]
+fn stream_ready_wakes_on_heartbeat_and_send_page_propagates_cursor_write_error() {
+    use brokkr_store::ports::subscription::{Cursor, Delivery, EventSubscription};
+
+    struct QuietReader;
+    impl EventSubscription for QuietReader {
+        fn catch_up(&mut self, _: &Cursor) -> Result<Delivery, StoreError> {
+            unreachable!("ready_with does not call catch_up")
+        }
+        fn wait(&mut self, _: Duration) -> Result<bool, StoreError> {
+            Ok(false)
+        }
+    }
+
+    struct FailingWriter;
+    impl Write for FailingWriter {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "closed",
+            ))
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let stop = AtomicBool::new(false);
+    assert!(stream::ready_with(&mut QuietReader, &stop, Duration::ZERO).unwrap());
+
+    let mut cursor = Cursor {
+        run_id: "r-stream".into(),
+        after: 0,
+        event_type: None,
+    };
+    let page = Delivery {
+        events: Vec::new(),
+        through: 2,
+        lagged: false,
+    };
+    let err = stream::send_page(&mut FailingWriter, &mut cursor, page).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(cursor.after, 0);
+
+    for (index, (op, _, _)) in LogOp::SPECS.iter().enumerate() {
+        assert_eq!(*op as usize, index);
+    }
+    for (index, (op, _)) in dispatch::LOG_RUN_READS.iter().enumerate() {
+        assert_eq!(*op as usize - LogOp::Arrival as usize, index);
+    }
 }

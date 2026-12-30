@@ -19,7 +19,8 @@ pub(crate) const MAX_PLACEHOLDER_LEN: usize = 256;
 
 /// Framing, routing, and hop-by-hop headers that a credential binding may
 /// never target, including the proxy-managed Expect header.
-const FORBIDDEN_CREDENTIAL_HEADERS: [&str; 12] = [
+const FORBIDDEN_CREDENTIAL_HEADERS: [&str; 13] = [
+    "accept-encoding",
     "connection",
     "content-length",
     "expect",
@@ -186,11 +187,70 @@ fn validate_path_prefixes(prefixes: &[String]) -> Result<(), EgressPolicyError> 
     Ok(())
 }
 
-const RESERVED_PROXY_ENV_NAMES: [&str; 4] = [
+/// Measured harness credential and configuration variable names a clean spawn
+/// must never accept from a seat declaration: each would displace the
+/// harness's linked login or provider configuration (decision 0012 layer 3;
+/// decision 0071 ruling 5). Muse Code 1.4.28 measured `META_API_KEY` (which
+/// wins over the linked login), `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
+/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`;
+/// Mistral Vibe 3.2.7 measured `MISTRAL_API_KEY` beside its staged OIDC tokens.
+const DISPLACING_CONFIG_NAMES: [&str; 6] = [
+    "META_API_KEY",
+    "XAI_API_KEY",
+    "MISTRAL_API_KEY",
+    "CLAUDE_CONFIG_DIR",
+    "CODEX_HOME",
+    "OTEL_EXPORTER_OTLP_ENDPOINT",
+];
+
+/// Measured provider credential prefixes with the same force: Muse Code
+/// 1.4.28's record names `ANTHROPIC_*`, `OPENAI_*` and `OPENROUTER_*` keys and
+/// base URLs.
+const DISPLACING_CONFIG_PREFIXES: [&str; 3] = ["ANTHROPIC_", "OPENAI_", "OPENROUTER_"];
+
+/// Whether declaring `name` would displace a harness credential or
+/// configuration variable measured in its record.
+pub fn displaces_harness_config(name: &str) -> bool {
+    DISPLACING_CONFIG_NAMES.contains(&name)
+        || DISPLACING_CONFIG_PREFIXES
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+}
+
+// Additional to the store's denylist, enforced at proxy startup and mount.
+const RESERVED_PROXY_ENV_NAMES: &[&str] = &[
+    super::PI_AGENT_DIR_ENV,
+    "HOME",
+    "TMPDIR",
+    "TEMP",
+    "TMP",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "PWD",
+    "LANG",
+    "CI",
+    "DISABLE_AUTOUPDATER",
+    "DISABLE_TELEMETRY",
+    "PYTEST_XDIST_AUTO_NUM_WORKERS",
+    "ALL_PROXY",
     "HTTP_PROXY",
     "HTTPS_PROXY",
     "NO_PROXY",
     "EGRESS_PROXY_SOCKET",
+    "NODE_PATH",
+    "VOLTA_HOME",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "REQUESTS_CA_BUNDLE",
+    "CURL_CA_BUNDLE",
+    "PYTHONPATH",
+    "PYTHONSTARTUP",
+    "PERL5OPT",
+    "PERL5LIB",
+    "RUBYOPT",
+    "RUBYLIB",
 ];
 
 fn validate_credential(credential: &CredentialBinding) -> Result<(), EgressPolicyError> {
@@ -211,9 +271,32 @@ fn validate_credential(credential: &CredentialBinding) -> Result<(), EgressPolic
 }
 
 fn is_reserved_proxy_env_name(name: &str) -> bool {
-    RESERVED_PROXY_ENV_NAMES
+    let upper = name.to_ascii_uppercase();
+    RESERVED_PROXY_ENV_NAMES.contains(&upper.as_str())
+        || displaces_harness_config(&upper)
+        || super::HARNESS_HOME_ENV_NAMES.contains(&upper.as_str())
+        || [
+            "GIT_",
+            "XDG_",
+            "RUST",
+            "CARGO_",
+            "FORGE_",
+            "LC_",
+            "NPM_CONFIG_",
+            "VIBE_",
+            "MUSE_",
+            "TBH_",
+            "GROK_",
+            "OPENCODE_",
+            "DSH_",
+            "CLAUDE_",
+            "CODEX_",
+            "AGY_",
+            "QODER_",
+            "GEMINI_",
+        ]
         .iter()
-        .any(|reserved| name.eq_ignore_ascii_case(reserved))
+        .any(|prefix| upper.starts_with(prefix))
 }
 
 fn validate_header_name(name: &str) -> Result<(), EgressPolicyError> {

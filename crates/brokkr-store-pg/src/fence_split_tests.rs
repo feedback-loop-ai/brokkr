@@ -6,18 +6,25 @@
 //! 2. Stale append takes `FOR SHARE` first -> new holder blocks until stale
 //!    append commits wholly before the new tenure begins.
 
+mod session_tests;
+
 use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use brokkr_core::envelope::EventType;
+use brokkr_core::envelope::{ChainError, EventType};
 use brokkr_store::ports::{
-    CoordinationStore, DynJournal, EventLog, Journal, LockProofLost, NewEvent, OffsetDateTime,
+    CoordinationStore, DynJournal, EventLog, Journal, KeptAsk, LockProofLost, NewEvent,
+    OffsetDateTime, ProjectionStore,
 };
-use brokkr_store::StoreError;
+use brokkr_store::{StoreError, TopologyRefusal};
 use serde_json::json;
 
 use crate::fence_epochs::LOCK_FENCE_EPOCH_SHARE_SQL;
+use crate::fence_tests::{
+    checked_fence, phase_after, session_fence, session_lock, without_relocking,
+};
+use crate::slice2b_tests::seed_fenced_wait_pair;
 use crate::test_support::{
     route_advisory_key, route_epoch_subject, sample_manifest, sealed_env, MockPgServer,
     MultiTargetProxy,
@@ -297,13 +304,20 @@ fn split_topology_another_role() {
 fn split_topology_multi_address_target_across_two_servers() {
     let srv_event = MockPgServer::start();
     let srv_coord = MockPgServer::start();
-    // Script enough (event, proj, coord) triples for all `PgStore::connect` calls.
-    let mut targets = Vec::new();
-    for _ in 0..8 {
-        targets.extend_from_slice(&[srv_event.port, srv_event.port, srv_coord.port]);
-    }
-    let proxy = MultiTargetProxy::start(targets);
-    let proxy_cfg = short_cfg(&proxy.url());
+    // A publisher may dial independently after commit. Give each store
+    // its own scripted triple so that cannot consume another store's dial.
+    let proxies = std::sync::Mutex::new(Vec::new());
+    let endpoint = || {
+        let proxy = MultiTargetProxy::start(vec![
+            srv_event.port,
+            srv_event.port,
+            srv_coord.port,
+            srv_event.port,
+        ]);
+        let config = short_cfg(&proxy.url());
+        proxies.lock().unwrap().push(proxy);
+        config
+    };
 
     // First prove High 5: a multi-address PgStore never copies event_log's
     // identity onto coordination or routes writes onto server B. Seed run at
@@ -335,7 +349,7 @@ fn split_topology_multi_address_target_across_two_servers() {
         .create_run_with_events("run-ma-head", &mf, std::slice::from_ref(&e1))
         .unwrap();
 
-    let multi_store = PgStore::connect(&proxy_cfg).unwrap();
+    let multi_store = PgStore::connect(&endpoint()).unwrap();
     let now = OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap();
     let stale = sealed_env(
         "run-ma-head",
@@ -368,11 +382,11 @@ fn split_topology_multi_address_target_across_two_servers() {
 
     // Also verify connect_read_only across multi-address proxy reads each
     // connection's own context cleanly.
-    let _ro = PgStore::connect_read_only(&proxy_cfg).unwrap();
+    let _ro = PgStore::connect_read_only(&endpoint()).unwrap();
 
     // Now run both deterministic dead-fence interleavings through PgStore -> DynJournal.
     assert_split_topology_holds(
-        || PgStore::connect(&proxy_cfg).unwrap().into_dyn_journal(),
+        || PgStore::connect(&endpoint()).unwrap().into_dyn_journal(),
         &srv_coord,
         &srv_event,
         "public",
@@ -972,14 +986,13 @@ fn high4_caught_fenced_append_rolled_back_for_divergent_projection_still_refuses
         ),
         "poisoned fence COMMIT must refuse with TransactionAborted, got: {commit_err:?}"
     );
-    assert_eq!(
-        PgStore::connect(&cfg)
-            .unwrap()
-            .head("run-h4-catch")
-            .unwrap()
-            .0,
-        1
-    );
+    let observer = PgStore::connect(&cfg).unwrap();
+    assert_eq!(observer.head("run-h4-catch").unwrap(), (1, seed.event_hash));
+    assert_eq!(observer.pending_cooldown_runs().unwrap(), Vec::new());
+    let db = srv.db.lock().unwrap();
+    let projection = &db.proj_runs["run-h4-catch"];
+    assert_eq!((projection.3, projection.4.as_str()), (1, "corrupt-hash"));
+    assert_eq!(db.proj_events.len(), 1);
 }
 
 #[test]
@@ -1066,6 +1079,230 @@ fn medium2_first_standalone_peer_proof_never_inverts_event_mutex_and_route_lock(
     assert_eq!(ok.seq, 2);
     assert_eq!(store.head("run-m2-f").unwrap().0, 2);
     assert_eq!(store.head("run-m2-u").unwrap().0, 2);
+}
+
+fn separate_event_store() -> (MockPgServer, MockPgServer, PgStore) {
+    let events = MockPgServer::start();
+    let coord = MockPgServer::start();
+    let cfg = coord.config();
+    let store = PgStore::connect_split(&events.config(), &cfg, &cfg).unwrap();
+    (events, coord, store)
+}
+
+#[test]
+fn checked_fence_split_session_projects_before_and_after_append() {
+    without_relocking(|| {
+        let (_events, _coord, store) = separate_event_store();
+        let run = "run-1";
+        let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+        let second = phase_after(&first);
+        let result = session_fence(&store, run, |log, proj| {
+            proj.apply_envelopes(run, None, std::slice::from_ref(&first))?;
+            log.append_envelopes(run, (1, &first.event_hash), std::slice::from_ref(&second))?;
+            proj.apply_envelopes(run, None, std::slice::from_ref(&second))?;
+            Ok(second.clone())
+        });
+        assert_eq!(result.unwrap().event_hash, second.event_hash);
+        assert_eq!(store.list_projected_headers().unwrap()[0].1.head_seq, 2);
+
+        let third = phase_after(&second);
+        let fourth = phase_after(&third);
+        let err = session_fence(&store, run, |log, proj| {
+            log.append_envelopes(run, (2, &second.event_hash), std::slice::from_ref(&third))?;
+            proj.apply_envelopes(run, None, std::slice::from_ref(&fourth))?;
+            Ok(third.clone())
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, StoreError::FencedAppendLanded { envelope, source }
+            if envelope.event_hash == third.event_hash && matches!(**source,
+                StoreError::Chain(ChainError::SeqGap { seq: 4, expected: 3 }))),
+            "{err:?}"
+        );
+        assert_eq!(store.head(run).unwrap(), (3, third.event_hash));
+        assert_eq!(store.list_projected_headers().unwrap()[0].1.head_seq, 2);
+    });
+}
+
+pub(super) fn separate_projection_store() -> (MockPgServer, MockPgServer, PgStore) {
+    let events = MockPgServer::start();
+    let projections = MockPgServer::start();
+    let cfg = events.config();
+    let store = PgStore::connect_split(&cfg, &projections.config(), &cfg).unwrap();
+    (events, projections, store)
+}
+
+#[test]
+fn checked_fence_does_not_bypass_another_sessions_lost_lock() {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let (first, _) = seed_fenced_wait_pair(&store, "run-b", "p", "r");
+    let second = phase_after(&first);
+    let lock = session_lock(&store, "run-b");
+    let log = lock.session_ports().unwrap().event_log.as_deref().unwrap();
+    server.close_advisory_lock_session_for("run", "run-b");
+    let result = checked_fence(&store, "run-a", || {
+        append_stale(log, "run-b", &first.event_hash, &second)
+    });
+    assert!(matches!(result, Err(StoreError::LockLost)), "{result:?}");
+    assert_eq!(store.head("run-b").unwrap(), (1, first.event_hash));
+}
+
+fn seed_projected(store: &PgStore, run: &str) -> brokkr_core::envelope::EventEnvelope {
+    let (first, _) = seed_fenced_wait_pair(store, run, "p", "r");
+    store
+        .apply_envelopes(run, None, std::slice::from_ref(&first))
+        .unwrap();
+    first
+}
+
+fn assert_session_refusal<T: std::fmt::Debug>(result: Result<T, StoreError>) {
+    assert!(
+        matches!(
+            result,
+            Err(StoreError::UnsupportedTopology(
+                TopologyRefusal::MixedStoreHandles
+            ))
+        ),
+        "{result:?}"
+    );
+}
+
+fn refuse_other_run(store: &PgStore) {
+    let first = seed_projected(store, "run-b");
+    let lock = session_lock(store, "run-a");
+    let ports = lock.session_ports().unwrap();
+    let log = ports.event_log.as_deref().unwrap();
+    let projection: &dyn ProjectionStore = match ports.projections.as_deref() {
+        Some(projection) => projection,
+        None => store,
+    };
+    let journal = Journal::new(log, projection, ports.coordination.as_deref().unwrap()).unwrap();
+    let result = journal.append_clear_fenced(
+        "run-a",
+        &[("p", "r")],
+        OffsetDateTime::UNIX_EPOCH,
+        &mut || {
+            let appended =
+                journal.append_event("run-b", phase_event("build", "2026-12-10T00:00:02Z"));
+            let second = phase_after(&first);
+            assert_session_refusal(append_stale(log, "run-b", &first.event_hash, &second));
+            if let Some(session) = ports.projections.as_deref() {
+                assert_session_refusal(session.apply_envelopes("run-b", None, &[second]));
+            }
+            appended
+        },
+    );
+    assert_session_refusal(result);
+    assert_eq!(store.head("run-b").unwrap(), (1, first.event_hash.clone()));
+    let headers = store.list_projected_headers().unwrap();
+    assert_eq!(headers[0].0, "run-b");
+    assert_eq!(headers[0].1.head_seq, 1);
+    assert_eq!(headers[0].1.head_hash, first.event_hash);
+}
+
+#[test]
+fn checked_fence_refuses_other_run_on_its_session() {
+    without_relocking(|| {
+        let server = MockPgServer::start();
+        refuse_other_run(&PgStore::connect(&server.config()).unwrap());
+    });
+}
+
+#[test]
+fn checked_fence_refuses_other_run_before_separate_projection() {
+    without_relocking(|| {
+        let (_events, _projections, store) = separate_projection_store();
+        refuse_other_run(&store);
+    });
+}
+
+#[test]
+fn checked_fence_split_journal_keeps_and_lists_on_the_locked_session() {
+    without_relocking(|| {
+        let (_events, coord, store) = separate_event_store();
+        let run = "run-1";
+        let first = seed_projected(&store, run);
+        // The mock assumes all tables exist unless told the log is elsewhere.
+        coord
+            .db
+            .lock()
+            .unwrap()
+            .omit_tables
+            .insert("brokkr_events".into());
+        let lock = session_lock(&store, run);
+        let ports = lock.session_ports().unwrap();
+        let proj = ports.projections.as_deref().unwrap();
+        let journal = Journal::new(&store, proj, ports.coordination.as_deref().unwrap()).unwrap();
+        let second = journal
+            .append_clear_fenced(run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH, &mut || {
+                let mut check = |id: &str| {
+                    assert_eq!(id, run);
+                    assert_eq!(
+                        proj.list_runs()?,
+                        [(
+                            run.into(),
+                            "pg-same-route".into(),
+                            first.recorded_at.clone()
+                        )]
+                    );
+                    Ok(())
+                };
+                let checked = brokkr_store::ports::RebuildCheck::Callback(&mut check);
+                assert_eq!(proj.rebuild_from_checked(&store, checked)?, 1);
+                let event =
+                    journal.append_event(run, phase_event("build", "2026-12-10T00:00:02Z"))?;
+                assert!(proj.kept_runs(&KeptAsk::Rows)?.is_none());
+                Ok(event)
+            })
+            .unwrap();
+        assert_eq!(store.head(run).unwrap(), (2, second.event_hash.clone()));
+        assert_eq!(store.list_projected_headers().unwrap()[0].1.head_seq, 2);
+        let db = coord.db.lock().unwrap();
+        let kept = &db.kept_runs[run];
+        assert_eq!((kept.1, &kept.2), (2, &second.event_hash));
+    });
+}
+
+#[test]
+fn checked_fence_projects_committed_rows_without_a_new_tip() {
+    for empty_append in [false, true] {
+        let (_events, _projections, store) = separate_projection_store();
+        let run = "run-1";
+        let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+        checked_fence(&store, run, || {
+            if empty_append {
+                store.append_envelopes(run, (1, &first.event_hash), &[])?;
+            }
+            store.apply_envelopes(run, None, std::slice::from_ref(&first))?;
+            assert!(store.list_runs()?.is_empty());
+            Ok(first.clone())
+        })
+        .unwrap();
+        assert_eq!(
+            store.list_runs().unwrap(),
+            vec![(run.into(), "pg-same-route".into(), first.recorded_at)]
+        );
+    }
+}
+
+#[test]
+fn checked_fence_reports_deferred_gap_without_a_new_tip() {
+    let (_events, _projections, store) = separate_projection_store();
+    let run = "run-1";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = phase_after(&first);
+    let err = checked_fence(&store, run, || {
+        store.apply_envelopes(run, None, std::slice::from_ref(&second))?;
+        Ok(second.clone())
+    })
+    .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::ProjectionLag { run_id, committed_head: None, source }
+        if run_id == run && matches!(**source, StoreError::Chain(ChainError::SeqGap { seq: 2, expected: 1 }))),
+        "{err:?}"
+    );
+    assert!(store.list_runs().unwrap().is_empty());
 }
 
 fn assert_separate_projection_deferred_until_commit(
@@ -1179,31 +1416,43 @@ fn medium4_separate_projection_on_other_server_or_role_never_publishes_uncommitt
     let j_lag: DynJournal = PgStore::connect_split(&cfg_a, &cfg_b, &cfg_a)
         .unwrap()
         .into_dyn_journal();
+    let mut committed = None;
     let lag_err = j_lag
         .append_clear_fenced(
             "run-m4-srv",
             &[("openai", "responses")],
             OffsetDateTime::from_unix_timestamp(1_796_860_800).unwrap(),
             &mut || {
-                j_lag.append_event(
+                let event = j_lag.append_event(
                     "run-m4-srv",
                     phase_event("lag-after-commit", "2026-12-10T00:00:03Z"),
-                )
+                )?;
+                assert_eq!(committed.replace(event.event_hash.clone()), None);
+                Ok(event)
             },
         )
         .unwrap_err();
     assert!(
-        matches!(&lag_err, StoreError::ProjectionLag { run_id, .. } if run_id == "run-m4-srv"),
+        matches!(&lag_err, StoreError::ProjectionLag { run_id, committed_head: Some(head), .. }
+            if run_id == "run-m4-srv" && head.0 == 3 && Some(&head.1) == committed.as_ref()),
         "expected ProjectionLag on deferred projection failure, got: {lag_err:?}"
     );
+    let observer = PgEventLog::connect(&cfg_a).unwrap();
     assert_eq!(
-        PgEventLog::connect(&cfg_a)
-            .unwrap()
-            .head("run-m4-srv")
-            .unwrap()
-            .0,
-        3
+        observer.head("run-m4-srv").unwrap(),
+        (3, committed.unwrap())
     );
+    assert_eq!(
+        j_lag.coordination().pending_cooldown_runs().unwrap(),
+        Vec::new()
+    );
+    let db = srv_b.db.lock().unwrap();
+    let projection = &db.proj_runs["run-m4-srv"];
+    assert_eq!(
+        (projection.3, projection.4.as_str()),
+        (2, "corrupt-deferred")
+    );
+    assert_eq!(db.proj_events.len(), 2);
 }
 
 #[test]

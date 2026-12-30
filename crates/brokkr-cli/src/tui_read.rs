@@ -159,6 +159,7 @@ fn refreshed_subject(prior: &tui::Subject, view: &brokkr_view::RunView) -> Optio
 /// source does.
 #[derive(Default)]
 pub(crate) struct Kept {
+    wake: Option<brokkr_store::ports::subscription::WalWake>,
     head: Option<(u64, String)>,
     run: Option<Selected>,
     fleet: Pages,
@@ -191,6 +192,23 @@ pub(crate) struct Kept {
 }
 
 impl Kept {
+    fn idle(&mut self, ask: &tui::Ask, has_transcript: bool, before: Option<Journal>) -> bool {
+        // An idle run screen can reuse its frame until a WAL wake or the
+        // fleet reconciliation. A transcript can change independently.
+        if let Some(mut wake) = self.wake.take() {
+            if ask.subject.is_none()
+                && !has_transcript
+                && self.run.as_ref().map(|selected| selected.run.as_str()) == ask.run
+                && !refresh_needed(ask, self, self.fleet.replaced(before), false)
+                && !wake.wait(std::time::Duration::ZERO)
+            {
+                self.wake = Some(wake);
+                return true;
+            }
+        }
+        false
+    }
+
     fn invalidate_pin(&mut self, replaced: bool) {
         if replaced {
             self.pinned = None;
@@ -237,7 +255,11 @@ fn read_views(
     // The journal file is stated before the store opens it, so a file
     // swapped in before the open is not taken for the one stated.
     let before = Journal::at(db);
+    if kept.idle(&ask, seen.is_some(), before) {
+        return Ok(None);
+    }
     let store = Store::open_read_only(db)?;
+    let wake = brokkr_store::ports::subscription::WalWake::arm(db);
     let current = match ask.run {
         Some(run) => Some(store.head_hash(run)?),
         None => None,
@@ -261,6 +283,7 @@ fn read_views(
     if !refresh_needed(&ask, kept, moved, transcript_changed) {
         // Nothing has moved: the console keeps the frame it has, and
         // nothing is re-folded at four polls a second.
+        kept.wake = Some(wake);
         return Ok(None);
     }
     kept.head = current;
@@ -288,6 +311,7 @@ fn read_views(
         kept,
         seen,
     );
+    kept.wake = Some(wake);
     Ok(Some(tui::Views {
         now,
         runs: listed.runs,
@@ -420,6 +444,16 @@ fn fleet_page_with(
             .window(store, ask, window.after.as_ref(), asked)?;
         Ok::<_, StoreError>((window, kept.fleet.older(store, now)?))
     })?;
+    kept.window = Some(window.clone());
+    Ok(listed(page, ahead, older, kept.fleet.unread()))
+}
+
+pub(crate) fn listed(
+    page: brokkr_view::Page,
+    ahead: Option<Cursor>,
+    older: usize,
+    behind: u64,
+) -> Listed {
     let paged_older = page
         .rows
         .iter()
@@ -427,19 +461,18 @@ fn fleet_page_with(
         .count();
     let unread = tui::Unread {
         older: older.saturating_sub(paged_older),
-        behind: kept.fleet.unread(),
+        behind,
     };
     let mut runs = RunsView::of(page.rows.into_iter().map(|(_, row)| row).collect());
     runs.page = Some(Paged {
         next: page.next,
         behind: unread.behind,
     });
-    kept.window = Some(window.clone());
-    Ok(Listed {
+    Listed {
         runs,
         unread,
         ahead,
-    })
+    }
 }
 
 /// The selected run as the console last read it: what it read of it
@@ -685,6 +718,82 @@ pub fn tui_transcript_for_test(
     };
     let refreshed = source(ask).expect("tui_source reads test journal");
     refreshed.and_then(|frame| frame.transcript)
+}
+
+#[derive(PartialEq, Eq)]
+enum BrowseHead {
+    Current((u64, String)),
+    Damaged,
+    Vanished,
+    Unselected,
+}
+
+/// Read an individual run independently of the size of the fleet. On the
+/// list screen, ask for the same two-page window as a local journal.
+pub(crate) fn browse(
+    port: std::sync::Arc<crate::store_target::read::PortReader>,
+) -> impl FnMut(tui::Ask) -> Result<tui::Refreshed> + Send + 'static {
+    let mut previous = None;
+    let mut fleet = crate::store_target::read::PortWindow::default();
+    move |ask| {
+        let (current, damage) = match ask.run.map(|id| port.browse_head(id)).transpose()? {
+            Some(Ok(head)) => (BrowseHead::Current(head), None),
+            Some(Err(error @ StoreError::RunNotFound(_))) => (BrowseHead::Vanished, Some(error)),
+            Some(Err(error)) => (BrowseHead::Damaged, Some(error)),
+            None => (BrowseHead::Unselected, None),
+        };
+        let mut stamp = (
+            ask.run.map(str::to_owned),
+            current,
+            ask.window.clone(),
+            ask.run_level,
+            ask.subject.is_some(),
+        );
+        if !ask.force && !ask.fleet && previous.as_ref() == Some(&stamp) {
+            return Ok(None);
+        }
+        let now = crate::now_rfc3339();
+        let mut views = tui::Views::empty();
+        let detail = ask.run.is_some() && (ask.run_level || ask.subject.is_some());
+        // Resolve an open race before cutting either fleet cursor.
+        let mut refusal = None;
+        if let Some(id) = ask
+            .run
+            .filter(|_| detail || stamp.1 != BrowseHead::Vanished)
+        {
+            use crate::store_target::read::refused;
+            let (row, view) = match damage {
+                Some(error) => (refused(id, error), None),
+                None => match port.opened(id, &now)? {
+                    Some(opened) => opened,
+                    None => {
+                        stamp.1 = BrowseHead::Vanished;
+                        (refused(id, StoreError::RunNotFound(id.into())), None)
+                    }
+                },
+            };
+            if detail {
+                views.runs = RunsView::of(vec![row]);
+                views.transcript = ask.subject.map(|_| port.transcript_refusal());
+            } else if view.is_none() && stamp.1 != BrowseHead::Vanished {
+                refusal = Some(row);
+            }
+            views.run = view;
+        }
+        if !detail {
+            let listed = fleet.read(&port, &ask.window, &now)?;
+            views.runs = listed.runs;
+            views.unread = listed.unread;
+            views.ahead = listed.ahead;
+            if let Some(row) = refusal {
+                opened_refused(&mut views.runs, row);
+            }
+        }
+        views.now = now;
+        views.window = ask.window;
+        previous = Some(stamp);
+        Ok(Some(views))
+    }
 }
 
 /// Read-only refresh source for a decoupled storage-port run view (`fs:<dir>`

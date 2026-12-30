@@ -382,6 +382,35 @@ Shape: engine HOME, `--agent <engine agent file> --tools search_tool,use_tool --
   are started in a new session (setsid), so only grok's own SIGTERM handling, not a process-group
   kill, ends them.
 
+## Level 2+3 boxed rejoin (2026-12-29)
+
+The [Linux captures](grok-build-1-0/) use Grok Build 1.0.106 with a local
+model endpoint and no API spend. `l3-rejoin-cold.cmd` creates a UUID with
+`-s`. `l3-rejoin-warm.cmd` resumes it with `-r` under the same engine HOME.
+Each supplies a fresh `--agent` file, `--tools search_tool,use_tool` and
+`--allow 'MCPTool(brokkr__*)'`. These probes use `-p`, a positional prompt
+and `--no-plan`. Both `.starts` logs show only `grok-engine` starting and
+handling `workspace` through `use_tool`. Neither planted project file
+(`.grok/mcp.json` or `.mcp.json`) started a server.
+
+Both `.ndjson` streams carry the same session ID. In
+`l3-rejoin-requests.summary.json`, the conversation grows from 9 messages
+to 11 across the turn boundary. Each tool-bearing request offers exactly
+`search_tool` and `use_tool`. Other requests offer no tools.
+[The two-turn store](grok-build-1-0/session-store-l3-rejoin/) retains that
+pair in `tool_definitions.json`. Its `usage.json` counts 3,240 input and
+90 output tokens across both turns. The warm result alone reports 1,800
+and 45. The resumed `l3-rejoin-native-denied.ndjson` records a cancellation
+when `use_tool` targets `run_terminal_command`.
+
+The second turn appends its own `mcp_config_resolved`, `mcp_server_starting`,
+`mcp_server_connected` and `mcp_init_completed` in `events.jsonl`. A later
+resume with a broken server still exits 0 and reports success in
+`l3-rejoin-bad-mcp.ndjson`. Its [new events](grok-build-1-0/l3-rejoin-bad-mcp.events-tail.jsonl)
+record `mcp_server_failed` and initialization with zero successes and one
+failure. Only events appended during the current turn can confirm its MCP
+connection.
+
 ## Not measured
 
 - `XAI_API_KEY` (or `GROK_CODE_XAI_API_KEY`) authentication; `grok login --device-code`; token

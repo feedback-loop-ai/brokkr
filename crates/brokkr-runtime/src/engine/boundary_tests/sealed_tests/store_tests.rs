@@ -184,6 +184,9 @@ fn a_boxed_spawn_makes_its_store_before_launch_or_refuses() {
         refusal(&mut blocked, &command, true),
         Some(unstored.to_string())
     );
+    let spec = egress_spec();
+    let spawn = blocked.compose("attempt", false, command, Some(&spec), None, "r.json");
+    assert_eq!(spawn.refusal, Some(unstored.to_string()));
     unmade(&place);
 }
 
@@ -303,7 +306,7 @@ fn unlaunched_engine_with_unresolvable_default_store_refuses_spawns() {
         refusal(&mut raw, &command, false),
         Some(unresolved.to_string())
     );
-    let sealed = raw.reach.sealed(&spec).and_then(sealed_store);
+    let sealed = raw.attempt.reach.sealed(&spec).and_then(sealed_store);
     assert_eq!(sealed, Some(spelling.as_path()));
     assert_eq!(raw.secrets_store_path(), spelling);
 }
@@ -344,6 +347,7 @@ fn the_run_keeps_one_store_place_and_refuses_a_spelling_that_left_it() {
     let strayed = Unprepared::Strayed(route.join("secrets.env"), place.clone()).to_string();
     assert_eq!(refusal(&mut engine, &command, true), Some(strayed.clone()));
     let sealed = engine
+        .attempt
         .reach
         .sealed(&HandsSpec::default())
         .and_then(sealed_store);
@@ -393,7 +397,7 @@ fn a_reach_sealed_at_another_place_than_the_kept_one_refuses() {
     relinked(&route, &moved);
     let mut engine =
         try_launch_boxed(&base, &command, &[], Some(route.join("secrets.env"))).unwrap();
-    engine.reach = earlier.reach;
+    engine.attempt.reach = earlier.attempt.reach;
     let (sealed, kept) = (real.join("secrets.env"), moved.join("secrets.env"));
     assert_eq!(engine.secrets_store_path(), kept);
     let spawn = engine.compose_at(
@@ -442,7 +446,7 @@ fn a_boxed_writer_whose_reach_seals_no_store_refuses_before_any_box() {
     };
     assert_eq!(spawned(&mut engine), storeless, "no reach was sealed");
     engine.sealed_storeless(Path::new("/home/fixture"), &spec);
-    let sealed = engine.reach.sealed(&spec).map(sealed_store);
+    let sealed = engine.attempt.reach.sealed(&spec).map(sealed_store);
     assert_eq!(sealed, Some(None), "a reach sealed with a null store");
     assert_eq!(spawned(&mut engine), storeless, "its store null");
     unmade(&artifacts);
@@ -541,4 +545,398 @@ fn container_unboxed_codex_refuses_a_store_with_secret_bytes_without_opt_in() {
     engine.boundary = Boundary::Namespace;
     engine.set_container_profile(ContainerProfile::default());
     assert_eq!(engine.prepared(&artifacts, None, &command), None);
+}
+
+fn egress_spec() -> HandsSpec {
+    HandsSpec::parse(&json!({"kind":"workspace","egress":{"rules":[]}})).unwrap()
+}
+
+fn egress_attempt(engine: &mut Engine) {
+    for (event, payload, attempt) in [
+        (EventType::PhaseEntered, json!({"phase":"work"}), None),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id":"fx","seat":"work"}),
+            None,
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id":"fx","attempt_id":"attempt"}),
+            Some("attempt".into()),
+        ),
+    ] {
+        engine.append(event, payload, attempt).unwrap();
+    }
+}
+
+fn replay_egress(engine: &Engine) -> Vec<brokkr_core::EventEnvelope> {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert!(matches!(
+        brokkr_core::fold::fold(&events).unwrap().run,
+        brokkr_core::fold::Run::Running(brokkr_core::fold::Cursor::EffectInFlight { .. })
+    ));
+    events
+}
+
+fn socket_of(spawn: &SiteSpawn) -> &Path {
+    spawn
+        .egress
+        .as_ref()
+        .unwrap()
+        .sealed()
+        .egress()
+        .unwrap()
+        .socket
+        .path()
+}
+
+#[test]
+fn egress_timeout_closes_the_running_drivers_listener() {
+    let (_dir, mut engine, _) = boxed_engine();
+    egress_attempt(&mut engine);
+    let mut command = driver_command(
+        "fx",
+        "attempt",
+        AttemptOutcome::Indeterminate {
+            reason: "hang".into(),
+        },
+    );
+    command[2].push_str("; exec sleep 60");
+    let spawn = engine.compose(
+        "attempt",
+        false,
+        command,
+        Some(&egress_spec()),
+        None,
+        "r.json",
+    );
+    let path = socket_of(&spawn);
+    assert!(path.exists());
+    let run = engine
+        .run_driver(
+            "fx",
+            "attempt",
+            "work",
+            &spawn,
+            json!({}),
+            std::time::Duration::from_secs(2),
+            None,
+            None,
+        )
+        .unwrap();
+    let DriverRun::Ran(report) = run else {
+        panic!("driver did not start")
+    };
+    assert!(report.accepted && report.deadline_killed, "{report:?}");
+    assert_eq!(report.cleanup, brokkr_protocol::Cleanup::Settled);
+    assert!(!path.exists());
+    replay_egress(&engine);
+}
+
+fn egress_member(engine: &mut Engine, name: &str, prefix: &str) -> crate::engine::panel::MemberRun {
+    use crate::engine::panel::MemberRun;
+    let mut command = driver_command(
+        "fx",
+        "attempt",
+        AttemptOutcome::Succeeded {
+            result: json!({"result":"complete"}),
+        },
+    );
+    command[2].insert_str(0, prefix);
+    let spawn = engine.compose(
+        "attempt",
+        false,
+        command,
+        Some(&egress_spec()),
+        None,
+        "r.json",
+    );
+    MemberRun {
+        name: name.into(),
+        driver_seat: format!("work:{name}"),
+        boundary: Some(Boundary::Namespace),
+        offer: None,
+        context: None,
+        spawn,
+        input: json!({}),
+    }
+}
+
+fn denied_with_failed_checkpoint(panel: bool) {
+    use brokkr_store::StoreError;
+
+    let (_dir, mut engine, _) = boxed_engine();
+    egress_attempt(&mut engine);
+    let member = egress_member(&mut engine, "worker", "");
+    let socket = socket_of(&member.spawn);
+    denied_request(socket, "unlisted.test");
+    // Reject only the driver's live checkpoint. A stray egress marker would land.
+    crate::engine::tests::fail_event(engine.store.path(), r#""step":"live""#);
+    let deadline = std::time::Duration::from_secs(5);
+    let result = if panel {
+        engine
+            .run_panel("fx", "attempt", std::slice::from_ref(&member), deadline, "")
+            .map(|_| ())
+    } else {
+        engine
+            .run_driver(
+                "fx",
+                "attempt",
+                "work",
+                &member.spawn,
+                json!({}),
+                deadline,
+                None,
+                None,
+            )
+            .map(|_| ())
+    };
+    assert!(!socket.exists());
+    let Err(EngineError::Store(StoreError::Sqlite(rusqlite::Error::SqliteFailure(code, _)))) =
+        result
+    else {
+        panic!("expected the driver's SQLite error, got {result:?}");
+    };
+    assert_eq!(code.extended_code, rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER);
+    assert_eq!(
+        replay_egress(&engine).last().unwrap().event_type,
+        EventType::EffectStarted
+    );
+}
+
+#[test]
+fn egress_driver_store_error_closes_without_checkpoint() {
+    denied_with_failed_checkpoint(false);
+}
+
+#[test]
+fn egress_panel_store_error_closes_without_checkpoint() {
+    denied_with_failed_checkpoint(true);
+}
+
+#[test]
+fn egress_panel_closes_each_listener_before_sibling_completion() {
+    let (_dir, mut engine, _) = boxed_engine();
+    egress_attempt(&mut engine);
+    let fast = egress_member(&mut engine, "fast", "");
+    let path = socket_of(&fast.spawn);
+    denied_request(path, "unlisted.test");
+    let slow = egress_member(
+        &mut engine,
+        "slow",
+        &format!("while test -S '{}'; do sleep 0.02; done; ", path.display()),
+    );
+    let runs = [slow, fast];
+    let (reports, _) = engine
+        .run_panel(
+            "fx",
+            "attempt",
+            &runs,
+            std::time::Duration::from_secs(5),
+            "",
+        )
+        .unwrap();
+    for ((_, report), run) in reports.iter().zip(&runs) {
+        assert!(
+            matches!(report.outcome, AttemptOutcome::Succeeded { .. }),
+            "{report:?}"
+        );
+        assert!(!socket_of(&run.spawn).exists());
+    }
+    let events = replay_egress(&engine);
+    assert_eq!(
+        events.last().unwrap().payload["egress"],
+        json!({"site":"work:fast","denied":{"host_not_allowed":1}})
+    );
+}
+
+fn denied_request(path: &Path, host: &str) {
+    use std::io::{Read, Write};
+    let mut client = std::os::unix::net::UnixStream::connect(path).unwrap();
+    write!(client, "GET / HTTP/1.1\r\nHost: {host}\r\n\r\n").unwrap();
+    let mut response = String::new();
+    client.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 403 Forbidden"), "{response}");
+}
+
+fn credential_spec() -> HandsSpec {
+    HandsSpec::parse(&json!({"kind":"workspace","egress":{"rules":[{
+        "host":"api.example.test","credential":{"header_name":"X-Key","secret_name":"API_KEY"}
+    }]}}))
+    .unwrap()
+}
+
+#[test]
+fn egress_launch_refuses_to_overlay_harness_configuration() {
+    use brokkr_hands::hands::HARNESS_HOME_ENV_NAMES;
+    use brokkr_protocol::process::SpawnEnv;
+
+    let (_dir, mut engine, _) = boxed_engine();
+    // Vibe selects the operator's OIDC login in the absence of an API key.
+    let command = ["brokkr", "driver", "vibe", "--"]
+        .map(String::from)
+        .to_vec();
+    egress_attempt(&mut engine);
+    let store = engine.secrets_store_path();
+    make_store(&store).unwrap();
+    for name in HARNESS_HOME_ENV_NAMES
+        .into_iter()
+        .chain(["PI_CODING_AGENT_DIR", "MISTRAL_API_KEY"])
+    {
+        std::fs::write(&store, format!("{name}=fixture-secret\n")).unwrap();
+        // Bypass parsing so startup must protect the driver even for a typed spec.
+        let mut spec = credential_spec();
+        let rule = &mut spec.egress.as_mut().unwrap().rules[0];
+        rule.credential.as_mut().unwrap().secret_name = name.into();
+        let spawn = engine.compose(
+            "attempt",
+            false,
+            command.clone(),
+            Some(&spec),
+            None,
+            "r.json",
+        );
+        assert_eq!(
+            spawn.refusal,
+            Some(brokkr_core::egress::EgressPolicyError::ReservedSecretName.to_string()),
+            "{name}"
+        );
+        assert_eq!(spawn.env, SpawnEnv::Inherit);
+        assert_eq!(spawn.egress, None);
+    }
+    replay_egress(&engine);
+}
+
+#[test]
+fn egress_launch_seals_tokens_journals_only_denials_and_cleans_up_on_refusal() {
+    use brokkr_protocol::process::SpawnEnv;
+    let (_dir, mut engine, command) = boxed_engine();
+    egress_attempt(&mut engine);
+    let spec = credential_spec();
+    let launch = |engine: &mut Engine| {
+        engine.compose(
+            "attempt",
+            false,
+            command.clone(),
+            Some(&spec),
+            None,
+            "r.json",
+        )
+    };
+    let missing = launch(&mut engine);
+    assert!(missing
+        .refusal
+        .unwrap()
+        .contains("secret 'API_KEY' is not in the store"));
+    let store = engine.secrets_store_path();
+    let secret = "real-egress-secret-123";
+    std::fs::write(&store, format!("API_KEY={secret}\n")).unwrap();
+    let mut spawn = launch(&mut engine);
+    assert_eq!(spawn.refusal, None);
+    assert_eq!(spawn, spawn.clone());
+    assert!(!format!("{spawn:?}").contains(secret));
+    let sealed: Sealed = serde_json::from_str(&spawn.argv[8]).unwrap();
+    let mount = sealed.egress().unwrap();
+    let path = mount.socket.path();
+    assert_eq!(spawn.env, SpawnEnv::Inherit);
+    let token = &mount.placeholders["API_KEY"];
+    assert!(token.starts_with("brokkr-egress-tok-"));
+    for host in ["unlisted.test", "169.254.169.254", secret] {
+        denied_request(path, host);
+    }
+    let non_conflicting = inline_route(&store, "OTHER_KEY", &mut spawn);
+    assert_eq!(spawn.refusal, None);
+    assert_eq!(
+        non_conflicting[crate::engine::marks::ROUTE_CREDENTIAL],
+        json!("OTHER_KEY")
+    );
+    assert_eq!(
+        non_conflicting["secrets_file"],
+        json!(store.to_str().unwrap())
+    );
+    let input = inline_route(&store, "API_KEY", &mut spawn);
+    assert_eq!(
+        spawn.refusal.as_deref(),
+        Some("route credential conflicts with hands.egress")
+    );
+    spawn.refusal = Some("earlier refusal".into());
+    inline_route(&store, "API_KEY", &mut spawn);
+    assert_eq!(spawn.refusal.as_deref(), Some("earlier refusal"));
+    let run = engine
+        .run_driver(
+            "fx",
+            "attempt",
+            "work",
+            &spawn,
+            input,
+            std::time::Duration::from_secs(2),
+            None,
+            None,
+        )
+        .unwrap();
+    assert!(matches!(run, DriverRun::SpawnFailed(_)));
+    assert!(!path.exists());
+    let events = replay_egress(&engine);
+    let row = events.last().unwrap();
+    assert_eq!(row.event_type, EventType::EffectCheckpointed);
+    assert_eq!(
+        row.payload,
+        json!({
+            "effect_id":"fx","attempt_id":"attempt",
+            "checkpoint":{"authored":"engine","step":"egress-denied"},
+            "egress":{"site":"work","denied":{"host_not_allowed":1,"blocked_ip_literal":1,"raw_credential_rejected":1}}
+        })
+    );
+    assert!(!row.payload.to_string().contains(secret));
+    let silent = launch(&mut engine);
+    engine
+        .finish_egress(["fx", "attempt", "work"], silent.shutdown_egress())
+        .unwrap();
+    assert_eq!(replay_egress(&engine).len(), events.len());
+    let unused = launch(&mut engine);
+    let sealed: Sealed = serde_json::from_str(&unused.argv[8]).unwrap();
+    drop(unused);
+    assert!(!sealed.egress().unwrap().socket.path().exists());
+}
+
+#[test]
+fn egress_finish_logs_mismatched_attempt_and_propagates_checkpoint_store_error() {
+    use std::collections::BTreeMap;
+
+    use brokkr_core::egress::EgressDenyReason;
+
+    let (_dir, mut engine, _) = boxed_engine();
+    engine.told = Box::new(Vec::new());
+    egress_attempt(&mut engine);
+    let before = replay_egress(&engine).len();
+    let denied = BTreeMap::from([(EgressDenyReason::HostNotAllowed, 1)]);
+    engine
+        .finish_egress(["other-fx", "attempt", "work"], denied.clone())
+        .unwrap();
+    engine
+        .finish_egress(["fx", "other-attempt", "work"], denied.clone())
+        .unwrap();
+    assert_eq!(replay_egress(&engine).len(), before);
+
+    crate::engine::tests::fail_event(engine.store.path(), "effect/checkpointed");
+    let err = engine
+        .finish_egress(["fx", "attempt", "work"], denied)
+        .unwrap_err();
+    assert!(matches!(err, EngineError::Store(_)), "{err:?}");
+    assert_eq!(replay_egress(&engine).len(), before);
+}
+
+fn inline_route(store: &Path, variable: &str, spawn: &mut SiteSpawn) -> Value {
+    use crate::agents::route_credential::RouteCredential;
+    let facts = SiteFacts {
+        inline_route_credential: Some(RouteCredential {
+            route: "example".into(),
+            variable: variable.into(),
+            kind: None,
+        }),
+        ..Default::default()
+    };
+    let mut input = json!({});
+    crate::engine::marks::stamp_route_credential(Some(&facts), None, store, spawn, &mut input);
+    input
 }

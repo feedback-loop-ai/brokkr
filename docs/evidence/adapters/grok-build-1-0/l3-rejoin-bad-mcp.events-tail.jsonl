@@ -1,0 +1,9 @@
+{"ts":"2026-12-29T01:04:12.583Z","type":"mcp_config_resolved","servers":[{"name":"brokkr","transport":"stdio","source":"local"}],"disabled":[]}
+{"ts":"2026-12-29T01:04:12.593Z","type":"mcp_server_failed","server_name":"brokkr","transport":"stdio","target":"/nonexistent/brokkr-hands","error_type":"spawn_failed","error_message":"Failed to spawn MCP server 'brokkr': No such file or directory (os error 2)"}
+{"ts":"2026-12-29T01:04:12.593Z","type":"mcp_init_completed","total_servers":1,"succeeded":0,"failed":1,"auth_required":0,"total_tools":0,"duration_ms":0,"is_reinit":false,"failed_servers":["brokkr"]}
+{"ts":"2026-12-29T01:04:12.727Z","type":"turn_started","session_id":"33333333-4444-4555-8666-777777777777","turn_number":3,"model_id":"grok-4.6","yolo_mode":false,"conversation_message_count":19,"session_relationship":"primary","schema_version":"1.0"}
+{"ts":"2026-12-29T01:04:12.781Z","type":"loop_started","loop_index":0}
+{"ts":"2026-12-29T01:04:12.791Z","type":"phase_changed","phase":"waiting_for_model"}
+{"ts":"2026-12-29T01:04:12.792Z","type":"first_token"}
+{"ts":"2026-12-29T01:04:12.792Z","type":"phase_changed","phase":"streaming_text"}
+{"ts":"2026-12-29T01:04:12.831Z","type":"turn_ended","outcome":"completed"}

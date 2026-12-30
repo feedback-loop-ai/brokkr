@@ -1322,7 +1322,7 @@ fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
         let mut engine = gate_engine(dir.path(), &repo, "unread.db", "unread worktree");
         let plan = delta_plan(&head, &head, &[]);
         engine.verify_delta_dispatch_head(&plan).unwrap();
-        engine.active_gate_read = Some(ActiveGateRead::from_plan(&plan));
+        engine.attempt.active_gate_read = Some(ActiveGateRead::from_plan(&plan));
         assert!(engine.begin_step_span(true, false).is_ok());
         engine.observe_active_gate_read_cleanliness();
         engine.verify_armed_delta_head(Span::Step).unwrap();
@@ -1344,7 +1344,7 @@ fn a_delta_over_a_stalled_worktree_is_refused_as_unread() {
         });
         assert_eq!((refused.unwrap_err().to_string(), waited), (told, 1));
         // What the visit covered is not recorded clean either.
-        assert!(engine.active_gate_read.unwrap().worktree_dirty);
+        assert!(engine.attempt.active_gate_read.unwrap().worktree_dirty);
     }
 }
 
@@ -1445,11 +1445,11 @@ fn armed_delta_head_checks_cover_effect_unreadable_and_sequence_step_spans() {
     let full_plan = first_visit_plan(&head_a);
     let delta_plan = delta_plan(&head_a, &head_a, &[]);
     // Armed span checks: None / Full / unarmed all pass.
-    engine.active_gate_read = None;
+    engine.attempt.active_gate_read = None;
     engine.verify_armed_delta_head(Span::Effect).unwrap();
-    engine.active_gate_read = Some(ActiveGateRead::from_plan(&full_plan));
+    engine.attempt.active_gate_read = Some(ActiveGateRead::from_plan(&full_plan));
     engine.verify_armed_delta_head(Span::Effect).unwrap();
-    engine.active_gate_read = Some(ActiveGateRead::from_plan(&delta_plan));
+    engine.attempt.active_gate_read = Some(ActiveGateRead::from_plan(&delta_plan));
     engine.verify_armed_delta_head(Span::Effect).unwrap();
     engine.verify_armed_delta_head(Span::Step).unwrap();
 

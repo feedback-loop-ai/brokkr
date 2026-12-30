@@ -1,0 +1,1 @@
+grok --cwd /lab/grok/ws -p --output-format stream-json -m grok-4.6 --no-memory --no-subagents --no-plan --agent /lab/grok/agent_bad.md --tools search_tool,use_tool --allow MCPTool(brokkr__*) -r 33333333-4444-4555-8666-777777777777 Turn 4 bad mcp

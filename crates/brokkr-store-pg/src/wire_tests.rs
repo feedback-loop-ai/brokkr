@@ -1980,3 +1980,187 @@ fn wire_bounds_empty_resolution_host_diagnostic() {
         );
     }
 }
+
+#[test]
+fn notification_wait_retries_interrupts_with_the_remaining_budget() {
+    use crate::subscription::read_with_timeout;
+    use std::io::ErrorKind;
+    let mut budget = None;
+    let ready = read_with_timeout(Duration::from_secs(1), |left| {
+        if let Some(first) = budget {
+            assert!(left < first);
+            return Ok(1);
+        }
+        budget = Some(left);
+        thread::sleep(Duration::from_millis(2));
+        Err(ErrorKind::Interrupted.into())
+    });
+    assert_eq!(ready.unwrap(), 1);
+    assert_eq!(
+        read_with_timeout(Duration::ZERO, |_| Err(ErrorKind::Interrupted.into())).unwrap(),
+        0
+    );
+    assert!(
+        matches!(read_with_timeout(Duration::ZERO, |_| Err(ErrorKind::ConnectionReset.into())),
+        Err(PgError::Io(e)) if e.kind() == ErrorKind::ConnectionReset)
+    );
+}
+
+fn listener(port: u16) -> PgClient {
+    let config = PgConfig::parse(&format!("postgres://u@127.0.0.1:{port}/db")).unwrap();
+    let mut client = PgClient::connect(&config).unwrap();
+    client.listen().unwrap();
+    client
+}
+
+#[test]
+fn notification_wait_drains_the_burst_including_query_races() {
+    let (port, server) = spawn_one_shot(|mut socket| {
+        complete_trust_startup(&mut socket);
+        assert_eq!(read_extended_query(&mut socket), "LISTEN brokkr_journal");
+        let notification = b"\0\0\0\x01brokkr_journal\0\0";
+        send_frame(&mut socket, b'A', notification);
+        send_frame(&mut socket, b'C', b"LISTEN\0");
+        let mut burst = Vec::new();
+        for (tag, body) in [
+            (b'Z', &b"I"[..]),
+            (b'N', b"\0"),
+            (b'A', notification),
+            (b'A', notification),
+        ] {
+            crate::wire_codec::write_frame(&mut burst, tag, body).unwrap();
+        }
+        socket.write_all(&burst).unwrap();
+        assert_eq!(read_extended_query(&mut socket), "SELECT 1");
+        send_frame(&mut socket, b'C', b"SELECT 0\0");
+        send_frame(&mut socket, b'Z', b"I");
+        send_frame(&mut socket, b'Z', b"I");
+    });
+    let mut client = listener(port);
+    assert!(client.wait_notification(Duration::from_secs(1)).unwrap());
+    assert!(!client.wait_notification(Duration::from_millis(50)).unwrap());
+    client.query("SELECT 1", &[]).unwrap();
+    assert!(matches!(client.wait_notification(Duration::from_secs(1)),
+        Err(PgError::Protocol(text)) if text == "unexpected listener message tag 0x5a"));
+    assert!(matches!(
+        client.wait_notification(Duration::ZERO),
+        Err(PgError::ConnectionClosed)
+    ));
+    server.join().unwrap();
+}
+
+#[test]
+fn notification_wait_poisons_a_truncated_frame() {
+    let (port, server) = spawn_one_shot(|mut socket| {
+        complete_trust_startup(&mut socket);
+        expect_query_reply(&mut socket, "LISTEN brokkr_journal", b"LISTEN\0", b"I");
+        socket.write_all(b"A\0\0").unwrap();
+    });
+    let mut client = listener(port);
+    assert!(matches!(client.wait_notification(Duration::from_secs(1)),
+        Err(PgError::Io(err)) if err.kind() == std::io::ErrorKind::UnexpectedEof));
+    assert!(matches!(
+        client.query("SELECT 1", &[]),
+        Err(PgError::ConnectionClosed)
+    ));
+    server.join().unwrap();
+}
+
+fn notifications(count: usize) -> Vec<u8> {
+    let mut frame = Vec::new();
+    crate::wire_codec::write_frame(&mut frame, b'A', b"\0\0\0\x01brokkr_journal\0\0").unwrap();
+    frame.repeat(count)
+}
+
+#[test]
+fn notification_wait_coalesces_a_queued_burst_but_reports_later_arrivals() {
+    use crate::subscription::NotificationBuffer;
+    use std::io::Read;
+    let wait = Duration::from_secs(2);
+    let stream = notifications(4097);
+    let frame = stream.len() / 4097;
+    for (timeout, interrupt) in [(wait, false), (Duration::ZERO, false), (wait, true)] {
+        let mut reader = NotificationBuffer::default();
+        // 4096 queued notifications and a new arrival during the drain.
+        let mut input = stream.as_slice();
+        let remaining = std::cell::Cell::new(0);
+        let woke = reader
+            .read_notifications_with(
+                false,
+                timeout,
+                |chunk, budget| {
+                    if interrupt && budget.is_zero() {
+                        return Ok(0);
+                    }
+                    let n = input.read(chunk)?;
+                    remaining.set(input.len() - frame);
+                    Ok(n)
+                },
+                || Ok(remaining.get()),
+            )
+            .unwrap();
+        assert!(woke);
+        let (mut old, mut fresh) = input.split_at(input.len() - frame);
+        assert_eq!(old.is_empty(), !timeout.is_zero() && !interrupt);
+        assert!(!reader
+            .read_notifications_with(false, wait, |chunk, _| Ok(old.read(chunk)?), || Ok(0))
+            .unwrap());
+        assert!(old.is_empty());
+        assert!(reader
+            .read_notifications_with(false, wait, |chunk, _| Ok(fresh.read(chunk)?), || Ok(0))
+            .unwrap());
+    }
+}
+
+#[test]
+fn notification_wait_coalesces_backlog_read_by_the_next_query() {
+    let burst = notifications(400);
+    let expected = burst.len();
+    let (port, server) = spawn_one_shot(move |mut socket| {
+        complete_trust_startup(&mut socket);
+        expect_query_reply(&mut socket, "LISTEN brokkr_journal", b"LISTEN\0", b"I");
+        socket.write_all(&burst).unwrap();
+        expect_query_reply(&mut socket, "SELECT 1", b"SELECT 0\0", b"I");
+        let _ = read_client_frame(&mut socket);
+    });
+    let mut client = listener(port);
+    // Only bytes already queued at the client belong to the snapshot.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while client.queued_bytes() < expected {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "incomplete notification burst"
+        );
+        thread::yield_now();
+    }
+    assert!(client.wait_notification(Duration::ZERO).unwrap());
+    client.query("SELECT 1", &[]).unwrap();
+    assert!(!client.wait_notification(Duration::ZERO).unwrap());
+    drop(client);
+    server.join().unwrap();
+}
+
+#[test]
+fn notification_wait_keeps_a_partial_frame_across_the_deadline() {
+    let (resume, paused) = std::sync::mpsc::channel();
+    let (port, server) = spawn_one_shot(move |mut socket| {
+        complete_trust_startup(&mut socket);
+        assert_eq!(read_extended_query(&mut socket), "LISTEN brokkr_journal");
+        send_frame(&mut socket, b'C', b"LISTEN\0");
+        socket.write_all(b"Z\0\0\0\x05IA\0\0\0\x18\0\0").unwrap();
+        paused.recv_timeout(Duration::from_secs(2)).unwrap();
+        socket.write_all(b"\0\x01brokkr_journal\0\0").unwrap();
+        expect_query_reply(&mut socket, "SELECT 1", b"SELECT 0\0", b"I");
+        let _ = read_client_frame(&mut socket);
+    });
+    let mut client = listener(port);
+    let start = std::time::Instant::now();
+    assert!(!client.wait_notification(Duration::ZERO).unwrap());
+    assert!(!client.wait_notification(Duration::from_millis(40)).unwrap());
+    assert!(start.elapsed() < Duration::from_secs(1));
+    resume.send(()).unwrap();
+    client.query("SELECT 1", &[]).unwrap();
+    assert!(client.wait_notification(Duration::ZERO).unwrap());
+    drop(client);
+    server.join().unwrap();
+}

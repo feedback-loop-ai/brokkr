@@ -168,7 +168,7 @@ pub(super) fn drive(target: &PortTarget, entry: i64, claim: i64) -> Result<ExitC
         .unwrap_or_else(|| PathBuf::from("port-journal"));
     let (req, _) = queued.rebuild(placeholder, host_path())?;
     let mut engine = launch::resume_in_journal(req, &run_id, port_journal, local_path)?;
-    drive_to_end(&mut engine, Engine::drive)
+    drive_to_end(&mut engine, None, Engine::drive)
 }
 
 fn run_tick(

@@ -269,3 +269,9 @@ names the remaining explicit fail-closed boundaries on decoupled backends.
   SQLite-only verbs.
 - Monolithic SQLite keeps its single-transaction atomicity and zero behavior
   change for existing workflows.
+
+## 2026-12-28 addendum to ruling 4 (proposed)
+
+[Decision 0190](0190-member-retry-disposition.md) applies the port command
+batch to member retries on both journal paths and specifies how a moving
+head affects a plan already checked against a panel.

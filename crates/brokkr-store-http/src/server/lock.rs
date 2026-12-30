@@ -17,13 +17,10 @@ use brokkr_store::ports::{
 };
 use brokkr_store::StoreError;
 
-use super::dispatch::answer_with;
 use super::http::Status;
 use super::{Ports, Reply};
-use crate::body::LockProof;
-use crate::body::{Empty, LockReply, RunReq};
+use crate::body::{LockProof, LockReply};
 use crate::lock_subject::LockSubject;
-use crate::op::LockOp;
 use crate::HttpStoreError;
 use uuid::Uuid;
 
@@ -227,24 +224,29 @@ impl Drop for Lease {
     }
 }
 
-fn contended() -> Reply {
-    Reply::json(Status::Ok, &LockReply::Contended)
+pub(crate) enum LockAnswer {
+    Held(HeldLock),
+    Immediate(Reply),
 }
 
-fn held(subject: LockSubject, lock: PortLock) -> Result<Reply, StoreError> {
+fn contended() -> LockAnswer {
+    LockAnswer::Immediate(Reply::json(Status::Ok, &LockReply::Contended))
+}
+
+fn held(subject: LockSubject, lock: PortLock) -> Result<LockAnswer, StoreError> {
     if lock.session_ports().is_some_and(|ports| {
         ports.event_log.is_none() || ports.projections.is_none() || ports.coordination.is_none()
     }) {
         return Err(StoreError::SplitSessionUnsupported);
     }
-    Ok(Reply::Held(HeldLock {
+    Ok(LockAnswer::Held(HeldLock {
         subject,
         hold: Hold::Backend { held: lock },
     }))
 }
 
-fn unneeded() -> Reply {
-    Reply::json(Status::Ok, &LockReply::Unneeded)
+fn unneeded() -> LockAnswer {
+    LockAnswer::Immediate(Reply::json(Status::Ok, &LockReply::Unneeded))
 }
 
 /// The backend's answer to a run or dispatch lock request, a local-file
@@ -254,10 +256,10 @@ pub(crate) fn outcome(
     outcome: Result<PortLockOutcome, StoreError>,
     subject: LockSubject,
     name: String,
-) -> Result<Reply, StoreError> {
+) -> Result<LockAnswer, StoreError> {
     finish_lock(subject, outcome?, |subject| {
         Ok(leases.take(name).map_or_else(contended, |lease| {
-            Reply::Held(HeldLock {
+            LockAnswer::Held(HeldLock {
                 subject,
                 hold: Hold::Lease { _held: lease },
             })
@@ -268,8 +270,8 @@ pub(crate) fn outcome(
 fn finish_lock(
     subject: LockSubject,
     outcome: PortLockOutcome,
-    local: impl FnOnce(LockSubject) -> Result<Reply, StoreError>,
-) -> Result<Reply, StoreError> {
+    local: impl FnOnce(LockSubject) -> Result<LockAnswer, StoreError>,
+) -> Result<LockAnswer, StoreError> {
     match outcome {
         PortLockOutcome::Acquired(lock) => held(subject, lock),
         PortLockOutcome::Contended => Ok(contended()),
@@ -279,15 +281,18 @@ fn finish_lock(
 
 /// The backend's answer to a cool-down append lock request: a lock to
 /// hold, or none needed.
-pub(crate) fn appending(lock: Option<PortLock>) -> Result<Reply, StoreError> {
+pub(crate) fn appending(lock: Option<PortLock>) -> Result<LockAnswer, StoreError> {
     lock.map_or_else(
         || Ok(unneeded()),
         |lock| held(LockSubject::CooldownAppend, lock),
     )
 }
 
-fn dispatch_lost() -> Reply {
-    Reply::refusal(Status::Busy, "the server lost its journal dispatch lock")
+fn dispatch_lost() -> LockAnswer {
+    LockAnswer::Immediate(Reply::refusal(
+        Status::Busy,
+        "the server lost its journal dispatch lock",
+    ))
 }
 
 /// Answer a served journal's run lock directly from its real backend lock
@@ -296,7 +301,7 @@ fn dispatch_lost() -> Reply {
 pub(crate) fn lock_from_backend(
     subject: LockSubject,
     outcome: Result<PortLockOutcome, StoreError>,
-) -> Result<Reply, StoreError> {
+) -> Result<LockAnswer, StoreError> {
     finish_lock(subject, outcome?, |_| {
         Err(StoreError::Io(std::io::Error::other(
             "served backend does not hold its own run locks",
@@ -305,24 +310,28 @@ pub(crate) fn lock_from_backend(
 }
 
 /// Answer one lock request.
-pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) -> Reply {
+pub(super) fn lock(
+    ports: Ports<'_>,
+    locks: Locks<'_>,
+    subject: LockSubject,
+) -> Result<LockAnswer, StoreError> {
     let coordination = ports.coordination;
-    match op {
-        LockOp::Run => answer_with(body, |req: RunReq| {
-            let subject = LockSubject::Run(req.run_id.clone());
+    match subject {
+        LockSubject::Run(ref run_id) => {
             if let Some(try_lock_run) = locks.run_lock {
-                lock_from_backend(subject, try_lock_run(&req.run_id))
+                let result = try_lock_run(run_id);
+                lock_from_backend(subject, result)
             } else {
-                let name = format!("run:{}", req.run_id);
+                let name = format!("run:{run_id}");
                 outcome(
                     locks.leases,
-                    coordination.try_lock_run(&req.run_id),
+                    coordination.try_lock_run(run_id),
                     subject,
                     name,
                 )
             }
-        }),
-        LockOp::Dispatch => answer_with(body, |_: Empty| match locks.dispatch_guard {
+        }
+        LockSubject::Dispatch => match locks.dispatch_guard {
             DispatchGuard::None => outcome(
                 locks.leases,
                 coordination.try_lock_dispatch(),
@@ -343,9 +352,7 @@ pub(super) fn lock(ports: Ports<'_>, locks: Locks<'_>, op: LockOp, body: &[u8]) 
                 }
             }
             DispatchGuard::Lost => Ok(dispatch_lost()),
-        }),
-        LockOp::CooldownAppend => answer_with(body, |_: Empty| {
-            coordination.lock_cooldown_append().and_then(appending)
-        }),
+        },
+        LockSubject::CooldownAppend => coordination.lock_cooldown_append().and_then(appending),
     }
 }

@@ -188,6 +188,7 @@ fn empty_ctx<'a>(
     input: &'a serde_json::Value,
 ) -> LaunchContext<'a> {
     LaunchContext {
+        services: crate::DriverServices::default(),
         bin,
         seat,
         prompt: "p",
@@ -536,7 +537,7 @@ fn decline_after_turn_emits_retraction_before_a_masked_decline_fails() {
         AdapterKind::Opencode,
         OPENCODE_TRANSCRIPT_KIND,
         "ses_d93c7d09dffeMItcDPT6eIL1Pc",
-        "2.5.1",
+        "2.6.4",
         &[],
         TurnError::MaskedAddress,
     )
@@ -546,7 +547,10 @@ fn decline_after_turn_emits_retraction_before_a_masked_decline_fails() {
     let result = decline_after_turn(
         &retraction,
         &decline,
-        &[binding("TOKEN", "instance-changed")],
+        &crate::drivers::secret_mask::AttemptSecrets::new(vec![binding(
+            "TOKEN",
+            "instance-changed",
+        )]),
         &mut |row| emitted.push(row.step),
     );
     assert!(matches!(result, Err(TurnError::MaskedAddress)));
@@ -622,14 +626,14 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
         AdapterKind::Opencode,
         OPENCODE_TRANSCRIPT_KIND,
         &id,
-        "2.5.1",
+        "2.6.4",
         &[],
         TurnError::MaskedAddress,
     )
     .unwrap();
     let proof = TurnProof {
         mode: TurnMode::Warm(Box::new(RejoinProof {
-            version: "2.5.1".into(),
+            version: "2.6.4".into(),
             before,
             retraction,
         })),
@@ -638,6 +642,7 @@ fn verify_post_turn_retracts_even_if_decline_row_fails_to_publish() {
     let input = json!({});
     let bindings = [binding("TOKEN", "instance-changed")];
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: "/bin/true",
         seat: &seat,
         prompt: "p",
@@ -949,7 +954,7 @@ fn opencode_settled_publish_emits_the_exact_checked_row_for_cold_and_resumed_tur
     plan.transcript = true;
     let id = "ses_d9fec988dffegkFyftU7NRmQvj";
     let turn = ConfirmedTurn {
-        version: Some("2.5.1".into()),
+        version: Some("2.6.4".into()),
     };
     let input = json!({});
     let blank_invocation = || super::super::invocation(0, None, serde_json::Map::new(), None);

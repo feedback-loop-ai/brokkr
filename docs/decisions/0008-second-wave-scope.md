@@ -6,7 +6,10 @@ verify agents; all drivers delivered")
 
 Built: built
 Superseded in part by: 0046
-Amended by: 0120, 0121
+Amended by: 0120, 0121, 0192
+
+2026-12-28 — Proposed amendment 0192 adds operator-held keys for detached
+journal checkpoints and terminal receipts. Git anchors remain unsigned.
 
 ## Delivered
 

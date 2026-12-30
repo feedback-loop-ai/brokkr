@@ -127,6 +127,7 @@ impl RawNode {
 
 struct ModelClaims<'a> {
     pin: &'a str,
+    exempt: &'a dyn Fn(&Value) -> bool,
     served: bool,
     wrong_label: Option<String>,
 }
@@ -136,7 +137,9 @@ impl ModelClaims<'_> {
         match value {
             Value::Object(map) => {
                 for (key, entry) in map {
-                    self.inspect_member(key, entry)?;
+                    if !(self.exempt)(entry) {
+                        self.inspect_member(key, entry)?;
+                    }
                 }
                 Ok(())
             }
@@ -173,8 +176,18 @@ impl ModelClaims<'_> {
 /// Sweep an already duplicate-checked JSON value for every model claim and display label.
 /// Returns whether this value contains a served-model claim.
 pub(super) fn verify_value_models(value: &Value, pin: &str) -> Result<bool, Error> {
+    verify_except(value, pin, &|_| false)
+}
+
+/// Exempt only the exact values whose distinct policy was checked at this edge.
+pub(super) fn verify_except(
+    value: &Value,
+    pin: &str,
+    exempt: &dyn Fn(&Value) -> bool,
+) -> Result<bool, Error> {
     let mut claims = ModelClaims {
         pin,
+        exempt,
         served: false,
         wrong_label: None,
     };
@@ -643,8 +656,10 @@ pub(super) enum ToolFailure {
 }
 
 impl ToolFailure {
+    pub(super) const PREFIX: &str = "tool failed: ";
+
     pub(super) fn read(text: &str) -> Option<Self> {
-        let reason = text.strip_prefix("tool failed: ")?;
+        let reason = text.strip_prefix(Self::PREFIX)?;
         if reason.starts_with("environment failure:") {
             return Some(Self::Environment);
         }
@@ -685,7 +700,7 @@ pub(super) struct Totals {
     pub(super) models: Vec<Usage>,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize, PartialEq, Eq)]
 pub(super) struct Usage {
     #[serde(default)]
     pub(super) calls: u64,

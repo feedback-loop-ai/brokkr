@@ -1,8 +1,8 @@
-This realm is a Rust workspace. Production code is Rust under `crates/`; the
-Rust-only architecture is recorded by decision 0009. Semantic changes carry a
-decision document with status `proposed` because only the operator accepts one.
-Intake seats read `README.md` and decisions 0004 and 0005 before framing a
-commission, along with the code and history it touches.
+Use the [ruling index](decisions/in-force.md), then read its sources.
+Production is Rust under `crates/` (0009). Semantic changes need a
+`proposed` decision. Only the operator accepts one. Before framing,
+intake reads `README.md`, decisions 0004 and 0005, and the affected
+code and history.
 
 The frozen v1 contracts under `contracts/`, the production table at
 `policy/phase-machine.json`, and `reference/` (its schemas included) are

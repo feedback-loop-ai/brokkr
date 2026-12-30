@@ -1067,7 +1067,10 @@ fn one_redaction_scrubs_a_journal_and_the_manifest_beside_it_alike() {
 
 /// A native run in its own journal, exported the way `brokkr journal export`
 /// exports it: the canonical NDJSON and the pinned manifest beside it.
-fn exported_run(run_id: &str, phase: &str) -> (tempfile::TempDir, Store, String, Value) {
+fn exported_run(
+    run_id: &str,
+    phase: &str,
+) -> (tempfile::TempDir, Store, String, crate::ImportSidecar) {
     let (dir, mut store) = store();
     let manifest = json!({"bundle_name": "self", "files": {"recipe": "sha"}});
     store
@@ -1092,7 +1095,12 @@ fn exported_run(run_id: &str, phase: &str) -> (tempfile::TempDir, Store, String,
         )
         .unwrap();
     let ndjson = store.export_ndjson(run_id).unwrap();
-    (dir, store, ndjson, manifest)
+    (
+        dir,
+        store,
+        ndjson,
+        serde_json::from_value(manifest).unwrap(),
+    )
 }
 
 /// A destination journal, empty until something relocates into it.
@@ -1150,7 +1158,7 @@ fn import_adopts_an_exported_run_byte_identically() {
     assert_eq!(adoption.head_hash, there.last().unwrap().event_hash);
     assert_eq!(dest.head_hash("r1").unwrap().1, adoption.head_hash);
     // The runs row is derived from the verified chain, not the sidecar.
-    assert_eq!(dest.manifest("r1").unwrap(), manifest);
+    assert_eq!(dest.manifest("r1").unwrap(), source.manifest("r1").unwrap());
     assert_eq!(
         dest.list_runs().unwrap(),
         vec![(
@@ -1735,7 +1743,7 @@ fn import_refuses_a_journal_the_fold_refuses() {
     let refusal = dest
         .import_run(
             &ndjson,
-            &json!({"bundle_name": "self"}),
+            &serde_json::from_value(json!({"bundle_name": "self"})).unwrap(),
             &origin("r1.ndjson"),
         )
         .unwrap_err();
@@ -1752,7 +1760,7 @@ fn import_refuses_a_journal_the_fold_refuses() {
 
     // An empty export is the same kind of refusal: there is no run in it.
     let refusal = dest
-        .import_run("", &json!({}), &origin("empty.ndjson"))
+        .import_run("", &Default::default(), &origin("empty.ndjson"))
         .unwrap_err();
     assert!(
         matches!(
@@ -1813,6 +1821,20 @@ fn a_second_import_of_the_same_export_is_not_a_quiet_no_op() {
     assert_eq!(dest.list_runs().unwrap().len(), 1);
 }
 
+#[test]
+fn import_sidecar_requires_an_object_and_a_boolean_marker() {
+    for raw in [
+        r#"{"redacted":"true"}"#,
+        r#"{"redacted":null}"#,
+        "[]",
+        "false",
+        r#"{"redacted":true,"redacted":false}"#,
+    ] {
+        let error = serde_json::from_str::<crate::ImportSidecar>(raw).unwrap_err();
+        assert_eq!(error.classify(), serde_json::error::Category::Data, "{raw}");
+    }
+}
+
 /// A redacted export's recorded hashes never verify against its
 /// rewritten bytes, so importing one could only ever adopt unverifiable
 /// content. Refused by either mark, before content is read at all —
@@ -1840,7 +1862,7 @@ fn import_refuses_a_redacted_derivative_by_either_mark() {
     // By the manifest's own marker, on a pair somebody renamed back —
     // here with a path that has no file name to sniff at all, and a
     // journal whose chain would otherwise verify.
-    let marked = json!({"bundle_name": "self", "redacted": true});
+    let marked = serde_json::from_value(json!({"bundle_name": "self", "redacted": true})).unwrap();
     let refusal = dest
         .import_run(&ndjson, &marked, std::path::Path::new("/"))
         .unwrap_err();
@@ -1863,7 +1885,8 @@ fn import_refuses_an_export_whose_chain_cannot_answer_for_the_runs_row() {
     let sealed = |payload: Value| sealed_export("r1", payload);
     let (_dest_dir, mut dest) = destination();
     // A sidecar that says everything — and is believed for nothing.
-    let sidecar = json!({"bundle_name": "self", "feature": "invented"});
+    let sidecar =
+        serde_json::from_value(json!({"bundle_name": "self", "feature": "invented"})).unwrap();
 
     for (payload, field) in [
         (json!({"manifest": {"bundle_name": "self"}}), "feature"),
@@ -1923,7 +1946,7 @@ fn import_refuses_a_run_id_this_journal_would_not_have_minted() {
         let refusal = dest
             .import_run(
                 &sealed_export(name, attested(name)),
-                &json!({}),
+                &Default::default(),
                 &origin("r1.ndjson"),
             )
             .unwrap_err();
@@ -1940,7 +1963,7 @@ fn import_refuses_a_run_id_this_journal_would_not_have_minted() {
     let refusal = dest
         .import_run(
             &sealed_export(hostile, attested(hostile)),
-            &json!({}),
+            &Default::default(),
             &origin("r1.ndjson"),
         )
         .unwrap_err();
@@ -1958,7 +1981,7 @@ fn import_refuses_a_run_id_this_journal_would_not_have_minted() {
     for name in ["the-missing-verb-1608dfe7", "r_1", &"r".repeat(RUN_ID_MAX)] {
         dest.import_run(
             &sealed_export(name, attested(name)),
-            &json!({}),
+            &Default::default(),
             &origin("r1.ndjson"),
         )
         .unwrap();

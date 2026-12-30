@@ -315,7 +315,7 @@ fn credential_binding_validation_enforces_header_scheme_secret_and_placeholder()
     let base_cred = || CredentialBinding {
         header_name: "Authorization".to_string(),
         scheme: Some("Bearer".to_string()),
-        secret_name: "OPENAI_API_KEY".to_string(),
+        secret_name: "UPSTREAM_API_KEY".to_string(),
         placeholder_token: Some("brokkr-tok-123456".to_string()),
     };
     let validate = |credential| {
@@ -346,6 +346,7 @@ fn credential_binding_validation_enforces_header_scheme_secret_and_placeholder()
     }
 
     for forbidden in [
+        "Accept-Encoding",
         "Host",
         "Content-Length",
         "eXpEcT",
@@ -411,7 +412,7 @@ fn canonical_json_and_digest_are_order_independent_for_sets_and_sensitive_to_cha
                 "methods": ["POST", "GET"],
                 "path_prefixes": ["/v2", "/v1"],
                 "credential": {
-                    "secret_name": "OPENAI_API_KEY",
+                    "secret_name": "UPSTREAM_API_KEY",
                     "header_name": "Authorization",
                     "scheme": "Bearer",
                     "placeholder_token": "tok-aaaaaaaa"
@@ -427,7 +428,7 @@ fn canonical_json_and_digest_are_order_independent_for_sets_and_sensitive_to_cha
                     "placeholder_token": "tok-aaaaaaaa",
                     "scheme": "Bearer",
                     "header_name": "Authorization",
-                    "secret_name": "OPENAI_API_KEY"
+                    "secret_name": "UPSTREAM_API_KEY"
                 },
                 "path_prefixes": ["/v1", "/v2"],
                 "methods": ["GET", "POST"],
@@ -438,8 +439,8 @@ fn canonical_json_and_digest_are_order_independent_for_sets_and_sensitive_to_cha
     )
     .unwrap();
 
-    let expected_json = r#"{"rules":[{"credential":{"header_name":"Authorization","placeholder_token":"tok-aaaaaaaa","scheme":"Bearer","secret_name":"OPENAI_API_KEY"},"host":"api.example.com","methods":["GET","POST"],"path_prefixes":["/v1","/v2"],"ports":[443,8443]}]}"#;
-    let expected_digest = "0a09e102e5f6baa2522733a74a0ae9bc5a48c7a3901968bc93c30c50745e9bf2";
+    let expected_json = r#"{"rules":[{"credential":{"header_name":"Authorization","placeholder_token":"tok-aaaaaaaa","scheme":"Bearer","secret_name":"UPSTREAM_API_KEY"},"host":"api.example.com","methods":["GET","POST"],"path_prefixes":["/v1","/v2"],"ports":[443,8443]}]}"#;
+    let expected_digest = "37d9cc597b133e259a68681611ff51afecd75d75a5cc0824ce0e1c2bc0d21213";
     assert_eq!(p1.canonical_json().unwrap(), expected_json);
     assert_eq!(p2.canonical_json().unwrap(), expected_json);
     let d1 = p1.canonical_digest().unwrap();
@@ -843,6 +844,54 @@ fn ip_classifiers_share_private_local_ranges_and_block_translation_and_reserved_
 #[test]
 fn reserved_proxy_env_names_are_rejected() {
     for reserved in [
+        "HOME",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "USER",
+        "LOGNAME",
+        "SHELL",
+        "PWD",
+        "GIT_CONFIG_PARAMETERS",
+        "Pi_Coding_Agent_Dir",
+        "MISTRAL_API_KEY",
+        "XAI_API_KEY",
+        "META_API_KEY",
+        "OTEL_EXPORTER_OTLP_ENDPOINT",
+        "ANTHROPIC_BASE_URL",
+        "OPENAI_API_KEY",
+        "OpenAi_Base_Url",
+        "OPENROUTER_BASE_URL",
+        "VIBE_HOME",
+        "MUSE_CONFIG",
+        "TBH_HOME",
+        "GROK_HOME",
+        "OPENCODE_CONFIG",
+        "DSH_CONFIG",
+        "CLAUDE_SETTINGS",
+        "CODEX_CONFIG",
+        "AGY_CONFIG",
+        "QODER_CONFIG",
+        "GEMINI_API_KEY",
+        "NODE_PATH",
+        "VOLTA_HOME",
+        "NODE_EXTRA_CA_CERTS",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+        "REQUESTS_CA_BUNDLE",
+        "CURL_CA_BUNDLE",
+        "PYTHONPATH",
+        "PYTHONSTARTUP",
+        "PERL5OPT",
+        "PERL5LIB",
+        "RUBYOPT",
+        "RUBYLIB",
+        "codex_home",
+        "XDG_DATA_HOME",
+        "RUSTFLAGS",
+        "CARGO_HOME",
+        "FORGE_HOME",
+        "All_Proxy",
         "HTTP_PROXY",
         "http_proxy",
         "HTTPS_PROXY",
@@ -906,6 +955,41 @@ fn boundary_host_length_hex_prefix_and_query_characters_are_enforced() {
             policy.evaluate(&req("api.example.com", 443, HttpMethod::Get, bad_query)),
             Err(EgressDenyReason::PathNotAllowed),
             "must refuse query {bad_query:?}"
+        );
+    }
+}
+
+#[test]
+fn manifest_key_credential_names_and_from_value_object_guards() {
+    assert_eq!(manifest_key("implement"), "./@egress/implement");
+    assert_eq!(manifest_key("review"), "./@egress/review");
+
+    let empty = EgressPolicy::parse_json(r#"{"rules":[{"host":"api.example.com"}]}"#).unwrap();
+    assert_eq!(empty.credential_names(), BTreeSet::new());
+
+    let authed = EgressPolicy::parse_json(
+        r#"{"rules":[
+            {"host":"api.example.com","credential":{"header_name":"Authorization","secret_name":"ACME_API_KEY"}},
+            {"host":"git.example.com","credential":{"header_name":"X-Token","secret_name":"SERVICE_TOKEN"}}
+        ]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        authed.credential_names(),
+        BTreeSet::from(["ACME_API_KEY", "SERVICE_TOKEN"])
+    );
+
+    for positional in [
+        serde_json::json!([[]]),
+        serde_json::json!({"rules": [["api.example.com", [443], null, null, null]]}),
+        serde_json::json!({"rules": [{"host": "api.example.com", "credential": ["Authorization", null, "API_KEY", null]}]}),
+    ] {
+        assert!(
+            matches!(
+                EgressPolicy::from_value(positional.clone()),
+                Err(EgressPolicyError::InvalidJson(_))
+            ),
+            "must refuse positional value {positional}"
         );
     }
 }

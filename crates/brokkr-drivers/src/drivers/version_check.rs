@@ -16,7 +16,7 @@ use brokkr_protocol::process::MonoInstant;
 use serde_json::Value;
 
 use super::secret_mask::AttemptSecrets;
-use super::DriverError;
+use super::{DriverError, HarnessDriver, LaunchContext};
 use crate::adapter_data::{assess_harness_versions, VersionCompatibility};
 use crate::adapters::{mcp, spawn, stderr::StderrEnd};
 use crate::secret;
@@ -175,7 +175,10 @@ pub(crate) fn check_launch_version(
 
 enum MaskSource<'a> {
     Static(&'a [secret::BoundSecret]),
-    Live(&'a AttemptSecrets),
+    Live {
+        secrets: &'a AttemptSecrets,
+        verify: &'a dyn Fn() -> Result<(), DriverError>,
+    },
 }
 
 impl MaskSource<'_> {
@@ -183,24 +186,28 @@ impl MaskSource<'_> {
         &self,
         target: &VersionProbeTarget<'_>,
         probe_clean: spawn::CleanVersionProbeFn,
-    ) -> ProbeOutcome {
-        match self {
+    ) -> Result<ProbeOutcome, DriverError> {
+        Ok(match self {
             Self::Static(bindings) => target.probe_with(bindings, probe_clean),
-            Self::Live(secrets) => target.probe_with(&secrets.current(), probe_clean),
-        }
+            Self::Live { secrets, verify } => {
+                // Use the driver's typed refusal and the exact mask it verified.
+                verify()?;
+                target.probe_with(&secrets.bindings(), probe_clean)
+            }
+        })
     }
 
     fn mask_text(&self, text: &str) -> String {
         match self {
             Self::Static(bindings) => secret::mask_projected(text, bindings),
-            Self::Live(secrets) => secret::mask_projected(text, &secrets.current()),
+            Self::Live { secrets, .. } => secret::mask_projected(text, &secrets.current()),
         }
     }
 
     fn mask_opencode(&self, err: crate::adapters::opencode::TurnError) -> DriverError {
         match self {
             Self::Static(bindings) => super::opencode::masked_turn(err, bindings),
-            Self::Live(secrets) => super::opencode::masked_turn(err, &secrets.current()),
+            Self::Live { secrets, .. } => super::opencode::masked_turn(err, &secrets.current()),
         }
     }
 }
@@ -240,24 +247,26 @@ pub(crate) fn check_launch_version_with(
 /// staged file-backed credentials (such as pi's Ultra entry) join the version
 /// refusal mask from before the probe runs (decision 0166).
 pub(crate) fn check_launch_version_with_secrets(
-    harness: &'static str,
+    driver: &impl HarnessDriver,
     target: Option<&VersionProbeTarget<'_>>,
-    input: &Value,
+    ctx: &LaunchContext<'_>,
     probe: bool,
-    secrets: &AttemptSecrets,
     qualifies_rejoin: bool,
     probe_clean: spawn::CleanVersionProbeFn,
 ) -> Result<Option<String>, DriverError> {
     check_launch_version_core(
         &LaunchVersionRequest {
-            harness,
+            harness: driver.provider_name(),
             target,
-            input,
+            input: ctx.input,
             probe,
             qualifies_rejoin,
             probe_clean,
         },
-        MaskSource::Live(secrets),
+        MaskSource::Live {
+            secrets: &ctx.secrets,
+            verify: &|| driver.verify_staged(ctx),
+        },
     )
 }
 
@@ -283,7 +292,7 @@ fn check_launch_version_core(
     if measured.is_empty() && !req.qualifies_rejoin {
         return Ok(None);
     }
-    let observed = match source.probe(target, req.probe_clean) {
+    let observed = match source.probe(target, req.probe_clean)? {
         ProbeOutcome::Inherited(version) => version,
         ProbeOutcome::Clean(spawn::CleanVersionProbe::NotSpawned) => None,
         ProbeOutcome::Clean(spawn::CleanVersionProbe::StderrCaptureFailed(err)) => {

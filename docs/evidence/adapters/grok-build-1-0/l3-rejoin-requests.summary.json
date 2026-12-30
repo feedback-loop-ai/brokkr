@@ -1,0 +1,83 @@
+[
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 5,
+    "user_count": 4,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 7,
+    "user_count": 4,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 9,
+    "user_count": 4,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 2,
+    "user_count": 1,
+    "tools": []
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 11,
+    "user_count": 5,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 13,
+    "user_count": 5,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 15,
+    "user_count": 5,
+    "tools": [
+      "search_tool",
+      "use_tool"
+    ]
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 2,
+    "user_count": 1,
+    "tools": []
+  },
+  {
+    "mode": "grok_boxed",
+    "path": "/chat/completions",
+    "message_count": 17,
+    "user_count": 6,
+    "tools": []
+  }
+]

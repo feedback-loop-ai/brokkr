@@ -1947,6 +1947,7 @@ fn every_finding_reads_in_the_operators_words() {
     );
 }
 
+mod fold;
 mod minting;
 
 /// Decision 0082 ruling 1: every contract version names a ruling that mints

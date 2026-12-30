@@ -200,7 +200,11 @@ impl SiteComposer {
             return;
         };
         let artifacts = artifact_root(&ctx.run_local);
-        let reach = hands.and_then(|spec| ctx.reach.sealed(spec));
+        let launch = spawn.egress.clone();
+        let reach = launch
+            .as_ref()
+            .map(|launch| launch.sealed())
+            .or_else(|| hands.and_then(|spec| ctx.reach.sealed(spec)));
         let sealed = expected_state(outcome, link, facts)
             .map_err(|refusal| refusal.to_string())
             .and_then(|expected| {
@@ -373,6 +377,19 @@ impl SiteComposer {
         let facts = inputs.label.and_then(|label| ctx.bundle.sites.get(label));
         let artifacts = artifact_root(&ctx.run_local);
         let sealed = inputs.hands.and_then(|spec| ctx.reach.sealed(spec));
+        let launch = match super::egress::Launch::prepare(
+            inputs.hands.filter(|_| inputs.unrooted.is_none()),
+            sealed,
+        ) {
+            Ok(launch) => launch,
+            Err(error) => {
+                let mut refused = SiteSpawn::inherit(inputs.command);
+                refused.refusal = Some(error.to_string());
+                inputs.made.apply(inputs.unrooted, &mut refused);
+                return refused;
+            }
+        };
+        let sealed = launch.as_ref().map(|launch| launch.sealed()).or(sealed);
         let mut spawn = SiteSpawn {
             charter: facts.and_then(|facts| facts.charter.clone()),
             ..boxed::compose_site_with(ComposeSiteInput {
@@ -391,6 +408,9 @@ impl SiteComposer {
             })
         };
         inputs.made.apply(inputs.unrooted, &mut spawn);
+        if let Some(launch) = launch {
+            launch.attach(&mut spawn);
+        }
         if ctx.boundary == Boundary::Container {
             let (key, value) = seat_git_environment_for(&ctx.workdir);
             let (count, zero) = inherited_git_group_closed();

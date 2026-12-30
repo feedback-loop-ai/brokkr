@@ -61,7 +61,16 @@ fn a_member_is_settled_only_by_the_engines_own_succeeded_member_marker() {
 
 #[test]
 fn a_live_checkpoint_that_claims_the_engines_record_is_refused() {
+    let mut telemetry = json!({"step":"egress-denied"});
+    assert_eq!(admit_live(&mut telemetry, None), Ok(()));
+    assert_eq!(EngineMarker::authored(&telemetry), None);
+    let denial = EngineMarker::EgressDenied.record(json!({}));
+    assert_eq!(
+        EngineMarker::authored(&denial),
+        Some(EngineMarker::EgressDenied)
+    );
     for mut claimed in [
+        denial,
         json!({"step": "sequence-step-finished", "step_name": "judge"}),
         json!({"step": "panel-member-finished", "member": "a"}),
         json!({"step": "seat-turn", "authored": "engine"}),

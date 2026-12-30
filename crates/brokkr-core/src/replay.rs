@@ -343,6 +343,14 @@ fn check_hands(
     let Some(spec) = entry.as_object() else {
         return Err(ReachGap::UnreadableHands);
     };
+    // A proxy can change upstream state even though direct networking is off.
+    if manifest
+        .get("files")
+        .and_then(|files| files.get(crate::egress::manifest_key(site_label)))
+        .is_some()
+    {
+        return Err(ReachGap::NetworkOn);
+    }
     match spec.get("network").and_then(Value::as_bool) {
         Some(false) => check_binds(spec),
         Some(true) => Err(ReachGap::NetworkOn),
@@ -395,7 +403,8 @@ fn check_boundary(
         Some(Boundary::Open | Boundary::Harness) => Err(ReachGap::UnboxedBoundary {
             boundary: word.to_string(),
         }),
-        None => Err(ReachGap::UnreadableBoundary),
+        // The local worktree proof cannot certify a remote runner's reach.
+        Some(Boundary::MicroVm) | None => Err(ReachGap::UnreadableBoundary),
     }
 }
 

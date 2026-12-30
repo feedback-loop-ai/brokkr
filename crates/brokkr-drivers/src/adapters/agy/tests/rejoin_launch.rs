@@ -1275,11 +1275,8 @@ fn f2_workspace_admission_runs_after_restore_before_spawn() {
         session: Some(UUID_A),
         probe: false,
     };
-    let pinned = crate::adapters::Pinned {
-        binary: bin.to_str().unwrap(),
-        extra: &["--model".into(), FLASH.into()],
-        idempotency_key: None,
-    };
+    let args = ["--model".into(), FLASH.into()];
+    let pinned = crate::adapters::Pinned::of(bin.to_str().unwrap(), &args);
     let res = super::super::turn_with(
         pinned,
         mode,

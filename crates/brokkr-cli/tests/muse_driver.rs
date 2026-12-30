@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 
 use crate::{driver_dispatch::adapter_recording, qoder_driver::write_mode};
 
+mod boxed;
+
 const PIN: &str = "muse-spark-1.3";
 const SESSION: &str = "01a26cb1-1a67-74b2-a511-eeb987b4fb15";
 
@@ -27,6 +29,7 @@ fn recording(name: &str) -> String {
 
 struct Fake {
     _temp: tempfile::TempDir,
+    pin: &'static str,
     root: PathBuf,
 }
 
@@ -53,7 +56,11 @@ impl Fake {
             fs::write(root.join(file), contents).unwrap();
         }
         write_mode(&root.join("fake-muse"), SCRIPT.as_bytes(), 0o755);
-        Self { _temp, root }
+        Self {
+            _temp,
+            root,
+            pin: PIN,
+        }
     }
 
     fn driver(&self, deadline: Duration) -> DriverProcess {
@@ -69,7 +76,7 @@ impl Fake {
                 brokkr_protocol::adapter_data::MUSE_BINARY_FLAG,
                 "/unavailable/muse-bin-1.4.28",
                 "--model",
-                PIN,
+                self.pin,
                 "--reasoning-effort",
                 "low",
                 "--brokkr-shell-grants",
@@ -93,20 +100,231 @@ impl Fake {
         .unwrap()
     }
 
+    fn input(&self) -> Value {
+        json!({
+            "feature":"Muse turn", "phase":"work", "workdir":self.root,
+            "result_path":self.root.join("result.json"), "allowed_results":["complete"],
+            "scratch_dir":self.root.join("scratch"), "role_path":self.root.join("charter.md"),
+        })
+    }
+
     fn run(&self, driver: DriverProcess) -> AttemptReport {
-        driver.run_attempt(
+        driver.run_attempt("test", "effect", "attempt", "work", self.input(), |_| {})
+    }
+
+    fn kept(&self, offer: Option<&Value>, retain: bool) -> AttemptReport {
+        self.visit(offer, retain, false)
+    }
+
+    fn visit(&self, offer: Option<&Value>, retain: bool, boxed: bool) -> AttemptReport {
+        use brokkr_protocol::native_controls::{SealedAssessment, SealedServing, SERVING_INPUTS};
+        let mut serving = SealedServing::default();
+        serving.isolation.cold = SealedAssessment::Measured;
+        serving.isolation.replacement = SealedAssessment::Measured;
+        serving
+            .isolation
+            .resume
+            .insert("work-site".into(), SealedAssessment::Measured);
+        let adapter: Value =
+            serde_json::from_str(include_str!("../../../docs/examples/adapters/muse.json"))
+                .unwrap();
+        let mut input = self.input();
+        input["boundary"] = json!("not applicable");
+        input["hands"] = json!("none");
+        let hands_home;
+        if boxed {
+            use brokkr_hands::hands::{seal, StateKey, SEALED_REACH};
+            hands_home = tempfile::tempdir().unwrap();
+            let home = crate::engine::home_in(hands_home.path());
+            let reach = seal(
+                &Default::default(),
+                &home,
+                &self.root,
+                &Default::default(),
+                None,
+            );
+            input[SEALED_REACH] = json!(reach.for_run_state(StateKey::of(&home.join("state"))));
+            fs::create_dir_all(self.root.join("artifacts")).unwrap();
+            use brokkr_protocol::native_controls::{SealedBoundary, SealedServers};
+            serving.dialect.stands = Some(SealedBoundary::Namespace);
+            serving.spec = Some(brokkr_protocol::hands_data::HandsSpec::default());
+            serving.isolation.servers = SealedServers::Hands;
+            serving
+                .isolation
+                .resume
+                .insert("work-site-boxed".into(), SealedAssessment::Measured);
+            input["boundary"] = json!("namespace");
+            input["hands"] = json!("boxed");
+            input["artifact_root"] = json!(self.root.join("artifacts"));
+        }
+        input[SERVING_INPUTS] = serving.value();
+        if retain {
+            input[brokkr_protocol::adapter_data::KEPT_SESSION_HOME] =
+                json!(crate::opencode_driver::kept_home(&self.root));
+        }
+        let mut context = json!({
+            "assessment": adapter["resume"],
+            "declared_transcript_kind": adapter["record_kinds"]["transcript"],
+            "declared_root_session_kind": adapter["record_kinds"]["root_session"],
+        });
+        let offered = crate::opencode_driver::stamp_offer(&mut context, offer);
+        input["resume_context"] = context;
+        self.driver(Duration::from_secs(8)).run_attempt_resuming(
             "test",
             "effect",
             "attempt",
             "work",
-            json!({
-                "feature":"Muse turn", "phase":"work", "workdir":self.root,
-                "result_path":self.root.join("result.json"), "allowed_results":["complete"],
-                "scratch_dir":self.root.join("scratch"), "role_path":self.root.join("charter.md"),
-            }),
+            input,
+            offered,
             |_| {},
         )
     }
+}
+
+const RECORDED_ID: &str = "0199cccc-0000-7000-8000-000000000001";
+
+fn session_replay(fake: &Fake) {
+    const CAPTURE: &str = "cap-si2-hostile-repo-untrusted-l2";
+    let log = recording(&format!("{CAPTURE}.session.jsonl"));
+    let mut export: Value =
+        serde_json::from_str(&recording(&format!("{CAPTURE}-export.json"))).unwrap();
+    assert_eq!(export["sessions"][0]["turn_count"], 2);
+    fs::write(fake.root.join("warm.log"), &log).unwrap();
+    fs::write(fake.root.join("warm.export"), export.to_string()).unwrap();
+    // The capture ends after rejoin. Cut both sources at the first session.end
+    // for the cold visit, keeping the provider's original retained frames.
+    let events = export["events"].as_array_mut().unwrap();
+    let end = events
+        .iter()
+        .position(|event| event["envelope"]["payload_type"] == "session.end")
+        .unwrap();
+    events.truncate(end + 1);
+    let cold_end = log
+        .lines()
+        .position(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["payload_type"] == "session.end"
+        })
+        .unwrap();
+    let cold_log: String = log.split_inclusive('\n').take(cold_end + 1).collect();
+    fs::write(fake.root.join("cold.log"), cold_log).unwrap();
+    fs::write(fake.root.join("cold.export"), export.to_string()).unwrap();
+    for (visit, capture) in [("cold", "cold"), ("warm", "rejoin")] {
+        let stream = recording(&format!("{CAPTURE}-{capture}.ndjson"));
+        let rows: Vec<Value> = stream
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let event = |tag: &str| rows.iter().find(|row| row["payload_type"] == tag).unwrap();
+        let branch = event("session.workspace_branch.observed");
+        let source = if visit == "warm" { "replay" } else { "startup" };
+        assert_eq!(event("run.model.configured")["payload"]["source"], source);
+        assert_eq!(
+            branch["payload"]["record"]["probe_degraded_reason"],
+            "skipped_untrusted"
+        );
+        fs::write(fake.root.join(format!("{visit}.stream")), stream).unwrap();
+    }
+    let script = format!(
+        r#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 'muse 1.4.28'; exit; fi
+if [ "$1" = export ]; then
+    sed "s/{RECORDED_ID}/$3/g" "$(cat visit).export" > "$5"
+    exit
+fi
+while [ "$#" -gt 0 ] && [ "$1" != --session-id ]; do shift; done
+id="{RECORDED_ID}"
+if [ "$#" -gt 0 ]; then id="$2"; fi
+printf '%s\n' "$id" >> chosen
+dir="$XDG_DATA_HOME/muse/sessions/2026/12/13/$id"
+visit=cold
+if [ -f "$dir/session.jsonl" ]; then visit=warm; fi
+mkdir -p "$dir"
+echo "$visit" > visit
+sed "s/{RECORDED_ID}/$id/g" "$visit.log" > "$dir/session.jsonl"
+sed "s/{RECORDED_ID}/$id/g" "$visit.stream"
+printf '{{"result":"complete"}}' > result.json
+"#
+    );
+    write_mode(&fake.root.join("fake-muse"), script.as_bytes(), 0o755);
+}
+
+#[test]
+fn muse_driver_keeps_rejoins_and_declines_a_missing_session() {
+    use crate::opencode_driver::launch;
+    if !process::in_its_own_engine(
+        "muse_driver::muse_driver_keeps_rejoins_and_declines_a_missing_session",
+    ) {
+        return;
+    }
+    let mut fake = Fake::new();
+    let operator = fake.root.clone();
+    fake.root = fake.root.join("workspace");
+    fs::create_dir(&fake.root).unwrap();
+    symlink(operator.join(".config"), fake.root.join(".config")).unwrap();
+    fs::write(fake.root.join("charter.md"), "Answer.").unwrap();
+    session_replay(&fake);
+    let first = fake.kept(None, true);
+    assert!(
+        matches!(first.outcome, AttemptOutcome::Succeeded { .. }),
+        "{first:?}"
+    );
+    let cold = launch(&first);
+    let id = cold["root_session"]["id"].as_str().unwrap();
+    assert_eq!(
+        cold["root_session"],
+        json!({"kind":"muse-session","id":id,"persistent":true,"harness_version":"1.4.28"})
+    );
+    let home = Path::new(cold["transcript"]["home"].as_str().unwrap());
+    assert_eq!(
+        home.parent(),
+        Some(crate::opencode_driver::kept_home(&fake.root).as_path())
+    );
+    let log = home.join(cold["transcript"]["locator"].as_str().unwrap());
+    assert!(log.is_file());
+    let second = fake.kept(Some(cold), true);
+    assert!(
+        matches!(second.outcome, AttemptOutcome::Succeeded { .. }),
+        "{second:?}"
+    );
+    let warm = launch(&second);
+    assert_eq!(warm["launch"], "resumed");
+    assert_eq!(warm["root_session"], cold["root_session"]);
+    assert_eq!(warm["transcript"], cold["transcript"]);
+    fs::remove_file(log).unwrap();
+    let third = fake.kept(Some(warm), true);
+    assert!(
+        matches!(third.outcome, AttemptOutcome::Succeeded { .. }),
+        "{third:?}"
+    );
+    let replacement = launch(&third);
+    assert_eq!(replacement["launch"], "cold");
+    assert_eq!(replacement["resume_refusal"], "instance-changed");
+    let new_id = replacement["root_session"]["id"].as_str().unwrap();
+    assert_ne!(id, new_id);
+    assert_eq!(
+        fs::read_to_string(fake.root.join("chosen")).unwrap(),
+        format!("{id}\n{id}\n{new_id}\n")
+    );
+    let plain = fake.kept(Some(replacement), false);
+    assert!(
+        matches!(plain.outcome, AttemptOutcome::Succeeded { .. }),
+        "{plain:?}"
+    );
+    assert_eq!(launch(&plain)["resume_refusal"], "instance-changed");
+    assert_eq!(
+        plain
+            .checkpoints
+            .iter()
+            .map(|row| row["step"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "harness-started",
+            "turn-completed",
+            "muse-code-session-finished"
+        ]
+    );
 }
 
 const SCRIPT: &str = r#"#!/bin/sh
@@ -942,28 +1160,31 @@ fn stage_registered_muse_office(root: &Path) -> (PathBuf, PathBuf) {
     let fake_bin = root.join("fake-muse");
     let script = r#"#!/bin/sh
 set -eu
+if [ "$1" = --version ]; then echo 'muse 1.4.28'; exit; fi
 if [ "$1" = export ]; then
-    cp '__FIX__/export.json' "$5"
+    sed "s/__SESSION__/$3/g" '__FIX__/export.json' > "$5"
     exit 0
 fi
 [ "$1" = exec ]
 prompt_file=
+session=
 prev=
 for a in "$@"; do
     if [ "$prev" = --prompt-file ]; then prompt_file="$a"; fi
+    if [ "$prev" = --session-id ]; then session="$a"; fi
     prev="$a"
 done
 printf '%s' "$HOME" > staged-home
 target=$(sed -n 's/^    \(.*\.json\)$/\1/p' "$prompt_file" | head -1)
 hook=$(sed -n 's/.*"command":"\([^"]*\)".*/\1/p' "$XDG_CONFIG_HOME/muse/settings.json")
 while IFS= read -r event; do
-    printf '%s\n' "$event" | /bin/sh -c "$hook" >/dev/null
+    printf '%s\n' "$event" | sed "s/__SESSION__/$session/g" | /bin/sh -c "$hook" >/dev/null
 done <'__FIX__/hooks.ndjson'
-d="$XDG_DATA_HOME/muse/sessions/2026/12/13/__SESSION__"
+d="$XDG_DATA_HOME/muse/sessions/2026/12/13/$session"
 mkdir -p "$d"
-cp '__FIX__/session.jsonl' "$d/session.jsonl"
+sed "s/__SESSION__/$session/g" '__FIX__/session.jsonl' > "$d/session.jsonl"
 printf '{"result":"complete"}' > "$target"
-cat '__FIX__/stream.ndjson'
+sed "s/__SESSION__/$session/g" '__FIX__/stream.ndjson'
 "#
     .replace("__FIX__", fixtures.to_str().unwrap())
     .replace("__SESSION__", SESSION);

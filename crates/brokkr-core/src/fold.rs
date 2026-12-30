@@ -397,6 +397,14 @@ fn conclude(state: &mut RunState, normal: Cursor) {
     });
 }
 
+/// Check the opening word of a verified, nonempty journal.
+pub fn require_run_started(first: &EventEnvelope) -> Result<(), FoldError> {
+    if first.event_type != EventType::RunStarted {
+        return Err(FoldError::FirstEventNotRunStarted { seq: first.seq });
+    }
+    Ok(())
+}
+
 /// Fold a verified journal into state. Callers verify the hash chain
 /// first (`envelope::verify_chain`); fold checks protocol shape only.
 ///
@@ -405,9 +413,7 @@ fn conclude(state: &mut RunState, normal: Cursor) {
 /// `fold_onto(fold(prefix)?, suffix)` are one state, byte for byte.
 pub fn fold(events: &[EventEnvelope]) -> Result<RunState, FoldError> {
     let first = events.first().ok_or(FoldError::Empty)?;
-    if first.event_type != EventType::RunStarted {
-        return Err(FoldError::FirstEventNotRunStarted { seq: first.seq });
-    }
+    require_run_started(first)?;
     let state = RunState {
         run_id: first.run_id.clone(),
         seq: 0,

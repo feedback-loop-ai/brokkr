@@ -15,7 +15,7 @@ use super::gate;
 use super::wire::{self, JsonSource, TodoReceipt, ToolFailure};
 use super::Error;
 use extract::{
-    check_artifact, check_empty_list, check_envelopes, check_member, check_required,
+    check_artifact, check_empty_list, check_envelopes, check_intake, check_member, check_required,
     check_string_list, check_todos, check_word, check_wrapper, collect_scope, event_body, field,
     has_call, has_task, in_body, is_non_tool_idempotency, is_non_tool_operation,
     is_non_tool_task_kind, mentions_call, nonempty_str, parse_fact, reject_wrapped_calls,
@@ -71,6 +71,7 @@ pub(super) struct Evidence {
     idempotency_bindings: BTreeMap<String, String>,
     task_requires_call: BTreeSet<String>,
     non_tool_tasks: BTreeSet<String>,
+    mcp_startups: BTreeSet<String>,
     failed_tasks: BTreeMap<String, String>,
     unadmitted_args: BTreeMap<String, BTreeSet<String>>,
     /// Each call's result text, or `None` where the call was denied.
@@ -147,6 +148,9 @@ impl Evidence {
         if has_call(row) || has_task(row) {
             return Err(source.call_error(tag, Problem::UnknownRow));
         }
+        if tag == "runtime.command_intake.received" {
+            check_intake(&event["record"]["command"], source)?;
+        }
         self.read(event, shape, None, source)?;
         Ok(())
     }
@@ -160,6 +164,13 @@ impl Evidence {
         wrapper_task: Option<&str>,
         source: JsonSource,
     ) -> Result<(), Error> {
+        // Only a withheld MCP startup has a durable status without model facets.
+        if tag == "runtime.session.task" && event_kind == "status" {
+            let task = wrapper_task.ok_or(source.error())?;
+            if !self.mcp_startups.contains(task) {
+                return Err(source.error());
+            }
+        }
         if requires_call(tag, event) && !has_call(event) {
             return Err(source.call_error(tag, Problem::MissingId));
         }
@@ -602,6 +613,10 @@ impl Evidence {
         }
         if !is_non_tool_task_kind(text) {
             return Err(source.error());
+        }
+        if text == "mcp.startup" {
+            self.mcp_startups
+                .insert(task_id.ok_or(source.error())?.into());
         }
         self.hidden_call |= text.starts_with("reminder.agent.");
         self.mark_non_tool(task_id, source)

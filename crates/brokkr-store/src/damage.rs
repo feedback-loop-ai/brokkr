@@ -20,7 +20,8 @@ use serde_json::error::Category;
 use crate::{Store, StoreError};
 
 /// How a journal's own bytes say it is damaged.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum Damage {
     /// SQLite read a page it cannot make sense of: `SQLITE_CORRUPT`.
     Malformed,
@@ -39,6 +40,8 @@ pub enum Damage {
     Envelope { run_id: String, seq: i64 },
     /// A filesystem event-log run directory is missing a regular `manifest.json`.
     MissingManifest,
+    /// A published run lost its event stream.
+    MissingEvents,
     /// A filesystem event-log root contains a non-UTF-8 directory entry.
     NonUtf8RunDir,
     /// A filesystem event-log JSON file (`manifest.json`, `run_meta.json`, or an
@@ -62,6 +65,7 @@ impl std::fmt::Display for Damage {
             Damage::MissingManifest => {
                 f.write_str("run directory is missing a regular manifest.json")
             }
+            Damage::MissingEvents => f.write_str("run directory is missing events.ndjson"),
             Damage::NonUtf8RunDir => f.write_str("event log contains a non-UTF-8 directory entry"),
             Damage::MalformedJson { detail } => write!(f, "malformed JSON: {detail}"),
         }

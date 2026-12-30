@@ -36,7 +36,7 @@ const POLL_SLICE_MS: i32 = 50;
 
 /// Put a piped stdio descriptor into non-blocking mode so `read`/`write`
 /// never stall past [`wait_ready`].
-pub(super) fn set_nonblocking(fd: BorrowedFd<'_>) {
+pub(crate) fn set_nonblocking(fd: BorrowedFd<'_>) {
     let flags = rustix::fs::fcntl_getfl(fd).expect("piped stdio fcntl_getfl");
     rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)
         .expect("piped stdio fcntl_setfl");

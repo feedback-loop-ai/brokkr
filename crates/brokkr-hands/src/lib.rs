@@ -12,6 +12,7 @@ pub mod hands;
 pub mod protected;
 pub mod secret;
 pub mod tree;
+pub mod turn;
 
 // What the hands read of the crate below, named once at this root, so a
 // module spells `crate::process` as it did inside `brokkr-protocol`.

@@ -20,7 +20,10 @@ fn imported(dir: &Path) -> (Store, String) {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../fixtures/journals/tui-graph-the-selection-box-gets-80f98deb.ndjson");
     let ndjson = std::fs::read_to_string(&path).unwrap();
-    let run = store.import_run(&ndjson, &json!({}), &path).unwrap().run_id;
+    let run = store
+        .import_run(&ndjson, &Default::default(), &path)
+        .unwrap()
+        .run_id;
     (store, run)
 }
 

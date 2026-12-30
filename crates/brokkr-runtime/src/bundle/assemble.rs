@@ -648,6 +648,22 @@ pub(super) struct Projections {
     pub(super) drivers: Map<String, Value>,
 }
 
+impl Projections {
+    pub(super) fn manifest_records<'a>(
+        &'a self,
+        select: &'a Map<String, Value>,
+        capabilities: Value,
+    ) -> super::ManifestRecords<'a> {
+        super::ManifestRecords {
+            agents: Some(&self.records),
+            drivers: (!self.drivers.is_empty()).then_some(&self.drivers),
+            hands: &self.hands,
+            select,
+            capabilities: Some(capabilities),
+        }
+    }
+}
+
 /// Decision 0035 addendum 2026-09-11: the adapter digests whose effortless
 /// listings exempted inline seats ride beside decision 0021's — un-listing
 /// a route moves the digest of every bundle it excused, and a bundle no
@@ -718,12 +734,51 @@ pub(super) fn charter_pins(sites: &BTreeMap<String, SiteFacts>) -> CharterPins {
     charters
 }
 
+/// Only namespace sites can use the Unix proxy. Preserve the frozen hands
+/// shape, pinning the policy digest as a virtual file like a container profile.
+pub(super) fn pin_hands(
+    manifest: &mut Value,
+    hands: &BTreeMap<String, HandsSpec>,
+    boundary: Boundary,
+) -> Result<(), CompileError> {
+    if boundary == Boundary::MicroVm {
+        manifest["turn_executor"] = brokkr_protocol::turn::pin();
+        if hands.is_empty() {
+            return Ok(());
+        }
+    }
+    let mut specs = Map::new();
+    let mut boundaries = Map::new();
+    for (site, spec) in hands {
+        specs.insert(site.clone(), manifest_hands_spec(spec));
+        boundaries.insert(site.clone(), Value::String(boundary.word().to_string()));
+        if let Some(policy) = &spec.egress {
+            if boundary != Boundary::Namespace {
+                return Err(CompileError::Invalid(format!(
+                    "seat '{site}' hands.egress requires the namespace boundary"
+                )));
+            }
+            for name in policy.credential_names() {
+                brokkr_hands::secret::validate_name(name).map_err(CompileError::Invalid)?;
+            }
+            let digest = policy
+                .canonical_digest()
+                .map_err(|cause| CompileError::Invalid(cause.to_string()))?;
+            manifest["files"][brokkr_core::egress::manifest_key(site)] = Value::String(digest);
+        }
+    }
+    manifest["hands"] = Value::Object(specs);
+    manifest["boundary"] = Value::Object(boundaries);
+    Ok(())
+}
+
 /// Serialize a site's [`HandsSpec`] for frozen `run-manifest.v14` (and `v15`):
 /// keeps `kind`, `network`, and `binds` while omitting runtime `max_cpus`
 /// (`additionalProperties: false`).
 pub(super) fn manifest_hands_spec(spec: &brokkr_hands::hands::HandsSpec) -> Value {
     let mut manifest = spec.clone();
     manifest.max_cpus = None;
+    manifest.egress = None;
     manifest.to_value()
 }
 

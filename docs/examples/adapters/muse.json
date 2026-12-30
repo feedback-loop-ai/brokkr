@@ -68,7 +68,7 @@
   },
   "mcp": {
     "carriage": {
-      "unsupported": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): “The run’s own server needs --trust-workspace, and trust brings the repository in.”"
+      "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3 (cap-l3-msp-admitted-untrusted-hostile-cold). The untrusted MSP sessionMcp grant admits the required engine and its sentinel answers."
     },
     "shapes": [
       {
@@ -114,6 +114,98 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, The OS sandbox does not work on this host: “Every shell command fails” under the default posture. There is no process isolation measurement."
         }
+      },
+      {
+        "invocation": {
+          "resume": "work-site"
+        },
+        "hands": "none",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): “The project scope goes away only by not trusting the workspace.” cap-si2-hostile-repo-untrusted-l2-rejoin withholds the run and project servers, repository rules and hooks. The private HOME omits user MCP configuration."
+        },
+        "native_write": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Not measured: “sandboxed bash” remains unmeasured. Use the same unboxed tool posture on rejoin."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Permissions in headless mode: “Reading outside the workspace is allowed under every mode measured”. The rejoined session has no measured store isolation."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 2: live-09-l2-warm measures continuity of the conversation. Process isolation on rejoin remains unmeasured."
+        }
+      },
+      {
+        "invocation": "cold",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-cold. The cold uses a fresh untrusted serve process and a private HOME. Only the engine starts despite repository configuration."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-cold. In the cold toolset only the engine namespace is advertised under --preset empty. No native file or shell tools are exposed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The cold shape uses a sentinel. It does not measure store reads through the production box."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The cold shape uses a sentinel. It does not measure process reads through the production box."
+        }
+      },
+      {
+        "invocation": "replacement",
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-cold. The replacement uses a fresh untrusted serve process and a private HOME. Only the engine starts despite repository configuration."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-cold. In the replacement toolset only the engine namespace is advertised under --preset empty. No native file or shell tools are exposed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The replacement shape uses a sentinel. It does not measure store reads through the production box."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The replacement shape uses a sentinel. It does not measure process reads through the production box."
+        }
+      },
+      {
+        "invocation": {
+          "resume": "work-site-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "muse",
+          "binary": "muse",
+          "version": "1.4.28",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-rejoin. The rejoin uses a fresh untrusted serve process and a private HOME. Only the engine starts despite repository configuration."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/muse-code-1-4.md, Level 3, cap-l3-msp-admitted-untrusted-hostile-rejoin. In the rejoin toolset only the engine namespace is advertised under --preset empty. No native file or shell tools are exposed."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The rejoin shape uses a sentinel. It does not measure store reads through the production box."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The rejoin shape uses a sentinel. It does not measure process reads through the production box."
+        }
       }
     ]
   },
@@ -121,13 +213,14 @@
     "known": {}
   },
   "hands": {
-    "unsupported": "docs/evidence/adapters/muse-code-1-4.md, Questions for the operator: “L1 and L2 now, L3 held until the engine’s MCP server can be admitted without workspace trust”. This adapter serves level 1."
+    "workspace": []
   },
   "resume": {
     "work-site": {
-      "status": "unsupported",
+      "status": "supported",
       "identity": {
-        "unknown": "docs/evidence/adapters/muse-code-1-4.md, Level 2: “A mistyped id on a rejoin silently starts a new, empty session.”"
+        "version": "1.4.28",
+        "applies_to": "1.4.28"
       },
       "classes": [
         "work"
@@ -136,7 +229,46 @@
         "not applicable"
       ],
       "hands": "none",
-      "reason": "docs/evidence/adapters/muse-code-1-4.md, Level 2: “The headless rejoin is exec --session-id”. This level-one driver launches in a fresh HOME each time."
+      "evidence": {
+        "interface": "docs/evidence/adapters/muse-code-1-4.md, Level 2: live-08-l2-cold and live-09-l2-warm use exec --session-id.",
+        "restrictions": "docs/evidence/adapters/muse-code-1-4.md, MCP isolation (SI2): cap-si2-hostile-repo-untrusted-l2-rejoin withholds the project and run servers, AGENTS.md and repository hooks. The driver stages fresh configuration on each turn.",
+        "root": "docs/evidence/adapters/muse-code-1-4.md, Level 2: live-l2-export records session.resumed and the prior turn count. echo-l2-unknown-id silently starts a new session.",
+        "accounting": "docs/evidence/adapters/muse-code-1-4.md, Level 2: live-09-l2-warm reports the new turn's usage. live-10-l2-warm-model-change records a changed model."
+      },
+      "limitations": [
+        "Measured on Linux with no hands. Rejoin requires the original working directory and an intact local session."
+      ]
+    },
+    "work-site-boxed": {
+      "status": "supported",
+      "identity": {
+        "version": "1.4.28",
+        "applies_to": "1.4.28"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/muse-code-1-4.md, Level 3. cap-l3-msp-admitted-untrusted-hostile-rejoin uses session/resume with the session ID and the required engine.",
+        "restrictions": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The rejoin admits only engine and keeps the repository untrusted. Each visit uses a new private configuration.",
+        "root": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The retained session.resumed names the last terminal ID, sequence and prior turn count.",
+        "accounting": "docs/evidence/adapters/muse-code-1-4.md, Level 3. The new turn reports foreground token usage and the goal-reminder child reports separate usage."
+      },
+      "limitations": [
+        "Linux namespace work only. Requires experimental sessionMcp admission, the same workdir and intact history."
+      ]
     }
+  },
+  "record_kinds": {
+    "transcript": "muse-session",
+    "root_session": "muse-session",
+    "resume_shape": [
+      "work-site",
+      "work-site-boxed"
+    ]
   }
 }

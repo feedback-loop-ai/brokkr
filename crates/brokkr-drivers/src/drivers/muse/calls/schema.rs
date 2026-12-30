@@ -547,6 +547,18 @@ pub(in super::super) static EXPORT_GAP: Shape = Shape {
     ],
 };
 
+static MCP_STATUS: Shape = Shape {
+    members: &[
+        ign_req!("kind", Types::STR, "event discriminator"),
+        req!(
+            "message",
+            Word("MCP startup withheld 1 server: workspace is untrusted."),
+            Types::STR
+        ),
+        req!("task_id", TaskId, Types::STR),
+    ],
+};
+
 static AUDITED_ROWS: &[RowSpec] = &[
     audited_row!("tool.result", "tool_result", "", &RESULT),
     audited_row!(
@@ -653,6 +665,7 @@ static AUDITED_ROWS: &[RowSpec] = &[
         &STREAM_LINKED,
     ),
     audited_row!("runtime.session", "task", "status", &DURABLE_STATUS),
+    audited_row!("runtime.session.task", "", "status", &MCP_STATUS),
     audited_row!(
         "task.lifecycle.status",
         "task_lifecycle",

@@ -1197,7 +1197,7 @@ fn the_next_page_command_keeps_the_listings_db_and_realms() {
         };
         let hint = hint(&db, called);
         assert_eq!(hint, format!("next page  brokkr runs{flags} {tail}"));
-        let typed = run_as_typed(&hint).read.journal;
+        let typed = run_as_typed(&hint).read.target.journal;
         assert_eq!(
             (typed.db.as_deref(), typed.realms.as_deref()),
             (db_flag, realms)
@@ -1438,7 +1438,7 @@ fn brokkr_runs_pages_one_hearth_by_a_cursor_it_reads_at_the_edge() {
         limit: Some(2),
         ..Default::default()
     };
-    args.read.journal.realms = Some(dir.path().join("realms.json"));
+    args.read.target.journal.realms = Some(dir.path().join("realms.json"));
     args.read.json = true;
     let refused = crate::verbs::readouts::runs(dir.path(), args).unwrap_err();
     assert_eq!(

@@ -65,9 +65,11 @@ pub(crate) struct MixedContainerPanel {
 pub(crate) fn hands_boundary(boundary: Boundary) -> HandsBoundary {
     match boundary {
         Boundary::Container => HandsBoundary::Container,
-        Boundary::Namespace | Boundary::Seatbelt | Boundary::Harness | Boundary::Open => {
-            HandsBoundary::Namespace
-        }
+        Boundary::Namespace
+        | Boundary::MicroVm
+        | Boundary::Seatbelt
+        | Boundary::Harness
+        | Boundary::Open => HandsBoundary::Namespace,
     }
 }
 

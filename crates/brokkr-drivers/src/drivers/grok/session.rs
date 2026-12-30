@@ -69,12 +69,14 @@ pub(super) const HISTORY_ITEM_KINDS: &[(&str, &[FieldSchema])] = &[
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct HistoryProof {
+    pub(super) events: Option<boxed::EventsProof>,
     pub(super) bytes_len: usize,
     pub(super) sha256: String,
 }
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct PreTurn<'a> {
+    pub(super) events: Option<boxed::EventsPrefix<'a>>,
     pub(super) bytes_len: usize,
     pub(super) sha256: &'a str,
 }
@@ -95,6 +97,8 @@ pub(super) enum Error {
     HistoryTooLarge,
     #[error("grok session history line is missing a trailing newline")]
     HistoryUnterminated,
+    #[error("grok boxed warm rejoin requires a nonempty pre-turn events prefix")]
+    MissingEventsPrefix,
     #[error("grok warm rejoin did not append to session history")]
     HistoryUnchanged,
     #[error("grok warm rejoin altered pre-turn session history")]
@@ -215,7 +219,7 @@ pub(super) fn verify_unretained(
     let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
     let (session_path, session_dir) = open_session_dir(home, &id.hyphenated().to_string())?;
     if let ToolSurface::Boxed { server, tool } = surface {
-        boxed::verify_session(&session_path, server, tool)?;
+        boxed::verify_session(&session_path, server, tool, None)?;
     }
     let file = open_history_in(&session_dir)?;
     check_history_for(&mut BufReader::new(file), expected, calls, surface)
@@ -230,7 +234,20 @@ pub(super) fn verify_turn(
     pre: Option<PreTurn<'_>>,
 ) -> Result<HistoryProof, Error> {
     let id = uuid::Uuid::try_parse(id).map_err(|_| Error::Session)?;
-    let bytes = read_history_bytes(home, &id.hyphenated().to_string())?;
+    let (path, bytes) = read_history_bytes(home, &id.hyphenated().to_string())?;
+    let events = match surface {
+        ToolSurface::Native => None,
+        ToolSurface::Boxed { server, tool } => {
+            let prefix = pre
+                .map(|turn| {
+                    turn.events
+                        .filter(|prefix| prefix.bytes_len > 0)
+                        .ok_or(Error::MissingEventsPrefix)
+                })
+                .transpose()?;
+            Some(boxed::verify_session(&path, server, tool, prefix)?)
+        }
+    };
     let suffix = match pre {
         Some(pre) => {
             if bytes.len() <= pre.bytes_len {
@@ -247,6 +264,7 @@ pub(super) fn verify_turn(
     };
     check_history_for(&mut Cursor::new(suffix), expected, calls, surface)?;
     Ok(HistoryProof {
+        events,
         bytes_len: bytes.len(),
         sha256: sha256_hex(&bytes),
     })
@@ -303,8 +321,8 @@ fn open_history_in(session_dir: &File) -> Result<File, Error> {
     Ok(file)
 }
 
-pub(super) fn read_history_bytes(home: &Path, id: &str) -> Result<Vec<u8>, Error> {
-    let (_, session_dir) = open_session_dir(home, id)?;
+pub(super) fn read_history_bytes(home: &Path, id: &str) -> Result<(PathBuf, Vec<u8>), Error> {
+    let (path, session_dir) = open_session_dir(home, id)?;
     let file = open_history_in(&session_dir)?;
     let mut bytes = Vec::new();
     file.take(TRANSCRIPT_SOURCE_CAP + 1)
@@ -312,7 +330,7 @@ pub(super) fn read_history_bytes(home: &Path, id: &str) -> Result<Vec<u8>, Error
     if bytes.len() as u64 > TRANSCRIPT_SOURCE_CAP {
         return Err(Error::HistoryTooLarge);
     }
-    Ok(bytes)
+    Ok((path, bytes))
 }
 
 #[cfg(test)]

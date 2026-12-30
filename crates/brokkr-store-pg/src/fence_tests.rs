@@ -2,14 +2,17 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::Duration;
 
-use brokkr_core::envelope::EventType;
-use brokkr_store::ports::{CoordinationStore, EventLog, OffsetDateTime};
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
+use brokkr_store::ports::{
+    CooldownLockCheck, CoordinationStore, EventLog, OffsetDateTime, ProjectionStore,
+};
 use brokkr_store::StoreError;
 use serde_json::json;
 
 use crate::test_support::{route_advisory_key, sample_manifest, sealed_env, MockPgServer};
 use crate::{PgConfig, PgCoordinationStore, PgStore};
 
+use crate::fence_split_tests::separate_projection_store;
 use crate::slice2b_tests::seed_fenced_wait_pair;
 
 fn start_journal_run(journal: &brokkr_store::ports::DynJournal, run_id: &str, feature: &str) {
@@ -34,7 +37,7 @@ fn short_timeout_config(url: &str) -> PgConfig {
     cfg.io_timeout = Duration::from_secs(1);
     cfg
 }
-fn is_pg_tx_aborted(err: &StoreError) -> bool {
+pub(super) fn is_pg_tx_aborted(err: &StoreError) -> bool {
     matches!(
         err,
         StoreError::Io(io)
@@ -126,6 +129,590 @@ fn run_with_concurrent_unfenced_wait(
             .len(),
         2
     );
+}
+
+#[test]
+fn checked_append_refuses_mixed_handles_before_route_or_event_writes() {
+    use brokkr_store::ports::{FsEventLog, SqliteCoordinationStore};
+    let dir = tempfile::tempdir().unwrap();
+    let sqlite = SqliteCoordinationStore::open(dir.path().join("queue.db")).unwrap();
+    let fs = FsEventLog::open(dir.path().join("runs")).unwrap();
+    let srv = MockPgServer::start();
+    let cfg = srv.config();
+    let standalone = crate::PgEventLog::connect(&cfg).unwrap();
+    let owner = PgStore::connect(&cfg).unwrap();
+    let other = PgStore::connect(&cfg).unwrap();
+    let pairs: [(&dyn CoordinationStore, &dyn EventLog); 3] =
+        [(&sqlite, &standalone), (&owner, &fs), (&owner, &other)];
+    for (coord, log) in pairs {
+        let run = "mixed";
+        let result = coord.append_fenced_checked(
+            log,
+            (run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH),
+            &mut |_, _| unreachable!(),
+            CooldownLockCheck::Available,
+            &mut || Ok(seed_fenced_wait_pair(log, run, "p", "r").0),
+        );
+        assert!(
+            matches!(
+                result,
+                Err(StoreError::UnsupportedTopology(
+                    brokkr_store::TopologyRefusal::MixedStoreHandles
+                ))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(log.list_run_ids().unwrap(), Vec::<String>::new());
+        assert_eq!(
+            srv.fence_epoch(
+                "public",
+                &crate::test_support::route_epoch_subject("p", "r")
+            ),
+            None
+        );
+    }
+}
+
+#[test]
+fn checked_append_rolls_back_a_caught_shared_projection_failure() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let observer = PgStore::connect(&srv.config()).unwrap();
+    let run = "caught-gap";
+    // The log already has seq 1, but the projection has no rows.
+    let (first, wait) = seed_fenced_wait_pair(&store, run, "p", "r");
+    for invalid_hash in [false, true] {
+        let err = store
+            .append_fenced_checked(
+                &store,
+                (run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH),
+                &mut |_, _| unreachable!(),
+                CooldownLockCheck::Available,
+                &mut || {
+                    store.append_envelopes(
+                        run,
+                        (1, &first.event_hash),
+                        std::slice::from_ref(&wait),
+                    )?;
+                    let mut projected = wait.clone();
+                    if invalid_hash {
+                        projected.event_hash.clear();
+                    }
+                    let failure = store
+                        .apply_envelopes(run, Some(&store.manifest(run)?), &[projected])
+                        .unwrap_err();
+                    assert!(
+                        matches!(
+                            (invalid_hash, &failure),
+                            (
+                                false,
+                                StoreError::Chain(ChainError::SeqGap {
+                                    seq: 2,
+                                    expected: 1
+                                })
+                            ) | (true, StoreError::Chain(ChainError::BadHash { seq: 2 }))
+                        ),
+                        "{failure:?}"
+                    );
+                    Ok(wait.clone())
+                },
+            )
+            .unwrap_err();
+        assert!(is_pg_tx_aborted(&err), "{err:?}");
+        assert_eq!(observer.head(run).unwrap(), (1, first.event_hash.clone()));
+        assert!(observer.list_runs().unwrap().is_empty());
+        assert!(observer
+            .active_cooldowns("2026-12-10T00:00:02Z")
+            .unwrap()
+            .is_empty());
+    }
+}
+
+pub(super) fn phase_after(prev: &EventEnvelope) -> EventEnvelope {
+    sealed_env(
+        &prev.run_id,
+        prev.seq + 1,
+        &prev.event_hash,
+        EventType::PhaseEntered,
+        json!({"phase": "build"}),
+        "2026-12-10T00:00:02Z",
+    )
+}
+
+fn append_first_phase(store: &PgStore, first: &EventEnvelope) -> EventEnvelope {
+    let second = phase_after(first);
+    store
+        .append_envelopes(
+            &first.run_id,
+            (1, &first.event_hash),
+            std::slice::from_ref(&second),
+        )
+        .unwrap();
+    second
+}
+
+pub(super) fn checked_fence(
+    store: &PgStore,
+    run: &str,
+    mut append: impl FnMut() -> Result<EventEnvelope, StoreError>,
+) -> Result<EventEnvelope, StoreError> {
+    store.append_fenced_checked(
+        store,
+        (run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH),
+        &mut |_, _| unreachable!(),
+        CooldownLockCheck::Available,
+        &mut append,
+    )
+}
+
+#[test]
+fn checked_fence_aborts_on_a_caught_gap_before_the_first_write() {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let run = "early-gap";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = append_first_phase(&store, &first);
+    let third = phase_after(&second);
+    let mut write = None;
+    let result = checked_fence(&store, run, || {
+        assert!(matches!(
+            store.apply_envelopes(
+                run,
+                Some(&store.manifest(run)?),
+                std::slice::from_ref(&second)
+            ),
+            Err(StoreError::Chain(ChainError::SeqGap {
+                seq: 2,
+                expected: 1
+            }))
+        ));
+        write = Some(store.append_envelopes(
+            run,
+            (2, &second.event_hash),
+            std::slice::from_ref(&third),
+        ));
+        Ok(third.clone())
+    });
+    assert!(is_pg_tx_aborted(&result.unwrap_err()));
+    assert!(is_pg_tx_aborted(&write.unwrap().unwrap_err()));
+    assert_eq!(store.head(run).unwrap(), (2, second.event_hash));
+    assert!(store.list_runs().unwrap().is_empty());
+}
+
+#[test]
+fn checked_fence_refuses_projection_after_an_early_gap() {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let run = "early-poison";
+    let (first, second) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let manifest = store.manifest(run).unwrap();
+    let err = checked_fence(&store, run, || {
+        assert!(matches!(
+            store.apply_envelopes(run, Some(&manifest), std::slice::from_ref(&second)),
+            Err(StoreError::Chain(ChainError::SeqGap {
+                seq: 2,
+                expected: 1
+            }))
+        ));
+        let refused = store.apply_envelopes(run, Some(&manifest), std::slice::from_ref(&first));
+        assert!(is_pg_tx_aborted(&refused.unwrap_err()));
+        Ok(second.clone())
+    })
+    .unwrap_err();
+    assert!(is_pg_tx_aborted(&err));
+    assert!(server.db.lock().unwrap().proj_events.is_empty());
+    assert!(store.list_runs().unwrap().is_empty());
+}
+
+#[test]
+fn checked_fence_rolls_back_projection_before_append() {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let run = "early-rollback";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let err = checked_fence(&store, run, || {
+        store.apply_envelopes(run, None, std::slice::from_ref(&first))?;
+        Err(StoreError::RunNotFound(run.into()))
+    })
+    .unwrap_err();
+    assert!(matches!(err, StoreError::RunNotFound(id) if id == run));
+    assert!(server.db.lock().unwrap().proj_events.is_empty());
+    assert!(store.list_runs().unwrap().is_empty());
+}
+
+#[test]
+fn checked_fence_defers_early_projection_and_refuses_it_after_poison() {
+    let (_events, projections, store) = separate_projection_store();
+    let run = "deferred";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = phase_after(&first);
+    for poison in [true, false] {
+        let result = checked_fence(&store, run, || {
+            store.apply_envelopes(run, None, std::slice::from_ref(&first))?;
+            assert!(projections.db.lock().unwrap().proj_events.is_empty());
+            store.append_envelopes(run, (1, &first.event_hash), std::slice::from_ref(&second))?;
+            if poison {
+                let mut bad = second.clone();
+                bad.event_hash.clear();
+                assert!(matches!(
+                    store.apply_envelopes(run, None, &[bad]),
+                    Err(StoreError::Chain(ChainError::BadHash { seq: 2 }))
+                ));
+                let refused = store.apply_envelopes(run, None, std::slice::from_ref(&second));
+                assert!(is_pg_tx_aborted(&refused.unwrap_err()));
+            }
+            Ok(second.clone())
+        });
+        if poison {
+            assert!(is_pg_tx_aborted(&result.unwrap_err()));
+            assert_eq!(store.head(run).unwrap(), (1, first.event_hash.clone()));
+            assert!(store.list_runs().unwrap().is_empty());
+        } else {
+            assert_eq!(result.unwrap().event_hash, second.event_hash);
+            assert_eq!(store.list_projected_headers().unwrap()[0].1.head_seq, 1);
+        }
+    }
+}
+
+pub(super) fn without_relocking(check: impl FnOnce() + Send + 'static) {
+    let (send, receive) = std::sync::mpsc::channel();
+    let worker = thread::spawn(move || {
+        check();
+        send.send(()).unwrap();
+    });
+    let completed = receive.recv_timeout(Duration::from_secs(10));
+    assert_ne!(completed, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+    worker.join().unwrap();
+}
+
+pub(super) fn session_lock(store: &PgStore, run: &str) -> brokkr_store::ports::PortLock {
+    use brokkr_store::ports::PortLockOutcome;
+    let PortLockOutcome::Acquired(lock) = store.try_lock_run(run).unwrap() else {
+        panic!("expected run lock");
+    };
+    lock
+}
+
+pub(super) fn session_fence(
+    store: &PgStore,
+    run: &str,
+    mut append: impl FnMut(&dyn EventLog, &dyn ProjectionStore) -> Result<EventEnvelope, StoreError>,
+) -> Result<EventEnvelope, StoreError> {
+    let lock = session_lock(store, run);
+    let ports = lock.session_ports().unwrap();
+    let log: &dyn EventLog = match ports.event_log.as_deref() {
+        Some(log) => log,
+        None => store,
+    };
+    let proj = ports.projections.as_deref().unwrap();
+    ports
+        .coordination
+        .as_deref()
+        .unwrap()
+        .append_fenced_checked(
+            log,
+            (run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH),
+            &mut |_, _| unreachable!(),
+            CooldownLockCheck::Available,
+            &mut || append(log, proj),
+        )
+}
+
+#[test]
+fn checked_fence_session_projection_returns_gap_without_relocking() {
+    without_relocking(|| {
+        let server = MockPgServer::start();
+        let store = PgStore::connect(&server.config()).unwrap();
+        let run = "session-gap";
+        let (_, second) = seed_fenced_wait_pair(&store, run, "p", "r");
+        let manifest = store.manifest(run).unwrap();
+        let result = session_fence(&store, run, |_, proj| {
+            let applied = proj.apply_envelopes(run, Some(&manifest), std::slice::from_ref(&second));
+            assert!(is_pg_tx_aborted(&proj.list_runs().unwrap_err()));
+            applied.map(|()| second.clone())
+        });
+        assert!(
+            matches!(
+                result,
+                Err(StoreError::Chain(ChainError::SeqGap {
+                    seq: 2,
+                    expected: 1
+                }))
+            ),
+            "{result:?}"
+        );
+    });
+}
+
+enum ForeignWrite {
+    Projection,
+    Append,
+    SessionAppend,
+}
+
+fn check_foreign_run(write: ForeignWrite) {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let run = "run-a";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let (other, _) = seed_fenced_wait_pair(&store, "run-b", "p", "r");
+    let second = append_first_phase(&store, &first);
+    let third = phase_after(&second);
+    let callback = |log: &dyn EventLog| {
+        let batch = std::slice::from_ref(&second);
+        let err = match write {
+            ForeignWrite::Projection => store.apply_envelopes("run-b", None, batch),
+            ForeignWrite::Append | ForeignWrite::SessionAppend => {
+                log.append_envelopes("run-b", (1, &other.event_hash), batch)
+            }
+        }
+        .unwrap_err();
+        assert!(
+            matches!(err, StoreError::Chain(ChainError::ForeignRun { seq: 2 })),
+            "{err:?}"
+        );
+        let write =
+            log.append_envelopes(run, (2, &second.event_hash), std::slice::from_ref(&third));
+        assert!(is_pg_tx_aborted(&write.unwrap_err()));
+        Ok(third.clone())
+    };
+    let result = if matches!(write, ForeignWrite::SessionAppend) {
+        session_fence(&store, run, |log, _| {
+            assert_eq!(log.head("run-b")?, (1, other.event_hash.clone()));
+            callback(log)
+        })
+    } else {
+        checked_fence(&store, run, || callback(&store))
+    };
+    assert!(is_pg_tx_aborted(&result.unwrap_err()));
+    assert_eq!(store.head(run).unwrap(), (2, second.event_hash));
+    assert_eq!(store.head("run-b").unwrap(), (1, other.event_hash));
+}
+
+#[test]
+fn checked_fence_aborts_on_foreign_run_append_of_its_event() {
+    check_foreign_run(ForeignWrite::Append);
+}
+
+#[test]
+fn checked_fence_session_refuses_foreign_append_without_relocking() {
+    without_relocking(|| check_foreign_run(ForeignWrite::SessionAppend));
+}
+
+#[test]
+fn checked_fence_aborts_on_foreign_run_projection_of_its_event() {
+    check_foreign_run(ForeignWrite::Projection);
+}
+
+fn separate_coordination_store() -> (MockPgServer, MockPgServer, PgStore) {
+    let events = MockPgServer::start();
+    let coord = MockPgServer::start();
+    let cfg = events.config();
+    let store = PgStore::connect_split(&cfg, &cfg, &coord.config()).unwrap();
+    (events, coord, store)
+}
+
+#[test]
+fn checked_fence_wraps_stale_lag_with_the_landed_split_tip() {
+    let (_events, _coord, store) = separate_coordination_store();
+    let run = "stale-lag";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = phase_after(&first);
+    let mut saved = Some(
+        checked_fence(&store, run, || {
+            store.append_envelopes(run, (1, &first.event_hash), std::slice::from_ref(&second))?;
+            Err(StoreError::projection_lag(
+                &second,
+                StoreError::RunNotFound(run.into()),
+            ))
+        })
+        .unwrap_err(),
+    );
+    let third = phase_after(&second);
+    let err = checked_fence(&store, run, || {
+        store.append_envelopes(run, (2, &second.event_hash), std::slice::from_ref(&third))?;
+        Err(saved.take().unwrap())
+    })
+    .unwrap_err();
+    assert_eq!(store.head(run).unwrap(), (3, third.event_hash.clone()));
+    let StoreError::FencedAppendLanded { envelope, source } = err else {
+        panic!("expected landed seq 3, got {err:?}");
+    };
+    assert_eq!((envelope.seq, envelope.event_hash), (3, third.event_hash));
+    assert!(
+        matches!(*source, StoreError::ProjectionLag { run_id, committed_head: Some(head), .. }
+        if run_id == run && *head == (2, second.event_hash))
+    );
+}
+
+#[test]
+fn checked_fence_requires_the_split_lag_run_and_hash_to_match() {
+    let (_events, _coord, store) = separate_coordination_store();
+    let run = "split-head";
+    let (mut prev, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = phase_after(&prev);
+    for (lag_run, head) in [
+        ("other", Some((2, second.event_hash.clone()))),
+        (run, Some((3, second.event_hash))),
+        (run, None),
+    ] {
+        let tip = phase_after(&prev);
+        let err = checked_fence(&store, run, || {
+            store.append_envelopes(
+                run,
+                (prev.seq, &prev.event_hash),
+                std::slice::from_ref(&tip),
+            )?;
+            Err(StoreError::ProjectionLag {
+                run_id: lag_run.into(),
+                committed_head: head.clone().map(Box::new),
+                source: Box::new(StoreError::RunNotFound(lag_run.into())),
+            })
+        })
+        .unwrap_err();
+        assert!(
+            matches!(&err, StoreError::FencedAppendLanded { envelope, source }
+            if envelope.event_hash == tip.event_hash &&
+                matches!(**source, StoreError::ProjectionLag { .. })),
+            "{err:?}"
+        );
+        prev = tip;
+    }
+}
+
+#[test]
+fn checked_fence_preserves_the_journal_gap_on_shared_rollback() {
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    let run = "journal-gap";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let second = phase_after(&first);
+    let journal = store.into_dyn_journal();
+    let err = journal
+        .append_clear_fenced(run, &[("p", "r")], OffsetDateTime::UNIX_EPOCH, &mut || {
+            journal.append_envelopes_if_head(
+                run,
+                (1, &first.event_hash),
+                std::slice::from_ref(&second),
+            )?;
+            Ok(second.clone())
+        })
+        .unwrap_err();
+    assert!(
+        matches!(&err, StoreError::FencedAppendRolledBack { run_id, source }
+        if run_id == run && matches!(source.as_ref(), StoreError::Chain(ChainError::SeqGap { seq: 2, expected: 1 }))),
+        "{err:?}"
+    );
+    assert_eq!(journal.head(run).unwrap(), (1, first.event_hash));
+}
+
+fn split_validation_failure(retry: bool) {
+    let events = MockPgServer::start();
+    let projections = MockPgServer::start();
+    let coordination = MockPgServer::start();
+    let store = PgStore::connect_split(
+        &events.config(),
+        &projections.config(),
+        &coordination.config(),
+    )
+    .unwrap();
+    let run = "split-validation";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let manifest = store.manifest(run).unwrap();
+    let project = |event: &EventEnvelope| {
+        store.apply_envelopes(run, Some(&manifest), std::slice::from_ref(event))
+    };
+    let second = phase_after(&first);
+    let result = checked_fence(&store, run, || {
+        project(&first)?;
+        store.append_envelopes(run, (1, &first.event_hash), std::slice::from_ref(&second))?;
+        let mut damaged = second.clone();
+        damaged.event_hash.clear();
+        assert!(matches!(
+            project(&damaged),
+            Err(StoreError::Chain(ChainError::BadHash { seq: 2 }))
+        ));
+        if retry {
+            project(&second)?;
+        } else {
+            // Neither an empty append nor replaying an older row repairs seq 2.
+            store.append_envelopes(run, (2, &second.event_hash), &[])?;
+            project(&first)?;
+        }
+        Ok(second.clone())
+    });
+    assert_eq!(store.head(run).unwrap(), (2, second.event_hash.clone()));
+    assert_eq!(
+        store.list_projected_headers().unwrap()[0].1.head_seq,
+        if retry { 2 } else { 1 }
+    );
+    if retry {
+        assert_eq!(result.unwrap().event_hash, second.event_hash);
+    } else {
+        assert!(
+            matches!(&result, Err(StoreError::FencedAppendLanded { envelope, .. }) if envelope.seq == 2 && envelope.event_hash == second.event_hash),
+            "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn checked_fence_reports_a_split_append_after_caught_bad_hash() {
+    split_validation_failure(false);
+}
+
+#[test]
+fn checked_fence_accepts_a_successful_split_projection_retry() {
+    split_validation_failure(true);
+}
+
+fn assert_deferred_lag(foreign: bool) {
+    let (_events, projections, store) = separate_projection_store();
+    let run = "run-1";
+    let (first, _) = seed_fenced_wait_pair(&store, run, "p", "r");
+    let manifest = store.manifest(run).unwrap();
+    store
+        .apply_envelopes(run, Some(&manifest), std::slice::from_ref(&first))
+        .unwrap();
+    projections
+        .db
+        .lock()
+        .unwrap()
+        .proj_runs
+        .get_mut(run)
+        .unwrap()
+        .4 = "corrupt".into();
+    let second = phase_after(&first);
+    let third = phase_after(&second);
+    let returned = if foreign {
+        seed_fenced_wait_pair(&store, "other", "p", "r").0
+    } else {
+        second.clone()
+    };
+    let batch = [second, third];
+    let err = checked_fence(&store, run, || {
+        store.append_envelopes(run, (1, &first.event_hash), &batch)?;
+        store.apply_envelopes(run, Some(&manifest), &batch)?;
+        Ok(returned.clone())
+    })
+    .unwrap_err();
+    let head = (3, batch[1].event_hash.clone());
+    assert_eq!(store.head(run).unwrap(), head);
+    assert!(
+        matches!(&err, StoreError::ProjectionLag { run_id, committed_head: Some(tip), source }
+        if run_id == run && **tip == head && matches!(source.as_ref(), StoreError::DivergentEventLog { .. })),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn checked_fence_reports_the_batch_tip_when_returning_its_first_event() {
+    assert_deferred_lag(false);
+}
+
+#[test]
+fn checked_fence_reports_the_batch_tip_when_returning_a_foreign_event() {
+    assert_deferred_lag(true);
 }
 
 #[test]
@@ -1267,20 +1854,20 @@ fn pg_handle_identity_and_live_query_helpers_cover_sharing_and_bad_rows() {
         user: "brokkr".into(),
     };
     let standalone = crate::fence::PgHandleIdentity::standalone(session.clone());
-    assert!(!standalone.is_shared_with(&standalone));
+    assert!(!standalone.is_shared_tx_with(&standalone));
     let store_id = uuid::Uuid::new_v4();
     let a = crate::fence::PgHandleIdentity::in_group_for_store(store_id, 7, session.clone());
     let b = crate::fence::PgHandleIdentity::in_group_for_store(store_id, 7, session.clone());
-    assert!(a.is_shared_with(&b));
+    assert!(a.is_shared_tx_with(&b));
     let other_store = crate::fence::PgHandleIdentity::in_group_for_store(
         uuid::Uuid::new_v4(),
         7,
         session.clone(),
     );
-    assert!(!a.is_shared_with(&other_store));
+    assert!(!a.is_shared_tx_with(&other_store));
     let other_group =
         crate::fence::PgHandleIdentity::in_group_for_store(store_id, 8, session.clone());
-    assert!(!a.is_shared_with(&other_group));
+    assert!(!a.is_shared_tx_with(&other_group));
     let other_session = crate::fence::PgHandleIdentity::in_group_for_store(
         store_id,
         7,
@@ -1289,7 +1876,7 @@ fn pg_handle_identity_and_live_query_helpers_cover_sharing_and_bad_rows() {
             ..session
         },
     );
-    assert!(!a.is_shared_with(&other_session));
+    assert!(!a.is_shared_tx_with(&other_session));
 
     let srv = MockPgServer::start();
     let mut client = PgClient::connect(&srv.config()).unwrap();
@@ -1341,9 +1928,9 @@ fn pg_active_fence_internal_guards_cover_poison_split_and_projection_edges() {
     use brokkr_store::TopologyRefusal;
 
     use crate::fence::{
-        in_shared_fence_tx_for_handle, mark_split_event_committed, poison_shared_fence_for_handle,
-        prepare_route_fence_for_handle, try_with_active_tx, ActiveFenceTxGuard, FenceCall,
-        FenceDispatch, PgHandleIdentity, PgSessionContext, PoisonPolicy,
+        in_shared_log_transaction, poison_shared_fence_for_handle, prepare_route_fence_for_handle,
+        try_with_active_tx, ActiveFenceTxGuard, FenceCall, FenceDispatch, FenceOp,
+        PgHandleIdentity, PgSessionContext,
     };
 
     let session = PgSessionContext {
@@ -1362,34 +1949,34 @@ fn pg_active_fence_internal_guards_cover_poison_split_and_projection_edges() {
     // Calls outside an active fence are inert.
     assert!(prepare_route_fence_for_handle(&shared_identity, "run").is_ok());
     poison_shared_fence_for_handle(&shared_identity, "run");
-    mark_split_event_committed("run");
 
-    let mut slot = crate::PgClient::closed_placeholder();
+    let client = Arc::new(std::sync::Mutex::new(crate::PgClient::closed_placeholder()));
+    let mut slot = crate::lock_client(&client);
     let guard = ActiveFenceTxGuard::enter(
         "run",
         store_id,
-        &routes,
-        0,
-        Arc::clone(&coord_identity),
+        (&routes, 0),
+        crate::claim::ColocatedPorts {
+            event_log: true,
+            projections: true,
+        },
+        (Arc::clone(&coord_identity), Arc::as_ptr(&client)),
         BTreeMap::new(),
         &mut slot,
     );
-    assert!(in_shared_fence_tx_for_handle(&shared_identity, "run"));
-    assert!(!in_shared_fence_tx_for_handle(&shared_identity, "other"));
-    assert!(!in_shared_fence_tx_for_handle(&split_identity, "run"));
+    assert!(in_shared_log_transaction(&shared_identity, "run"));
+    assert!(!in_shared_log_transaction(&shared_identity, "other"));
+    assert!(!in_shared_log_transaction(&split_identity, "run"));
     poison_shared_fence_for_handle(&shared_identity, "other");
     poison_shared_fence_for_handle(&split_identity, "run");
-    mark_split_event_committed("other");
-    mark_split_event_committed("run");
-    assert!(!in_shared_fence_tx_for_handle(&shared_identity, "run"));
 
-    // A shared write with `PoisonPolicy::Never` can return an error without
-    // poisoning the fence.
+    // A shared read can return an error without poisoning the fence.
     let read_call = FenceCall {
+        client: &client,
         identity: &shared_identity,
         run_id: "run",
         routes: &routes,
-        poison: PoisonPolicy::Never,
+        op: FenceOp::Read,
     };
     let read = try_with_active_tx(&read_call, |_| -> Result<(), StoreError> {
         Err(StoreError::RunNotFound("missing".into()))
@@ -1402,10 +1989,11 @@ fn pg_active_fence_internal_guards_cover_poison_split_and_projection_edges() {
 
     // Non-write handles of another store are outside the fence, not mixed.
     let foreign_read = FenceCall {
+        client: &client,
         identity: &other_identity,
         run_id: "run",
         routes: &routes,
-        poison: PoisonPolicy::Never,
+        op: FenceOp::Read,
     };
     assert!(matches!(
         try_with_active_tx(&foreign_read, |_| -> Result<(), StoreError> {
@@ -1427,10 +2015,11 @@ fn pg_active_fence_internal_guards_cover_poison_split_and_projection_edges() {
         &prepare_route_fence_for_handle(&shared_identity, "run").unwrap_err()
     ));
     let split_write = FenceCall {
+        client: &client,
         identity: &split_identity,
         run_id: "run",
         routes: &routes,
-        poison: PoisonPolicy::OnAnyErr,
+        op: FenceOp::Append(&[]),
     };
     match try_with_active_tx(&split_write, |_| -> Result<(), StoreError> {
         panic!("poisoned split write must not run")

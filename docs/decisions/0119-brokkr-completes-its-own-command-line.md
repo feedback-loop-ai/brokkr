@@ -4,6 +4,7 @@ Status: accepted — operator ruled on #1230, 2026-11-23, in chat: "Accept 0119"
 Date: 2026-11-22
 
 Built: built — the verb, the live completer and its read rules (#1230); the Homebrew formula's install is the tap's, out of scope
+Amends: 0113
 
 ## Context
 

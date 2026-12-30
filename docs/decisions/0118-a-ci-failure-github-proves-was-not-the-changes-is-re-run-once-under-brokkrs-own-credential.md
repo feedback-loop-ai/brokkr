@@ -4,6 +4,7 @@ Status: accepted (operator, 2026-11-23, "accept 0118 with the alignment in mind"
 Date: 2026-11-22, revised 2026-11-23 (finished by hand; a green re-run is a pass, on 0117's
 amended tested-commit rule)
 
+Amends: 0117
 Built: unbuilt (#1093)
 
 ## Context

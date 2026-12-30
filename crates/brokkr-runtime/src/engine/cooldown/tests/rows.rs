@@ -113,7 +113,10 @@ fn a_held_terminal_event_lands_with_its_rows() {
             Some("attempt-1".to_string()),
         )
         .expect_err("a lock held throughout cannot be appended past");
-    assert!(engine.held_outcome.is_some(), "the outcome was not held");
+    assert!(
+        engine.attempt.held_outcome.is_some(),
+        "the outcome was not held"
+    );
     let outlasted = engine
         .lawful_end_under_contention(contended)
         .expect_err("nothing is writable behind the lock");

@@ -1607,7 +1607,7 @@ fn run_after_candidate_drift(
     store
         .import_run(
             &journal,
-            &bundle.manifest,
+            &serde_json::from_value(bundle.manifest.clone()).unwrap(),
             Path::new("candidate-prefix.ndjson"),
         )
         .unwrap();

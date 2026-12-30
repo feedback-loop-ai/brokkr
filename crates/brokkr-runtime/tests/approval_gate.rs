@@ -8,6 +8,7 @@ mod approval_policy;
 mod cooldown_host;
 
 use std::fs;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::Path;
 
 use brokkr_core::approval::{
@@ -168,6 +169,7 @@ fn resume_run(db: &Path, bundle: Bundle, run_id: &str, repo: &Path) -> Engine {
 }
 
 fn assert_parks(engine: &mut Engine) {
+    crate::own_home::required();
     assert_eq!(
         engine.drive().unwrap().state.run.status(),
         Status::AwaitingOperator
@@ -175,6 +177,7 @@ fn assert_parks(engine: &mut Engine) {
 }
 
 fn assert_completes(engine: &mut Engine) {
+    crate::own_home::required();
     assert_eq!(
         engine.drive().unwrap().state.run.status(),
         Status::Completed
@@ -361,6 +364,7 @@ fn retry_and_drive(
     repo: &Path,
     reason: &str,
 ) -> brokkr_core::RunState {
+    crate::own_home::required();
     let mut store = Store::open(db).unwrap();
     operator_command(&mut store, run_id, OperatorCommand::Retry, "alice", reason).unwrap();
     let mut engine =
@@ -373,6 +377,38 @@ fn park_reason(state: &brokkr_core::RunState) -> &str {
         Run::AwaitingOperator { reason } => reason.as_str(),
         other => panic!("expected AwaitingOperator, found {other:?}"),
     }
+}
+
+const SHIP_QUORUM: &str =
+    "approval_gate::ship_approval_gate_enforces_quorum_commit_mutation_and_single_use";
+
+/// A foreign entry would refuse admission if the approval fixture inventoried
+/// its parent's HOME. Run the real ship quorum case against that sentinel.
+#[test]
+fn approval_dispatch_leaves_the_parent_inventory_untouched() {
+    let parent = tempfile::tempdir().unwrap();
+    let inventory = parent
+        .path()
+        .join(brokkr_hands::protected::STATE.join("/"))
+        .join("capabilities");
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&inventory)
+        .unwrap();
+    let sentinel = inventory.join("sentinel");
+    fs::write(&sentinel, b"parent").unwrap();
+
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", SHIP_QUORUM])
+        .env("HOME", parent.path())
+        .output()
+        .unwrap();
+    let printed = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(output.status.code(), Some(0), "{printed}");
+    assert!(printed.contains("test result: ok. 1 passed;"), "{printed}");
+    assert_eq!(fs::read(&sentinel).unwrap(), b"parent");
+    assert_eq!(fs::read_dir(inventory).unwrap().count(), 1);
 }
 
 #[test]

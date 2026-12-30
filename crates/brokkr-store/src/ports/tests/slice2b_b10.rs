@@ -182,10 +182,10 @@ fn projection_lag_on_a_wait_append_keeps_the_marker_without_reading_the_head() {
         .event_log()
         .inner
         .after_append
-        .replace(Some(StoreError::ProjectionLag {
-            run_id: run_id.into(),
-            source: Box::new(StoreError::Io(io::Error::other("tip"))),
-        }));
+        .replace(Some(StoreError::projection_lag(
+            &wait,
+            StoreError::Io(io::Error::other("tip")),
+        )));
     let before = heads.get();
     assert!(matches!(
         journal.append_envelopes_if_head(run_id, (1, &first.event_hash), std::slice::from_ref(&wait)),
@@ -407,9 +407,6 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
 
     let mem_coord = super::MemCoordinationStore::default();
     let mem_ref: &super::MemCoordinationStore = &mem_coord;
-    assert!(!CoordinationStore::fenced_append_handles_cooldown_lock(
-        &mem_ref
-    ));
     let err = CoordinationStore::append_clear_fenced_checked(
         &mem_ref,
         "run-b",
@@ -457,10 +454,6 @@ fn coordination_checked_methods_cover_defaults_sqlite_and_by_ref() {
 
     let sqlite_coord = SqliteCoordinationStore::open(tmp.path().join("q2.db")).unwrap();
     let boxed: Box<dyn CoordinationStore> = Box::new(sqlite_coord);
-    assert!(boxed.fenced_append_handles_cooldown_lock());
-    let mono = crate::Store::open(&tmp.path().join("mono-fence.db")).unwrap();
-    assert!(crate::ports::SqlitePorts::new(&mono).fenced_append_handles_cooldown_lock());
-    assert!(crate::ports::OwnedSqlitePorts::new(mono).fenced_append_handles_cooldown_lock());
     let err = boxed
         .append_clear_fenced_checked(
             "run-b",
@@ -611,6 +604,61 @@ fn shared_fence_journal(
     };
     let coord = SqliteCoordinationStore::open(root.join("coord.db")).unwrap();
     Journal::new(wrapped, FailingSharedProj, coord).unwrap()
+}
+
+#[test]
+fn checked_fence_requires_proof_before_preparing_and_invalidates_before_returning() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let dir = tempfile::tempdir().unwrap();
+    let j = shared_fence_journal(dir.path(), "checked", true);
+    let log = j.event_log();
+    let (first, _) = started_before_a_wait(log, "checked");
+    let clear = (
+        "checked",
+        &[("openai", "responses")][..],
+        time::OffsetDateTime::UNIX_EPOCH,
+    );
+    let lost = j.coordination().append_fenced_checked(
+        log,
+        clear,
+        &mut |_, _| unreachable!(),
+        CooldownLockCheck::Lost,
+        &mut || panic!("lost proof admitted the append"),
+    );
+    assert_lock_proof_lost(lost.unwrap_err());
+    assert!(!log.prepared.load(SeqCst));
+    assert_eq!(j.head("checked").unwrap(), (1, first.event_hash.clone()));
+
+    let failed = j.coordination().append_fenced_checked(
+        log,
+        clear,
+        &mut |_, _| unreachable!(),
+        CooldownLockCheck::Available,
+        &mut || Err(StoreError::UnknownHead { seq: 2 }),
+    );
+    assert!(matches!(failed, Err(StoreError::UnknownHead { seq: 2 })));
+    assert!(log.poisoned.swap(false, SeqCst));
+
+    j.append_clear_fenced(clear.0, clear.1, clear.2, &mut || {
+        assert!(log.prepared.load(SeqCst));
+        let result = j.append_event(
+            "checked",
+            super::plain_event(
+                brokkr_core::envelope::EventType::PhaseEntered,
+                serde_json::json!({"phase": "checked"}),
+                None,
+                "2026-12-10T00:00:01Z",
+            ),
+        );
+        assert!(matches!(
+            result,
+            Err(StoreError::FencedAppendRolledBack { .. })
+        ));
+        assert!(log.poisoned.load(SeqCst));
+        Ok(first.clone())
+    })
+    .unwrap();
 }
 
 #[test]

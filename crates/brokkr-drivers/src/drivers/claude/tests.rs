@@ -637,6 +637,7 @@ pub(crate) fn run_claude_on_hold(
     let input = Value::Null;
     let session = hold.plan.rejoining.clone();
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: "",
         seat: &seat,
         prompt,

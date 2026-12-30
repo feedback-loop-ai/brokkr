@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use brokkr_protocol::native_controls::SealedBoundary;
 use rustix::fs::{access, Access};
 
 use super::{
@@ -125,12 +126,45 @@ pub(super) enum Hands {
     Boxed { command: String, args: Vec<String> },
 }
 
+pub(super) struct Serving {
+    hands: Hands,
+    resumes: bool,
+}
+
+impl Serving {
+    fn new(
+        ctx: &LaunchContext<'_>,
+        edge: &mcp::Edge<'_>,
+        isolated: &mcp::Isolated,
+        hands: Hands,
+    ) -> Self {
+        // A measured resume shape alone does not establish which hands we launch.
+        let resumes = kept::REJOIN.shape_for(ctx.input).is_some_and(|shape| {
+            let agrees = match hands {
+                Hands::Native => shape == kept::REJOIN.standing.1,
+                Hands::Boxed { .. } => {
+                    let boundary = edge
+                        .sealed()
+                        .and_then(|sealed| sealed.as_ref().ok())
+                        .and_then(|sealed| sealed.dialect.stands);
+                    boundary == Some(SealedBoundary::Namespace)
+                        && kept::REJOIN
+                            .standings
+                            .contains(&((SealedBoundary::Namespace.word(), "boxed"), shape))
+                }
+            };
+            agrees && isolated.resumes_sealed(PROVIDER, shape)
+        });
+        Self { hands, resumes }
+    }
+}
+
 struct RebuildSpec {
     binary: String,
     effort: String,
     prompt: PathBuf,
     auth: PathBuf,
-    gate_config: String,
+    gate_config: Option<String>,
 }
 
 pub(crate) struct Plan {
@@ -144,7 +178,7 @@ pub(crate) struct Plan {
     pub(super) turn: kept::TurnPlan,
     rebuild: RebuildSpec,
     // Own the private files through result and session verification.
-    _scratch: mcp::UltraStageDir,
+    scratch: mcp::UltraStageDir,
 }
 
 fn new_session_id() -> String {
@@ -152,14 +186,19 @@ fn new_session_id() -> String {
 }
 
 impl Plan {
-    pub(super) fn build(ctx: &LaunchContext<'_>, probe: bool) -> Result<Self, DriverError> {
-        admit(ctx).map_err(|error| masked(error, ctx))?;
+    pub(super) fn isolate(ctx: &LaunchContext<'_>) -> Result<Serving, DriverError> {
         let edge = mcp::Edge::new(ctx.input);
         let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())?;
         let hands = match mcp::boxed_hands(PROVIDER, &edge, &isolated, ctx.workdir)? {
             Some((command, args)) => Hands::Boxed { command, args },
             None => Hands::Native,
         };
+        Ok(Serving::new(ctx, &edge, &isolated, hands))
+    }
+
+    pub(super) fn build(ctx: &LaunchContext<'_>, probe: bool) -> Result<Self, DriverError> {
+        admit(ctx).map_err(|error| masked(error, ctx))?;
+        let serving = Self::isolate(ctx)?;
         let operator = std::env::var_os("HOME");
         let executable = std::env::current_exe().unwrap_or_default();
         let bin = host_binary(ctx.bin, std::env::var_os("PATH").as_deref());
@@ -170,10 +209,9 @@ impl Plan {
         Self::stage_for(
             &host,
             probe,
-            &isolated,
+            serving,
             operator.as_deref(),
             &executable,
-            hands,
             new_session_id,
         )
         .map_err(|error| masked(error, ctx))
@@ -201,10 +239,9 @@ impl Plan {
         Self::stage_for(
             ctx,
             false,
-            &isolated,
+            Serving::new(ctx, &edge, &isolated, hands),
             operator,
             executable,
-            hands,
             new_session_id,
         )
     }
@@ -212,15 +249,15 @@ impl Plan {
     pub(super) fn stage_for(
         ctx: &LaunchContext<'_>,
         probe: bool,
-        isolated: &mcp::Isolated,
+        serving: Serving,
         operator: Option<&OsStr>,
         executable: &Path,
-        hands: Hands,
         new_id: impl FnOnce() -> String,
     ) -> Result<Self, Error> {
+        let Serving { hands, resumes } = serving;
         let is_boxed = matches!(hands, Hands::Boxed { .. });
         let (pin, effort, grants) = controls(ctx.seat, is_boxed)?;
-        let config = native_gate_config(&hands, executable, &grants)?;
+        let gate_config = native_gate_config(&hands, executable, &grants)?;
         let (directory, cwd) = resolve_workdir(ctx.workdir)?;
         let auth = credential(operator)?;
         let scratch = mcp::create_ultra_stage_dir(ctx.workdir, ctx.input, "brokkr-grok-")?;
@@ -228,14 +265,13 @@ impl Plan {
         let temp = scratch.path().join("tmp");
         fs::create_dir(&temp).map_err(Error::Stage)?;
         fs::write(&prompt, ctx.prompt).map_err(Error::Stage)?;
-        let gate_config = config.clone().unwrap_or_default();
         let turn = kept::TurnPlan::plan(
             ctx,
-            probe || is_boxed,
-            isolated,
+            probe,
+            resumes,
             &cwd,
             &auth,
-            &gate_config,
+            gate_config.as_deref(),
             new_id,
         )?;
         let (home, session_arg) = match &turn {
@@ -245,7 +281,7 @@ impl Plan {
             ),
             kept::TurnPlan::Unretained { .. } => {
                 let home = scratch.path().join("home");
-                stage_home(&home, &auth, config.as_deref()).map_err(Error::Stage)?;
+                stage_home(&home, &auth, gate_config.as_deref()).map_err(Error::Stage)?;
                 (home, None)
             }
         };
@@ -257,7 +293,8 @@ impl Plan {
             effort,
             session: session_arg,
         };
-        let (surface, argv) = stage_surface(hands, scratch.path(), &inputs)?;
+        let surface = stage_surface(hands, scratch.path())?;
+        let argv = inputs.build(surface, scratch.path());
         let env = environment(&home, &temp);
         Ok(Self {
             pin,
@@ -275,7 +312,7 @@ impl Plan {
                 auth,
                 gate_config,
             },
-            _scratch: scratch,
+            scratch,
         })
     }
 
@@ -291,18 +328,19 @@ impl Plan {
                     &kept.root,
                     std::mem::take(&mut kept.cold_id),
                     &self.rebuild.auth,
-                    &self.rebuild.gate_config,
+                    self.rebuild.gate_config.as_deref(),
                 )?;
                 self.home = cold.home().to_path_buf();
                 self.env.insert("HOME".into(), self.home.as_os_str().into());
-                self.argv = command(
-                    &self.rebuild.binary,
-                    &self.cwd,
-                    &self.rebuild.prompt,
-                    self.pin,
-                    &self.rebuild.effort,
-                    Some(cold.session_arg()),
-                );
+                self.argv = CommandInputs {
+                    bin: &self.rebuild.binary,
+                    cwd: &self.cwd,
+                    prompt: &self.rebuild.prompt,
+                    pin: self.pin,
+                    effort: &self.rebuild.effort,
+                    session: Some(cold.session_arg()),
+                }
+                .build(self.surface, self.scratch.path());
                 kept.start = cold;
             }
             Err(_) => {}
@@ -345,38 +383,38 @@ fn resolve_workdir(workdir: &str) -> Result<(PathBuf, String), Error> {
     Ok((directory, cwd))
 }
 
-fn stage_surface(
-    hands: Hands,
-    scratch: &Path,
-    inputs: &CommandInputs<'_>,
-) -> Result<(ToolSurface, Vec<String>), Error> {
+fn stage_surface(hands: Hands, scratch: &Path) -> Result<ToolSurface, Error> {
     match hands {
-        Hands::Native => Ok((
-            ToolSurface::Native,
-            command(
-                inputs.bin,
-                inputs.cwd,
-                inputs.prompt,
-                inputs.pin,
-                inputs.effort,
-                inputs.session,
-            ),
-        )),
+        Hands::Native => Ok(ToolSurface::Native),
         Hands::Boxed { command, args } => {
             let agent = scratch.join(boxed::AGENT_FILE);
             fs::write(&agent, boxed::agent_markdown(SERVER_NAME, &command, &args))
                 .map_err(Error::Stage)?;
-            Ok((
-                ToolSurface::boxed_default(),
-                boxed_command(
-                    inputs.bin,
-                    inputs.cwd,
-                    inputs.prompt,
-                    &agent,
-                    inputs.pin,
-                    inputs.effort,
-                ),
-            ))
+            Ok(ToolSurface::boxed_default())
+        }
+    }
+}
+
+impl CommandInputs<'_> {
+    fn build(self, surface: ToolSurface, scratch: &Path) -> Vec<String> {
+        match surface {
+            ToolSurface::Native => command(
+                self.bin,
+                self.cwd,
+                self.prompt,
+                self.pin,
+                self.effort,
+                self.session,
+            ),
+            ToolSurface::Boxed { .. } => boxed_command(
+                self.bin,
+                self.cwd,
+                self.prompt,
+                &scratch.join(boxed::AGENT_FILE),
+                self.pin,
+                self.effort,
+                self.session,
+            ),
         }
     }
 }
@@ -480,6 +518,10 @@ pub(super) fn command(
         "--no-subagents",
         "--disable-web-search",
     ]);
+    with_session(argv, session)
+}
+
+fn with_session(argv: ArgvBuilder, session: Option<(&str, &str)>) -> Vec<String> {
     let argv = match session {
         Some((flag, id)) => argv.args([flag, id]),
         None => argv,
@@ -494,21 +536,21 @@ pub(super) fn boxed_command(
     agent: &Path,
     pin: Pin,
     effort: &str,
+    session: Option<(&str, &str)>,
 ) -> Vec<String> {
     let allow = boxed::allow_rule(SERVER_NAME);
-    base_command(binary, directory, prompt, pin, effort)
-        .args([
-            "--agent",
-            &agent.to_string_lossy(),
-            "--tools",
-            boxed::GATEWAY_TOOLS,
-            "--allow",
-            &allow,
-            "--no-memory",
-            "--no-subagents",
-            "--disable-web-search",
-        ])
-        .build()
+    let argv = base_command(binary, directory, prompt, pin, effort).args([
+        "--agent",
+        &agent.to_string_lossy(),
+        "--tools",
+        boxed::GATEWAY_TOOLS,
+        "--allow",
+        &allow,
+        "--no-memory",
+        "--no-subagents",
+        "--disable-web-search",
+    ]);
+    with_session(argv, session)
 }
 
 fn base_command(

@@ -1,0 +1,14 @@
+{
+  "schema": "forge.phase-machine/v2",
+  "rules": [
+    {"id":"TRIAGE-CHORE","from":"triage","result":"chore","next":"specify","reason":"Specify the bounded maintenance change."},
+    {"id":"TRIAGE-FEATURE","from":"triage","result":"feature","next":"specify","reason":"Specify the capability and judge its ambiguities."},
+    {"id":"COMMISSION-CHORE-DRAFTED","from":"specify","result":"drafted","when":{"strategy_in":["chore"]},"next":"implement","reason":"The validated maintenance specification is ready for approval."},
+    {"id":"COMMISSION-FEATURE-CLEAR","from":"clarify","result":"clear","when":{"strategy_in":["feature"]},"next":"implement","reason":"The clarified feature specification is ready for approval."},
+
+    {"id":"REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED","from":"review","result":"clean","when":{"spec_defect":true,"visits_specify_gte":3},"park":true,"reason":"The specification remains defective after three visits."},
+    {"id":"REVIEW-CLEAN-SPEC-DEFECT","from":"review","result":"clean","when":{"spec_defect":true},"next":"specify","severity":"flagged","reason":"Correct the specification before seeking approval again."},
+    {"id":"REVIEW-SPEC-DEFECT-EXHAUSTED","from":"review","result":"residual","when":{"spec_defect":true,"visits_specify_gte":3},"park":true,"reason":"The specification remains defective after three visits."},
+    {"id":"REVIEW-SPEC-DEFECT","from":"review","result":"residual","when":{"spec_defect":true},"next":"specify","severity":"flagged","reason":"Correct the specification before seeking approval again."}
+  ]
+}

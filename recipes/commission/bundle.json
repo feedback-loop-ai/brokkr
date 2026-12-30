@@ -1,0 +1,42 @@
+{
+  "name": "commission",
+  "description": "Specify every commission, approve the committed change before implementation, and review against the specification.",
+  "extends": "triage",
+  "policy": "policy.json",
+  "approvals": {
+    "implement": {"action": "gate-clearance", "risk_tier": "medium", "required_approvals": 1}
+  },
+  "seats": {
+    "review": {
+      "select": {
+        "cases": {
+          "chore": {
+            "aggregate": "review-panel",
+            "panel": {
+              "correctness": {"agent": "review-correctness", "class": "gate"},
+              "security": {"agent": "review-security", "class": "gate"},
+              "spec-compliance": {"agent": "review-spec-compliance", "class": "gate"}
+            }
+          },
+          "feature": {
+            "aggregate": "review-panel",
+            "panel": {
+              "correctness": {"agent": "review-correctness", "class": "gate"},
+              "security": {"agent": "review-security", "class": "gate"},
+              "spec-compliance": {"agent": "review-spec-compliance", "class": "gate"}
+            }
+          }
+        }
+      }
+    }
+  },
+  "override": {
+    "bundle": ["description"],
+    "cases": ["review:chore", "review:feature"],
+    "rules": [
+      "TRIAGE-CHORE", "TRIAGE-FEATURE",
+      "REVIEW-CLEAN-SPEC-DEFECT-EXHAUSTED", "REVIEW-CLEAN-SPEC-DEFECT",
+      "REVIEW-SPEC-DEFECT-EXHAUSTED", "REVIEW-SPEC-DEFECT"
+    ]
+  }
+}

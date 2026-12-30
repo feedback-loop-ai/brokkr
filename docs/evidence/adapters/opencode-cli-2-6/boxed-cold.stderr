@@ -1,0 +1,23 @@
+timestamp=2026-12-29T01:03:36.120Z level=INFO run=5f2e6cc9 message="cli starting" version=2.6.4 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-29T01:03:36.242Z level=INFO run=5f2e6cc9 message="database schema bootstrap started" migrations=78 role=server
+timestamp=2026-12-29T01:03:36.260Z level=INFO run=5f2e6cc9 message="database schema bootstrap completed" migrations=78 durationMs=18 role=server
+timestamp=2026-12-29T01:03:36.384Z level=INFO run=5f2e6cc9 message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=77 role=server
+timestamp=2026-12-29T01:03:36.385Z level=INFO run=5f2e6cc9 message="watcher started" path=/lab/oc/home type=entries backend=node ignores=0 http.span=78 role=server
+timestamp=2026-12-29T01:03:36.407Z level=INFO run=5f2e6cc9 message="watcher started" path=/lab/oc/home/cfg/opencode type=directory backend=inotify ignores=6 http.span=100 role=server
+timestamp=2026-12-29T01:03:36.421Z level=INFO run=5f2e6cc9 message="location services booted" directory=/lab/oc/ws workspaceID=undefined durationMs=54 http.span=114 role=server
+timestamp=2026-12-29T01:03:36.822Z level=INFO run=5f2e6cc9 message="watcher started" path=/lab/oc/home/cfg/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:36.835Z level=INFO run=5f2e6cc9 message="watcher started" path=/lab/oc/home/cfg/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:36.836Z level=INFO run=5f2e6cc9 message="watcher started" path=/lab/oc/home/cfg/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:36.857Z level=INFO run=5f2e6cc9 message=event event.id=evt_2bf52fd99001X0iBfUsDKIe25r event.created=1798506216857 event.type=provider.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=550 role=server
+timestamp=2026-12-29T01:03:36.860Z level=INFO run=5f2e6cc9 message=event event.id=evt_2bf52fd9c001MDLW7mTmQpxjOr event.created=1798506216860 event.type=model.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=553 role=server
+timestamp=2026-12-29T01:03:36.904Z level=INFO run=5f2e6cc9 message=event event.id=evt_2bf52fdc8001AFYXkzK5V26eKy event.created=1798506216904 event.type=agent.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=597 role=server
+timestamp=2026-12-29T01:03:36.904Z level=INFO run=5f2e6cc9 message=event event.id=evt_2bf52fdc8002PMfdAY3VUdeVWO event.created=1798506216904 event.type=command.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=597 role=server
+timestamp=2026-12-29T01:03:36.994Z level=INFO run=5f2e6cc9 message="mcp connected" server=brokkr tools=1 http.span=687 role=server server=brokkr directory=/lab/oc/ws connectionID=4577d9a4-ef71-4f60-980e-a5575dbe6c5c
+timestamp=2026-12-29T01:03:37.128Z level=INFO run=5f2e6cc9 message="Sent HTTP response" http.span=694 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-29T01:03:37.140Z level=INFO run=5f2e6cc9 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-29T01:03:37.140Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/lab/oc/home/cfg/opencode/skill type=file role=server
+timestamp=2026-12-29T01:03:37.141Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/lab/oc/home/cfg/opencode/skills type=file role=server
+timestamp=2026-12-29T01:03:37.143Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/lab/oc/home/cfg/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-29T01:03:37.162Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/etc type=entries http.span=855 role=server
+timestamp=2026-12-29T01:03:37.162Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/lab/oc/home type=entries http.span=855 role=server
+timestamp=2026-12-29T01:03:37.162Z level=INFO run=5f2e6cc9 message="watcher stopped" path=/lab/oc/home/cfg/opencode type=directory http.span=855 role=server

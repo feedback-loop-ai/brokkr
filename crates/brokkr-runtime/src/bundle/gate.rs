@@ -72,7 +72,32 @@ pub(super) fn step_assessment(name: &str, class: SeatClass, body: &StepBody) -> 
     .under(name)
 }
 
+fn panel_contains_gate(members: &[super::PanelMember]) -> bool {
+    members.iter().any(|member| member.class == SeatClass::Gate)
+}
+
 impl SeatBody {
+    /// Remote admission excludes even a single gate in an unselected case.
+    /// The cached whole-seat assessment only tells us whether *all* sites judge.
+    pub(crate) fn contains_gate(&self) -> bool {
+        match self {
+            Self::Invocation(Invocation::Single { class, .. }) => *class == SeatClass::Gate,
+            Self::Invocation(Invocation::Panel { members, .. }) => panel_contains_gate(members),
+            Self::Sequence { steps } => steps.iter().any(|step| match &step.body {
+                StepBody::Invocation(Invocation::Panel { members, .. }) => {
+                    panel_contains_gate(members)
+                }
+                StepBody::Invocation(Invocation::Single { .. }) | StepBody::Dialect { .. } => {
+                    step.class == SeatClass::Gate
+                }
+            }),
+            Self::Select { cases, default } => cases
+                .values()
+                .chain(default.as_deref())
+                .any(Self::contains_gate),
+        }
+    }
+
     /// An empty body cannot reach this walk: removal controls are
     /// panel_and_sequence_parsers_refuse_every_ambiguous_shape and
     /// select_parses_every_case_and_refuses_closed_vocabulary_defects_by_case

@@ -256,19 +256,25 @@ const INLINE_ONLY: [(&str, &str); 5] = [
 
 /// Linked sections that describe a script rather than their row's leg:
 /// each inline command such a section writes is one the script runs, as
-/// its `if ! <command> > "$output"` lines run them.
+/// the script redirects their output and checks their status.
 const SECTION_SCRIPTS: [(&str, &str); 1] = [(
     "the-landing-let-the-machine-finish-what-you-wrote-by-hand",
     "recipes/brokkr-fast/scripts/verify-seat.sh",
 )];
 
-/// The commands `script` runs as `if ! <command> > "$output"`.
+/// The verifier checks a command immediately with `if !` or saves the
+/// suite's exit status for quarantine before deciding the gate.
 fn script_commands(root: &Path, script: &str) -> Vec<String> {
     let text = std::fs::read_to_string(root.join(script)).unwrap();
     let commands: Vec<String> = text
         .lines()
-        .filter_map(|line| line.strip_prefix("if ! ")?.split_once(" > \"$output\""))
-        .map(|(command, _)| command.to_string())
+        .filter_map(|line| {
+            let (command, redirect) = line.split_once(" > \"$output\"")?;
+            command
+                .strip_prefix("if ! ")
+                .or_else(|| redirect.ends_with(" || test_status=$?").then_some(command))
+        })
+        .map(str::to_string)
         .collect();
     assert!(
         !commands.is_empty(),

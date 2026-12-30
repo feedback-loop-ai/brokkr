@@ -35,6 +35,7 @@ pub enum DeclaredTranscriptKind {
     PiSession,
     QoderSession,
     GrokSession,
+    MuseSession,
     VibeSession,
     Other(String),
 }
@@ -57,6 +58,8 @@ impl DeclaredTranscriptKind {
             Ok(Self::QoderSession)
         } else if word == Kind::GrokSession.label() {
             Ok(Self::GrokSession)
+        } else if word == Kind::MuseSession.label() {
+            Ok(Self::MuseSession)
         } else if word == Kind::VibeSession.label() {
             Ok(Self::VibeSession)
         } else {
@@ -72,6 +75,7 @@ impl DeclaredTranscriptKind {
             Self::PiSession => Kind::PiSession.label(),
             Self::QoderSession => Kind::QoderSession.label(),
             Self::GrokSession => Kind::GrokSession.label(),
+            Self::MuseSession => Kind::MuseSession.label(),
             Self::VibeSession => Kind::VibeSession.label(),
             Self::Other(word) => word.as_str(),
         }
@@ -146,12 +150,18 @@ mod tests {
     use super::*;
 
     #[test]
-    fn qoder_and_vibe_sessions_write_their_wire_words() {
+    fn qoder_muse_and_vibe_sessions_write_their_wire_words() {
         let mut context = Map::new();
         DeclaredTranscriptKind::QoderSession.write_into(&mut context);
         assert_eq!(context[DECLARED_TRANSCRIPT_KIND_KEY], "qoder-session");
         DeclaredTranscriptKind::GrokSession.write_into(&mut context);
         assert_eq!(context[DECLARED_TRANSCRIPT_KIND_KEY], "grok-session");
+        DeclaredTranscriptKind::MuseSession.write_into(&mut context);
+        assert_eq!(context[DECLARED_TRANSCRIPT_KIND_KEY], "muse-session");
+        assert_eq!(
+            DeclaredTranscriptKind::parse("muse-session"),
+            Ok(DeclaredTranscriptKind::MuseSession)
+        );
         DeclaredTranscriptKind::VibeSession.write_into(&mut context);
         assert_eq!(context[DECLARED_TRANSCRIPT_KIND_KEY], "vibe-session");
     }

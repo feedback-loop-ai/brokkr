@@ -34,6 +34,10 @@ fn hold() -> Box<UnwrittenHold> {
 
 fn typed_refusals() -> Vec<StoreError> {
     let mut all = vec![
+        StoreError::Unparsed {
+            run_id: "r".into(),
+            seq: 1,
+        },
         StoreError::RunNotFound("r".into()),
         StoreError::RunExists("r".into()),
         StoreError::HeadMoved {
@@ -42,6 +46,7 @@ fn typed_refusals() -> Vec<StoreError> {
         },
         StoreError::Clock { now: "x".into() },
         StoreError::ProjectionLag {
+            committed_head: None,
             run_id: "r".into(),
             source: Box::new(StoreError::UnknownHead { seq: 3 }),
         },
@@ -212,6 +217,18 @@ fn journal_identity_refusal_preserves_path_bytes() {
     use std::os::unix::ffi::OsStringExt;
 
     let path = std::path::PathBuf::from(std::ffi::OsString::from_vec(b"journal-\xff.db".to_vec()));
+    let damage = brokkr_store::Damage::Envelope {
+        run_id: "bad".into(),
+        seq: 7,
+    };
+    let error = StoreError::Damaged {
+        journal: path.clone(),
+        damage: damage.clone(),
+    };
+    assert!(matches!(
+        round_trip(error),
+        StoreError::Damaged { journal, damage: found } if journal == path && found == damage
+    ));
     assert!(matches!(
         round_trip(StoreError::JournalIdentityChanged(path.clone())),
         StoreError::JournalIdentityChanged(found) if found == path
@@ -252,10 +269,6 @@ fn a_refusal_with_no_wire_form_is_read_back_as_its_text() {
         StoreError::Io(std::io::Error::other("disk")),
         StoreError::Io(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
         StoreError::from(HttpStoreError::ShippedLogWrite),
-        StoreError::Unparsed {
-            run_id: "r".into(),
-            seq: 1,
-        },
         StoreError::Queue(QueueRefusal::LiftTime { seq: 4 }),
     ] {
         let text = err.to_string();
@@ -440,6 +453,7 @@ fn pinned_wire_errors() -> Vec<(StoreError, &'static str)> {
         ),
         (
             StoreError::ProjectionLag {
+                committed_head: None,
                 run_id: "r".into(),
                 source: Box::new(StoreError::RunNotFound("r".into())),
             },

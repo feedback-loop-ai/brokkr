@@ -164,9 +164,17 @@ fn decided(
     run_id: &str,
     events: &[EventEnvelope],
 ) -> Result<(RunState, Head), EngineError> {
+    decided_with(run_id, events, |account| store.carry(account))
+}
+
+fn decided_with(
+    run_id: &str,
+    events: &[EventEnvelope],
+    carry: impl FnOnce(Account),
+) -> Result<(RunState, Head), EngineError> {
     let account = Account::whole(run_id, events);
     let state = account.state().map_err(Clone::clone)?.clone();
-    store.carry(account);
+    carry(account);
     Ok((state, Head::tip(events)))
 }
 

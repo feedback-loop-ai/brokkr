@@ -269,7 +269,7 @@ pub(super) fn forward_connected_upstream_with(
         return;
     }
 
-    match relay_response(upstream, client, method, &state.config) {
+    match relay_response(upstream, client, method, &state.config, &state.secrets) {
         Ok(status) => {
             state.record(EgressDecision::Allowed {
                 target,
@@ -324,11 +324,15 @@ fn write_error_response(client: &mut DeadlinedClient, reason: EgressDenyReason) 
     let _ = client.flush();
 }
 
-pub(super) fn read_head_bounded<R: Read>(
-    reader: &mut BufReader<R>,
+pub(super) fn read_head_bounded(
+    reader: &mut impl BufRead,
     max_bytes: usize,
-) -> Result<Option<Vec<u8>>, HeadReadError> {
-    let mut head = Vec::new();
+) -> Result<Option<Zeroizing<Vec<u8>>>, HeadReadError> {
+    // Even an incomplete head can contain a reflected credential. Reserve
+    // the whole limit before reading so no old allocation escapes wiping.
+    let mut head = Zeroizing::new(Vec::new());
+    head.try_reserve_exact(max_bytes)
+        .map_err(|_| HeadReadError::TooLarge)?;
     loop {
         let chunk = match reader.fill_buf() {
             Ok(buf) => buf,
@@ -443,12 +447,12 @@ fn parse_headers<'a>(
         let Some((name, val)) = parse_header_line(line) else {
             return Err(ParseFailure::malformed(None));
         };
-        headers.push((name, val));
+        headers.push((name.to_owned(), val.to_owned()));
     }
     Ok(headers)
 }
 
-pub(super) fn parse_header_line(line: &str) -> Option<(String, String)> {
+pub(super) fn parse_header_line(line: &str) -> Option<(&str, &str)> {
     if has_bare_ctl(line) {
         return None;
     }
@@ -456,7 +460,7 @@ pub(super) fn parse_header_line(line: &str) -> Option<(String, String)> {
     if !is_http_token(name) {
         return None;
     }
-    Some((name.to_string(), val.trim().to_string()))
+    Some((name, val.trim()))
 }
 
 fn validate_connection_tokens(
@@ -465,8 +469,12 @@ fn validate_connection_tokens(
     target: &EgressTarget,
 ) -> Result<(), ParseFailure> {
     for tok in collect_connection_tokens(headers) {
-        let protected = PROTECTED_CONNECTION_TOKENS.contains(&tok.as_str())
-            || credential_header_names.iter().any(|name| name == &tok);
+        let protected = PROTECTED_CONNECTION_TOKENS
+            .iter()
+            .any(|name| name.eq_ignore_ascii_case(tok))
+            || credential_header_names
+                .iter()
+                .any(|name| name.eq_ignore_ascii_case(tok));
         if protected {
             return Err(ParseFailure::malformed(Some(target.clone())));
         }
@@ -605,7 +613,7 @@ pub(super) fn build_outbound_head(
     };
     out.extend_from_slice(
         format!(
-            "{} {} HTTP/1.1\r\nHost: {host_line}\r\nConnection: close\r\n",
+            "{} {} HTTP/1.1\r\nHost: {host_line}\r\nConnection: close\r\nAccept-Encoding: identity\r\n",
             parsed.method.as_str(),
             parsed.path
         )
@@ -613,7 +621,9 @@ pub(super) fn build_outbound_head(
     );
     for (name, val) in &parsed.headers {
         let skip_cred = cred.is_some_and(|c| name.eq_ignore_ascii_case(&c.header_name));
-        let skip_fixed = name.eq_ignore_ascii_case("host") || name.eq_ignore_ascii_case("expect");
+        let skip_fixed = name.eq_ignore_ascii_case("host")
+            || name.eq_ignore_ascii_case("expect")
+            || name.eq_ignore_ascii_case("accept-encoding");
         if skip_fixed || is_hop_by_hop(name, &hop_tokens) || skip_cred {
             continue;
         }
@@ -677,14 +687,14 @@ fn verify_placeholders(
     Ok(())
 }
 
-pub(super) fn collect_connection_tokens(headers: &[(String, String)]) -> Vec<String> {
+pub(super) fn collect_connection_tokens<S: AsRef<str>>(headers: &[(S, S)]) -> Vec<&str> {
     let mut tokens = Vec::new();
     for (name, val) in headers {
-        if name.eq_ignore_ascii_case("connection") {
-            for tok in val.split(',') {
+        if name.as_ref().eq_ignore_ascii_case("connection") {
+            for tok in val.as_ref().split(',') {
                 let trimmed = tok.trim();
                 if !trimmed.is_empty() {
-                    tokens.push(trimmed.to_ascii_lowercase());
+                    tokens.push(trimmed);
                 }
             }
         }
@@ -692,9 +702,11 @@ pub(super) fn collect_connection_tokens(headers: &[(String, String)]) -> Vec<Str
     tokens
 }
 
-pub(super) fn is_hop_by_hop(name: &str, connection_tokens: &[String]) -> bool {
-    let lower = name.to_ascii_lowercase();
-    FIXED_HOP_BY_HOP.contains(&lower.as_str()) || connection_tokens.iter().any(|tok| tok == &lower)
+pub(super) fn is_hop_by_hop(name: &str, connection_tokens: &[&str]) -> bool {
+    FIXED_HOP_BY_HOP
+        .iter()
+        .chain(connection_tokens)
+        .any(|tok| name.eq_ignore_ascii_case(tok))
 }
 
 pub(super) fn has_bare_ctl(line: &str) -> bool {

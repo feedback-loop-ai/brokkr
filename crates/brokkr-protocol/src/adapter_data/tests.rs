@@ -312,10 +312,40 @@ fn qoder_transcript_kind_is_declared_and_parsed() {
     );
     assert!(!kind.is_agy_conversation());
     use crate::adapter_data::AdapterKind;
-    assert!(AdapterKind::Qoder.kept_rejoin_standing().is_some());
-    assert_eq!(AdapterKind::Qoder.kept_rejoin_standings().len(), 2);
+    for driver in [AdapterKind::Qoder, AdapterKind::Pi] {
+        assert_eq!(
+            driver.kept_rejoin_standings(),
+            &[
+                (("not applicable", "none"), "print-work-site"),
+                (("namespace", "boxed"), "print-work-site-boxed"),
+            ]
+        );
+        assert_eq!(
+            driver.kept_rejoin_standing(),
+            driver.kept_rejoin_standings().first().copied()
+        );
+    }
+    assert_eq!(
+        AdapterKind::Opencode.kept_rejoin_standings(),
+        &[
+            (("not applicable", "none"), "work-site"),
+            (("namespace", "boxed"), "work-site-boxed"),
+        ]
+    );
     assert!(AdapterKind::Exec.kept_rejoin_standing().is_none());
     assert!(AdapterKind::Exec.kept_rejoin_standings().is_empty());
+}
+
+#[test]
+fn vibe_rejoin_shapes_match_their_standings() {
+    use crate::adapter_data::AdapterKind;
+    assert_eq!(
+        AdapterKind::Vibe.kept_rejoin_standings(),
+        &[
+            (("not applicable", "none"), "vibe-work-site"),
+            (("namespace", "boxed"), "vibe-work-site-boxed"),
+        ]
+    );
 }
 
 #[test]
@@ -349,6 +379,13 @@ fn grok_transcript_kind_is_declared_and_parsed() {
     assert_eq!(
         AdapterKind::Grok.kept_rejoin_standing(),
         Some((("not applicable", "none"), "print-work-site"))
+    );
+    assert_eq!(
+        AdapterKind::Grok.kept_rejoin_standings(),
+        &[
+            (("not applicable", "none"), "print-work-site"),
+            (("namespace", "boxed"), "print-work-site-boxed")
+        ]
     );
     assert!(AdapterKind::Grok.keeps_sessions_in_engine_tree());
 }

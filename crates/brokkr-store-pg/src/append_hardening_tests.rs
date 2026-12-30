@@ -3,7 +3,7 @@
 //! resolution, per-attempt checkpoint filtering, and split-projection catch-up
 //! (`#1515`).
 
-use brokkr_core::envelope::{ChainError, EventType};
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::Status;
 use brokkr_store::ports::{EventLog, Journal, NewEvent, ProjectionStore};
 use brokkr_store::{SeatRecordVersion, StoreError};
@@ -148,6 +148,22 @@ fn pg_head_and_append_refuse_missing_interior_row_and_broken_head_link() {
     assert_pg_broken_head_link(&srv, &store, "pg-gap-1", &e1.event_hash);
 }
 
+fn insert_stored_event(db: &mut crate::test_support::MockDb, ev: &EventEnvelope) {
+    let raw = serde_json::to_string(ev).unwrap();
+    let key = (ev.run_id.clone(), ev.seq as i64);
+    db.events_jsonb.insert(key.clone(), Some(raw.clone()));
+    db.events.insert(
+        key,
+        (
+            ev.event_type.as_str().into(),
+            ev.event_hash.clone(),
+            ev.previous_hash.clone(),
+            ev.recorded_at.clone(),
+            raw,
+        ),
+    );
+}
+
 fn assert_pg_broken_head_link(srv: &MockPgServer, store: &PgStore, run_id: &str, e1_hash: &str) {
     let e2 = sealed_env(
         run_id,
@@ -170,19 +186,7 @@ fn assert_pg_broken_head_link(srv: &MockPgServer, store: &PgStore, run_id: &str,
         db.events.remove(&(run_id.into(), 4));
         db.events_jsonb.remove(&(run_id.into(), 4));
         for ev in [&e2, &bad_e3] {
-            let raw = serde_json::to_string(ev).unwrap();
-            let key = (run_id.into(), ev.seq as i64);
-            db.events_jsonb.insert(key.clone(), Some(raw.clone()));
-            db.events.insert(
-                key,
-                (
-                    ev.event_type.as_str().into(),
-                    ev.event_hash.clone(),
-                    ev.previous_hash.clone(),
-                    ev.recorded_at.clone(),
-                    raw,
-                ),
-            );
+            insert_stored_event(&mut db, ev);
         }
     }
     assert!(matches!(
@@ -432,6 +436,287 @@ fn pg_first_run_started_rule_never_skips_empty_initial_manifest() {
     ));
 }
 
+fn active_run_fixture() -> (MockPgServer, PgStore) {
+    active_run_fixture_with_phase("implement\0")
+}
+
+fn active_run_fixture_with_phase(phase: &str) -> (MockPgServer, PgStore) {
+    let (srv, store) = start_mock_pg();
+    let journal = Journal::new(&store, &store, &store).unwrap();
+    let manifest = sample_manifest("active");
+    journal.create_run("bare", &manifest).unwrap();
+    for (run, end) in [
+        ("open", None),
+        ("done", Some(EventType::RunCompleted)),
+        ("stopped", Some(EventType::RunStopped)),
+    ] {
+        journal
+            .start_run(
+                run,
+                &manifest,
+                new_event(
+                    EventType::RunStarted,
+                    json!({"manifest": manifest}),
+                    "2026-11-27T10:00:00Z",
+                ),
+            )
+            .unwrap();
+        if let Some(kind) = end {
+            journal
+                .append_event(
+                    run,
+                    new_event(kind, json!({"summary": "end\0"}), "2026-11-27T10:00:01Z"),
+                )
+                .unwrap();
+        }
+    }
+    journal
+        .append_event(
+            "open",
+            new_event(
+                EventType::PhaseEntered,
+                json!({"phase": phase}),
+                "2026-11-27T10:00:01Z",
+            ),
+        )
+        .unwrap();
+    {
+        let mut db = srv.db.lock().unwrap();
+        // Both candidate columns can misidentify the event.
+        db.events.get_mut(&("open".into(), 1)).unwrap().0 = "run/stopped".into();
+        db.events_jsonb.insert(("open".into(), 1), None);
+        db.queries.clear();
+    }
+    (srv, store)
+}
+
+#[test]
+fn pg_active_runs_use_canonical_index_candidates() {
+    let (srv, store) = active_run_fixture();
+    assert_eq!(store.list_active_run_ids().unwrap(), ["open"]);
+    let mut db = srv.db.lock().unwrap();
+    assert_eq!(db.queries.len(), 1);
+    let query = &db.queries[0];
+    assert!(query.contains(
+        "SELECT DISTINCT ON (run_id) run_id, seq FROM brokkr_events ORDER BY run_id, seq ASC"
+    ));
+    assert!(query.ends_with("ORDER BY run_id, seq"));
+    assert!(query.contains(&crate::schema::terminal_predicate()));
+    db.events.get_mut(&("open".into(), 1)).unwrap().4 = "{".into();
+    drop(db);
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Unparsed { seq: 1, .. })
+    ));
+}
+
+#[test]
+fn pg_active_runs_find_start_when_both_derived_types_lie() {
+    let (srv, store) = active_run_fixture();
+    let key = ("open".into(), 1);
+    let mut db = srv.db.lock().unwrap();
+    db.events.get_mut(&key).unwrap().0 = "phase/entered".into();
+    db.events_jsonb
+        .insert(key, Some(json!({"type": "phase/entered"}).to_string()));
+    drop(db);
+    assert_eq!(store.list_active_run_ids().unwrap(), ["open"]);
+}
+
+#[test]
+fn pg_active_runs_preserve_database_order() {
+    let (srv, store) = active_run_fixture();
+    let journal = Journal::new(&store, &store, &store).unwrap();
+    journal
+        .start_run(
+            "alpha",
+            &sample_manifest("active"),
+            new_event(
+                EventType::RunStarted,
+                json!({"manifest": sample_manifest("active")}),
+                "2026-11-27T10:00:00Z",
+            ),
+        )
+        .unwrap();
+    srv.db.lock().unwrap().run_collation = crate::test_support::RunCollation::ReverseByteOrder;
+    assert_eq!(
+        store.list_run_ids().unwrap(),
+        ["stopped", "open", "done", "bare", "alpha"]
+    );
+    assert_eq!(store.list_active_run_ids().unwrap(), ["open", "alpha"]);
+}
+
+fn append_stored_terminal(srv: &MockPgServer, run: &str) {
+    let mut db = srv.db.lock().unwrap();
+    let terminal = sealed_env(
+        run,
+        3,
+        &db.events[&(run.into(), 2)].1,
+        EventType::RunCompleted,
+        json!({"summary": "end"}),
+        "2026-11-27T10:00:02Z",
+    );
+    insert_stored_event(&mut db, &terminal);
+}
+
+fn missing_start_fixture() -> (MockPgServer, PgStore) {
+    // A null JSONB envelope would also qualify under the terminal predicate.
+    let (srv, store) = active_run_fixture_with_phase("implement");
+    srv.db
+        .lock()
+        .unwrap()
+        .events
+        .remove(&("open".into(), 1))
+        .unwrap();
+    (srv, store)
+}
+
+fn assert_missing_start(store: &PgStore) {
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::SeqGap {
+            seq: 2,
+            expected: 1
+        }))
+    ));
+}
+
+#[test]
+fn pg_active_runs_refuse_lone_second_row() {
+    let (_srv, store) = missing_start_fixture();
+    assert_missing_start(&store);
+}
+
+#[test]
+fn pg_active_runs_refuse_missing_start_before_terminal() {
+    let (srv, store) = missing_start_fixture();
+    append_stored_terminal(&srv, "open");
+    assert_missing_start(&store);
+}
+
+#[test]
+fn pg_active_runs_keep_live_run_before_two_linked_terminals() {
+    let (srv, store) = active_run_fixture();
+    append_stored_terminal(&srv, "stopped");
+    assert_eq!(store.list_active_run_ids().unwrap(), ["open"]);
+    srv.db
+        .lock()
+        .unwrap()
+        .events
+        .remove(&("stopped".into(), 2))
+        .unwrap();
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::BrokenChain {
+            seq: 3,
+            prev_seq: 2
+        }))
+    ));
+}
+
+#[test]
+fn pg_active_runs_require_genesis_predecessor() {
+    let (srv, store) = active_run_fixture();
+    {
+        let mut db = srv.db.lock().unwrap();
+        let row = db.events.get_mut(&("open".into(), 1)).unwrap();
+        let mut start: EventEnvelope = serde_json::from_str(&row.4).unwrap();
+        start.previous_hash = start.event_hash.clone();
+        let start = start.sealed();
+        row.1 = start.event_hash.clone();
+        row.4 = serde_json::to_string(&start).unwrap();
+    }
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::BrokenChain {
+            seq: 1,
+            prev_seq: 0
+        }))
+    ));
+}
+
+#[test]
+fn pg_active_runs_refuse_unsealed_terminal_candidates() {
+    let (srv, store) = active_run_fixture();
+    let key = ("done".to_owned(), 2);
+    let terminal: EventEnvelope =
+        serde_json::from_str(&srv.db.lock().unwrap().events[&key].4).unwrap();
+    let missing = ("done".to_owned(), 1);
+    let first = srv.db.lock().unwrap().events.remove(&missing).unwrap();
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::SeqGap {
+            seq: 2,
+            expected: 1
+        }))
+    ));
+    srv.db.lock().unwrap().events.insert(missing, first);
+
+    let mut broken = terminal.clone();
+    broken.previous_hash = brokkr_core::canonical::ZERO_HASH.into();
+    let mut bad_hash = terminal.clone();
+    bad_hash.event_hash = "tampered".into();
+    let mut foreign = terminal.clone();
+    foreign.run_id = "open".into();
+    let mut gap = terminal.clone();
+    gap.seq = 3;
+    let mut wrong_schema = terminal.clone();
+    wrong_schema.event_schema_version = 2;
+
+    for (event, sql_hash, expected) in [
+        (
+            broken.sealed(),
+            None,
+            ChainError::BrokenChain {
+                seq: 2,
+                prev_seq: 1,
+            },
+        ),
+        (bad_hash, None, ChainError::BadHash { seq: 2 }),
+        (
+            terminal,
+            Some("wrong SQL hash"),
+            ChainError::BadHash { seq: 2 },
+        ),
+        (foreign.sealed(), None, ChainError::ForeignRun { seq: 2 }),
+        (
+            gap.sealed(),
+            None,
+            ChainError::SeqGap {
+                seq: 3,
+                expected: 2,
+            },
+        ),
+        (
+            wrong_schema.sealed(),
+            None,
+            ChainError::BadSchemaVersion { seq: 2, found: 2 },
+        ),
+    ] {
+        {
+            let mut db = srv.db.lock().unwrap();
+            let row = db.events.get_mut(&key).unwrap();
+            row.1 = sql_hash.unwrap_or(&event.event_hash).into();
+            row.4 = serde_json::to_string(&event).unwrap();
+        }
+        let err = store.list_active_run_ids().unwrap_err();
+        assert!(
+            matches!(err, StoreError::Chain(ref actual) if *actual == expected),
+            "{err:?}"
+        );
+    }
+    let mut db = srv.db.lock().unwrap();
+    let row = db.events.remove(&key).unwrap();
+    db.events.insert(("done".into(), 0), row);
+    drop(db);
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::SeqGap {
+            seq: 0,
+            expected: 1
+        }))
+    ));
+}
+
 #[test]
 fn pg_first_run_started_returns_none_when_run_has_no_run_started() {
     let (_srv, store) = start_mock_pg();
@@ -447,6 +732,12 @@ fn pg_first_run_started_returns_none_when_run_has_no_run_started() {
             ),
         )
         .unwrap();
+    assert!(matches!(
+        store.list_active_run_ids(),
+        Err(StoreError::Import(err)) if matches!(*err, brokkr_store::ImportError::Verify(
+            brokkr_store::VerifyError::Fold(brokkr_core::FoldError::FirstEventNotRunStarted { seq: 1 })
+        ))
+    ));
     let err3 = journal
         .append_event(
             "pg-s3",
@@ -526,12 +817,13 @@ fn pg_late_start_filters_candidates_and_checks_prior_records() {
         let stream_queries: Vec<_> = db.queries[before..]
             .iter()
             .filter(|query| {
-                query.starts_with("SELECT seq, event_hash, envelope_json FROM brokkr_events")
+                query.starts_with("SELECT seq, event_hash, envelope_json")
+                    || query.starts_with("SELECT run_id, seq, event_hash, envelope_json")
             })
             .collect();
         assert_eq!(
             stream_queries,
-            [&format!("SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 AND ({SEAT_PROBE_PREDICATE}) ORDER BY seq ASC")]
+            [&format!("SELECT run_id, seq, event_hash, envelope_json, (SELECT p.event_hash FROM brokkr_events p WHERE p.run_id = e.run_id AND p.seq = e.seq - 1) FROM brokkr_events e WHERE run_id = $1 AND ({SEAT_PROBE_PREDICATE}) ORDER BY seq ASC")]
         );
         drop(db);
         if damaged {

@@ -67,7 +67,7 @@ impl ExportLimits {
     };
 }
 use crate::drivers::kept_rejoin::{
-    checked_decline, checked_retraction, masks, publish_decline, settle_launch, Decline,
+    checked_decline, checked_retraction, masks, settle_launch, Decline,
 };
 use crate::drivers::opencode::launch::{LaunchError, Store, INVOCATION_FLAGS, REJOIN};
 use crate::drivers::{ArgvBuilder, LaunchContext};
@@ -112,17 +112,11 @@ impl TurnProof {
                 version: observed.ok(),
             },
             Some(id) => match observed {
-                Err(reason) => {
-                    plan.decline_rejoin(ctx.bin, reason)?;
-                    TurnMode::Cold { version: None }
-                }
+                Err(reason) => replacement(plan, ctx, reason, None)?,
                 Ok(version) => match preflight(plan, ctx, &id, attempt_deadline) {
                     Ok(before) => prepare_warm(plan, ctx, &id, version, before)?,
                     Err(error) if is_preflight_decline(&error) => {
-                        plan.decline_rejoin(ctx.bin, Decline::instance_changed(error))?;
-                        TurnMode::Cold {
-                            version: Some(version),
-                        }
+                        replacement(plan, ctx, Decline::instance_changed(error), Some(version))?
                     }
                     Err(error) => return Err(error),
                 },
@@ -185,12 +179,7 @@ impl TurnProof {
                     }
                     WarmExport::Declined(mismatch) => {
                         let decline = Decline::instance_changed(mismatch.error());
-                        decline_after_turn(
-                            &rejoin.retraction,
-                            &decline,
-                            &ctx.secrets.current(),
-                            emit,
-                        )?;
+                        decline_after_turn(&rejoin.retraction, &decline, &ctx.secrets, emit)?;
                         Err(post_turn_result_error(result_path(ctx.input), mismatch))
                     }
                 }
@@ -230,19 +219,28 @@ fn prepare_warm(
         &bindings,
         TurnError::MaskedAddress,
     );
+    drop(bindings);
     match (retraction, decline_ok) {
         (Ok(retraction), Ok(_)) => Ok(TurnMode::Warm(Box::new(RejoinProof {
             version,
             before,
             retraction,
         }))),
-        _ => {
-            plan.decline_rejoin(ctx.bin, Decline::Restrictions)?;
-            Ok(TurnMode::Cold {
-                version: Some(version),
-            })
-        }
+        _ => replacement(plan, ctx, Decline::Restrictions, Some(version)),
     }
+}
+
+fn replacement(
+    plan: &mut Plan,
+    ctx: &LaunchContext<'_>,
+    reason: Decline,
+    version: Option<String>,
+) -> Result<TurnMode, TurnError> {
+    // Learn rotations and refuse corruption from the last probe or export
+    // before replacing the watch on a kept Ultra database.
+    ctx.secrets.verify_staged()?;
+    plan.decline_rejoin(ctx, reason)?;
+    Ok(TurnMode::Cold { version })
 }
 
 fn is_preflight_decline(error: &TurnError) -> bool {
@@ -261,19 +259,12 @@ fn is_preflight_decline(error: &TurnError) -> bool {
 fn decline_after_turn(
     retraction: &Emitted,
     decline: &Decline,
-    bindings: &[secret::BoundSecret],
+    secrets: &crate::drivers::secret_mask::AttemptSecrets,
     emit: &mut dyn FnMut(&Emitted),
 ) -> Result<(), TurnError> {
-    eprintln!("{}", decline_diagnostic(decline, bindings));
+    eprintln!("{}", decline_diagnostic(decline, &secrets.current()));
     emit(retraction);
-    publish_decline(
-        AdapterKind::Opencode,
-        OPENCODE_TRANSCRIPT_KIND,
-        Some(decline),
-        bindings,
-        emit,
-        TurnError::MaskedAddress,
-    )
+    super::emit_decline(secrets, decline, emit)
 }
 
 pub(super) fn preflight(
@@ -395,7 +386,7 @@ fn export_bytes_with(
         command: &argv,
         workdir: &plan.directory,
         env: &plan.env,
-        bindings: &ctx.secrets.current(),
+        bindings: &ctx.secrets.verified_bindings()?,
     })?;
     let mut stdout = child.stdout.take().expect("piped");
     let read = read_bounded_pipe(&mut stdout, deadline, limits.output_cap);

@@ -3284,29 +3284,25 @@ fn the_wire_version_moves() {
     assert_eq!(json["boundary"]["text"], "");
 }
 
-/// The adjective: `harness` and `open` under a gate are unboxed; the
-/// three boxes render their word alone; a work-class seat under
+/// Only the three local boxes can attest a gate (decision 0186). The
+/// boxes render their word alone; a work-class seat under
 /// `harness` is not unboxed because no gate stood there; and a run
 /// whose boxed sites disagree names every word.
 #[test]
-fn a_run_is_unboxed_exactly_when_a_gate_stood_under_harness_or_open() {
+fn a_run_is_unboxed_when_a_gate_had_no_local_box() {
     let text_of = |word: &str, gate: bool| {
-        let view = run_view(
-            &boxed_journal(
-                boxed_manifest(),
-                json!([entry(None, word, gate)]),
-                Some(word),
-            ),
-            None,
-        );
+        let entries = json!([entry(None, word, gate)]);
+        let events = boxed_journal(boxed_manifest(), entries, Some(word));
+        let view = run_view(&events, None);
         (view.boundary.text, view.boundary.unboxed)
     };
-    assert_eq!(text_of("harness", true), ("harness · unboxed".into(), true));
-    assert_eq!(text_of("open", true), ("open · unboxed".into(), true));
-    assert_eq!(text_of("namespace", true), ("namespace".into(), false));
-    assert_eq!(text_of("seatbelt", true), ("seatbelt".into(), false));
-    assert_eq!(text_of("container", true), ("container".into(), false));
-    assert_eq!(text_of("harness", false), ("harness".into(), false));
+    for word in ["harness", "open", "microvm"] {
+        assert_eq!(text_of(word, true), (format!("{word} · unboxed"), true));
+        assert_eq!(text_of(word, false), (word.into(), false));
+    }
+    for word in ["namespace", "seatbelt", "container"] {
+        assert_eq!(text_of(word, true), (word.into(), false));
+    }
 
     // Two attempts, two words: the gate stood under `open` on the second.
     let mut events = boxed_journal(

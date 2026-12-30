@@ -190,8 +190,12 @@ fn owned_sqlite_ports_and_by_ref_serve_coordination_hold_claim_reclaim_and_link(
         }
     );
 
-    // Cover &T forwarding for Slice 2B CoordinationStore methods via SqlitePorts.
-    let ref_store = Store::open(&dir.path().join("ref.db")).unwrap();
+    check_borrowed_ports(dir.path());
+}
+
+fn check_borrowed_ports(root: &std::path::Path) {
+    let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    let ref_store = Store::open(&root.join("ref.db")).unwrap();
     let ports = SqlitePorts::new(&ref_store);
     let r: &SqlitePorts<'_> = &ports;
     let g = CoordinationStore::dispatch_hold(&r, 3333).unwrap();
@@ -226,6 +230,21 @@ fn owned_sqlite_ports_and_by_ref_serve_coordination_hold_claim_reclaim_and_link(
     ));
     EventLog::create_run(&r, "r-ref", &sample_manifest("ref")).unwrap();
     CoordinationStore::queue_link_port(&r, eid, "w-ref", g, "r-ref", "link").unwrap();
+    assert!(EventLog::subscriber(&r).is_some());
+    let boxed_ports: Box<SqlitePorts<'_>> = Box::new(SqlitePorts::new(&ref_store));
+    assert!(EventLog::subscriber(&boxed_ports).is_some());
+    assert_eq!(
+        EventLog::list_active_run_ids(&r).unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        EventLog::find_run_by_claim_lease(&r, "1:w-ref").unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        CoordinationStore::list_active_queue(&r).unwrap(),
+        [ports.queue_entry(eid).unwrap()]
+    );
     assert_eq!(
         CoordinationStore::apply_cooldowns(&r, "r-ref", &[]).unwrap(),
         0
@@ -456,6 +475,71 @@ fn phase_event<'a>(phase: &str, cause: &'a str, ts: &'a str) -> NewEvent<'a> {
         attempt_id: None,
         ts,
     }
+}
+
+#[test]
+fn owned_pair_advances_a_cached_run_without_displacing_the_store_run() {
+    let dir = tempdir().unwrap();
+    let mut owned = OwnedSqlitePorts::new(Store::open(&dir.path().join("pair.db")).unwrap());
+    let start = |owned: &mut OwnedSqlitePorts, run: &str| {
+        let m = sample_manifest(run);
+        let first = owned
+            .store_mut()
+            .start_run(run, run, "test-recipe", &m, started_payload(run, &m), None)
+            .unwrap();
+        owned.carry(Account::whole(run, std::slice::from_ref(&first)));
+        first
+    };
+    let run = "cached";
+    let first = start(&mut owned, run);
+    let other = start(&mut owned, "other");
+    let ts = "2026-12-06T00:00:02Z";
+    let command = super::sealed_event(
+        run,
+        2,
+        EventType::OperatorCommanded,
+        json!({"command_id":"retry","command":"retry","operator":"member","args":{"members":["b"]}}),
+        &first.event_hash,
+        ts,
+    );
+    let disposition = super::sealed_event(
+        run,
+        3,
+        EventType::OperatorRejected,
+        json!({"command_id":"retry","operator":"member","reason":"lost_fence"}),
+        &command.event_hash,
+        ts,
+    );
+    let pair = [command, disposition];
+    owned
+        .append_pair_if_head(run, (1, &first.event_hash), &pair)
+        .unwrap();
+    assert_eq!(
+        owned
+            .store()
+            .carried
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .account
+            .head(),
+        (1, other.event_hash.as_str())
+    );
+    assert!(every_run_reads_as_its_fold(owned.store()).is_empty());
+
+    // Only the cache can serve the next append without reloading the run.
+    let _ = crate::ports::sqlite::take_full_local_loads();
+    let next = owned
+        .journal()
+        .append_if_head(
+            run,
+            (3, &pair[1].event_hash),
+            phase_event("work", &pair[1].event_id, "2026-12-06T00:00:03Z"),
+        )
+        .unwrap();
+    assert_eq!(next.seq, 4);
+    assert_eq!(crate::ports::sqlite::take_full_local_loads(), 0);
+    assert!(every_run_reads_as_its_fold(owned.store()).is_empty());
 }
 
 #[test]

@@ -676,79 +676,51 @@ fn hands_serve_refuses_decoded_documents_without_disclosing_decoded_text() {
 /// decoded strings from both `Display` and `Debug`.
 #[test]
 fn spec_refusal_kind_drops_decoded_fields_for_every_variant() {
+    use BindRefusal as B;
+    use BindRefusalKind as BK;
+    use SpecRefusal as S;
+    use SpecRefusalKind as SK;
     let marker = "SECRET_SPEC_MARKER_1277";
+    let m = || marker.to_string();
     let cases = [
+        (S::UnknownKind { kind: m() }, SK::UnknownKind, "UnknownKind"),
         (
-            SpecRefusal::UnknownKind {
-                kind: marker.to_string(),
-            },
-            SpecRefusalKind::UnknownKind,
-            "UnknownKind",
-        ),
-        (
-            SpecRefusal::NotKindOrObject {
-                got: marker.to_string(),
-            },
-            SpecRefusalKind::NotKindOrObject,
+            S::NotKindOrObject { got: m() },
+            SK::NotKindOrObject,
             "NotKindOrObject",
         ),
-        (SpecRefusal::Boundary, SpecRefusalKind::Boundary, "Boundary"),
+        (S::Boundary, SK::Boundary, "Boundary"),
+        (S::UnknownKey { key: m() }, SK::UnknownKey, "UnknownKey"),
+        (S::Kind, SK::Kind, "Kind"),
+        (S::MaxCpus { got: m() }, SK::MaxCpus, "MaxCpus"),
+        (S::EgressNetwork, SK::Egress, "Egress"),
+        (S::Egress { cause: m() }, SK::Egress, "Egress"),
+        (S::Network { got: m() }, SK::Network, "Network"),
+        (S::BindsNotArray, SK::BindsNotArray, "BindsNotArray"),
         (
-            SpecRefusal::UnknownKey {
-                key: marker.to_string(),
-            },
-            SpecRefusalKind::UnknownKey,
-            "UnknownKey",
-        ),
-        (SpecRefusal::Kind, SpecRefusalKind::Kind, "Kind"),
-        (
-            SpecRefusal::Network {
-                got: marker.to_string(),
-            },
-            SpecRefusalKind::Network,
-            "Network",
-        ),
-        (
-            SpecRefusal::BindsNotArray,
-            SpecRefusalKind::BindsNotArray,
-            "BindsNotArray",
-        ),
-        (
-            SpecRefusal::Bind(BindRefusal::NotObject),
-            SpecRefusalKind::Bind(BindRefusalKind::NotObject),
+            S::Bind(B::NotObject),
+            SK::Bind(BK::NotObject),
             "Bind::NotObject",
         ),
         (
-            SpecRefusal::Bind(BindRefusal::UnknownKey {
-                key: marker.to_string(),
-            }),
-            SpecRefusalKind::Bind(BindRefusalKind::UnknownKey),
+            S::Bind(B::UnknownKey { key: m() }),
+            SK::Bind(BK::UnknownKey),
             "Bind::UnknownKey",
         ),
+        (S::Bind(B::NoPath), SK::Bind(BK::NoPath), "Bind::NoPath"),
         (
-            SpecRefusal::Bind(BindRefusal::NoPath),
-            SpecRefusalKind::Bind(BindRefusalKind::NoPath),
-            "Bind::NoPath",
-        ),
-        (
-            SpecRefusal::Bind(BindRefusal::Mode {
-                path: marker.to_string(),
-            }),
-            SpecRefusalKind::Bind(BindRefusalKind::Mode),
+            S::Bind(B::Mode { path: m() }),
+            SK::Bind(BK::Mode),
             "Bind::Mode",
         ),
         (
-            SpecRefusal::Bind(BindRefusal::MaskNotArray {
-                path: marker.to_string(),
-            }),
-            SpecRefusalKind::Bind(BindRefusalKind::MaskNotArray),
+            S::Bind(B::MaskNotArray { path: m() }),
+            SK::Bind(BK::MaskNotArray),
             "Bind::MaskNotArray",
         ),
         (
-            SpecRefusal::Bind(BindRefusal::MaskName {
-                path: marker.to_string(),
-            }),
-            SpecRefusalKind::Bind(BindRefusalKind::MaskName),
+            S::Bind(B::MaskName { path: m() }),
+            SK::Bind(BK::MaskName),
             "Bind::MaskName",
         ),
     ];
@@ -1257,6 +1229,7 @@ fn spec_duplicate_cases() -> Vec<(&'static str, &'static str, HandsSpec)> {
         network,
         binds,
         max_cpus: None,
+        egress: None,
     };
     vec![
         (
@@ -1295,6 +1268,16 @@ fn spec_duplicate_cases() -> Vec<(&'static str, &'static str, HandsSpec)> {
 fn spec_refusal_cases() -> Vec<(&'static str, &'static str, RefusalClass)> {
     use serde_json::error::Category;
     vec![
+        (
+            "duplicate nested egress field",
+            r#"{"kind":"workspace","egress":{"rules":[],"rules":[]}}"#,
+            RefusalClass::SpecJson(Category::Data),
+        ),
+        (
+            "network with egress",
+            r#"{"kind":"workspace","network":true,"egress":{"rules":[]}}"#,
+            RefusalClass::Spec(SpecRefusalKind::Egress),
+        ),
         (
             "unknown top member",
             r#"{"kind":"workspace","extra":1}"#,
@@ -1366,6 +1349,7 @@ fn assert_spec_spelling_parity() {
             mask: vec!["secret".to_string()],
         }],
         max_cpus: None,
+        egress: None,
     };
     let mut cases: Vec<(&str, &str, Result<HandsSpec, RefusalClass>)> = vec![
         ("bare workspace", r#""workspace""#, Ok(HandsSpec::default())),
@@ -1432,6 +1416,7 @@ fn hands_serve_cli_parses_protocol_serve_args_and_exported_options() {
             mask: vec!["credentials.toml".to_string()],
         }],
         max_cpus: None,
+        egress: None,
     };
     let sealed: Sealed = serde_json::from_str(&reach(work)).unwrap();
 

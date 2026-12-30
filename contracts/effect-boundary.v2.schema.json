@@ -1,0 +1,107 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://feedback-loop.ai/forge/contracts/effect-boundary.v2.json",
+  "title": "Forge effect boundary v2 (an additive payload extension at event_schema 1)",
+  "description": "Decision 0186 adds the optional microvm boundary to v1.",
+  "type": "object",
+  "properties": {
+    "microvm": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "cleanup",
+        "snapshot",
+        "suspend",
+        "published"
+      ],
+      "properties": {
+        "cleanup": {
+          "enum": [
+            "VERIFIED",
+            "UNVERIFIED"
+          ]
+        },
+        "snapshot": {
+          "const": "SKIPPED"
+        },
+        "suspend": {
+          "const": "SKIPPED"
+        },
+        "published": {
+          "anyOf": [
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "patch",
+                "artifacts"
+              ],
+              "properties": {
+                "patch": {
+                  "anyOf": [
+                    {
+                      "type": "string",
+                      "pattern": "^[0-9a-f]{64}$"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "artifacts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "if": {
+        "properties": {
+          "cleanup": {
+            "const": "UNVERIFIED"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "published": {
+            "type": "null"
+          }
+        }
+      },
+      "description": "Host-only evidence beside the seat checkpoint on effect/checkpointed. Published bytes are referenced by SHA-256."
+    },
+    "boundary": {
+      "type": "array",
+      "description": "Present on effect/started ONLY when at least one invocation site of this attempt declares hands. A LIST keyed by invocation site with the same member tags effect-provenance.v1 uses, built from the same traversal, one entry per site of the attempt whether or not that site has hands.",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["member", "boundary", "gate"],
+        "additionalProperties": false,
+        "properties": {
+          "member": {
+            "type": ["string", "null"],
+            "description": "The invocation-site tag the engine already uses for checkpoints and provenance: null for a single seat, '<member>' for a panel member, '<step>' for a sequence step, '<step>:<member>' for a member inside a step panel."
+          },
+          "boundary": {
+            "enum": ["namespace", "seatbelt", "container", "microvm", "harness", "open", "not applicable"],
+            "description": "The realm's word for a site with hands (decision 0046 ruling 1); decision 0031's sentinel for a site without."
+          },
+          "gate": {
+            "type": "boolean",
+            "description": "Whether the site is gate class (decision 0021), read where the compiler keeps it. A run is rendered unboxed exactly when an entry has gate true and a word of harness or open."
+          }
+        }
+      }
+    }
+  }
+}

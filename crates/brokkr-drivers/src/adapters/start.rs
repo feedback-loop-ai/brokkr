@@ -234,7 +234,14 @@ pub(crate) fn serve_io(
     input: impl std::io::BufRead,
     output: impl std::io::Write,
 ) -> std::io::Result<()> {
-    super::serve_with(kind, extra, input, output, super::tests::unconfined)
+    super::serve_with(
+        &crate::DriverServices::default(),
+        kind,
+        extra,
+        input,
+        output,
+        super::tests::unconfined,
+    )
 }
 
 /// [`super::run_seat_with`] over a start not yet read, as the suites drive it.
@@ -270,8 +277,27 @@ pub(crate) fn run_seat_unread(
     session: Option<&str>,
     send: &mut impl FnMut(crate::Body),
 ) -> bool {
+    run_seat_unread_with(
+        &crate::DriverServices::default(),
+        kind,
+        extra,
+        start,
+        session,
+        send,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn run_seat_unread_with(
+    services: &crate::DriverServices,
+    kind: AdapterKind,
+    extra: &[String],
+    start: &Value,
+    session: Option<&str>,
+    send: &mut impl FnMut(crate::Body),
+) -> bool {
     match SeatStart::read(start) {
-        Ok(start) => super::run_seat(kind, extra, start, session, send),
+        Ok(start) => super::run_seat(services, kind, extra, start, session, send),
         Err(unstarted) => {
             unstarted.refused(send);
             true
@@ -323,14 +349,3 @@ fn session(
 
 #[cfg(test)]
 pub(super) mod tests;
-
-#[cfg(test)]
-impl<'a> super::Pinned<'a> {
-    pub(super) fn of(binary: &'a str, extra: &'a [String]) -> Self {
-        Self {
-            binary,
-            extra,
-            idempotency_key: None,
-        }
-    }
-}

@@ -406,7 +406,7 @@ pub(super) fn load_verified_tip(
         return Ok(None);
     };
     let events_path = run_dir.join(EVENTS_FILE);
-    let mut events_file = open_regular_at(run_dir_fd, EVENTS_FILE, &events_path, posix::O_RDONLY)?;
+    let mut events_file = super::open_events_at(run_dir_fd, &events_path)?;
     let file_len = events_file.metadata()?.len();
     if tip.events_len != file_len {
         return Ok(None);

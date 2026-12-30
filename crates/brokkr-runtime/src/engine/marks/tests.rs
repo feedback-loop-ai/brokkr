@@ -53,7 +53,7 @@ fn only_a_boxed_site_with_hands_carries_its_access() {
             Boundary::Namespace | Boundary::Seatbelt | Boundary::Container => {
                 [Some(json!("read-only")), Some(json!("writes"))]
             }
-            Boundary::Harness | Boundary::Open => [None, None],
+            Boundary::MicroVm | Boundary::Harness | Boundary::Open => [None, None],
         };
         let marked = [mark(&engine, true), mark(&engine, false)];
         assert_eq!(marked, expected, "{boundary}");

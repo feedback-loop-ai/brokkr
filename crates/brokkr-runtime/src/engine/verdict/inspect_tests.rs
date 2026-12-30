@@ -435,7 +435,7 @@ fn held_back(dir: &std::path::Path, engine: Engine) -> Engine {
     drop(raw);
     let store = brokkr_store::Store::open(&db).unwrap();
     let mut engine = Engine::resume(store, bundle, &run_id, Some(dir.join("work"))).unwrap();
-    engine.held_outcome = Some(crate::engine::checkpoints::HeldOutcome {
+    engine.attempt.held_outcome = Some(crate::engine::contention::HeldOutcome {
         event_type: EventType::EffectFailed,
         payload,
         attempt_id: failed.attempt_id.clone(),

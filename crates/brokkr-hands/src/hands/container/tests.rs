@@ -452,6 +452,7 @@ fn validate_container_hands_fails_closed_for_unverified_host_binds_and_exposed_s
             mask: vec!["credentials.toml".into()],
         }],
         max_cpus: None,
+        egress: None,
     };
 
     let net_ok_policy = ContainerHandsPolicy {
@@ -555,8 +556,22 @@ fn validate_container_hands_requires_explicit_network_isolated_for_offline_seats
         network: true,
         binds: Vec::new(),
         max_cpus: None,
+        egress: None,
     };
 
+    let proxied = HandsSpec::parse(&serde_json::json!({
+        "kind":"workspace", "egress":{"rules":[]}
+    }))
+    .unwrap();
+    assert_eq!(
+        validate_container_hands_in(
+            &proxied,
+            &empty_sealed,
+            ContainerHandsPolicy::default(),
+            true
+        ),
+        Err(ContainerHandsError::Egress)
+    );
     // Detecting an outer container does NOT prove network isolation for network: false.
     assert_eq!(
         validate_container_hands_in(

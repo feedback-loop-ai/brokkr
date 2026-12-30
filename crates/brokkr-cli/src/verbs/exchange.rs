@@ -14,6 +14,8 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::cli_args::{AnchorArgs, BridgeArgs, ExportArgs, ImportArgs, VerifyRunArgs};
+use crate::store_target::journal::{open_port_journal, resolve_run_backend, RunBackend};
+use crate::store_target::read::Source;
 use crate::{journal_of, open_journal, render, selector, summarize, Access, Exit};
 
 /// `brokkr journal anchor`: plant the journal head in refs/forge/<run>, or verify
@@ -46,26 +48,47 @@ pub(crate) fn export(
     ExportArgs {
         run,
         out,
-        realms,
-        db,
+        target,
         redact,
     }: ExportArgs,
 ) -> Result<ExitCode> {
-    let db = journal_of(workspace, realms, db)?;
-    let store = open_journal(&db, Access::Read)?;
-    let run = selector::resolve_run(&store, &run)?;
-    std::fs::create_dir_all(&out)?;
-    let ndjson = store.export_ndjson(&run)?;
-    let manifest = store.manifest(&run)?;
+    let (run, ndjson, manifest) = match target.read(workspace)? {
+        Source::Sqlite(journal) => {
+            let db = journal_of(workspace, journal.realms, journal.db)?;
+            let store = open_journal(&db, Access::Read)?;
+            let id = selector::resolve_run(&store, &run)?;
+            let text = store.export_ndjson(&id)?;
+            let manifest = store.manifest(&id)?;
+            (id, text, manifest)
+        }
+        Source::Port(port) => {
+            let (id, events) = port.selected(&run)?;
+            brokkr_store::admit_run_id(&id)?;
+            let text = brokkr_store::ports::export_canonical_ndjson(&events)?;
+            let manifest = port.manifest(&id)?;
+            (id, text, manifest)
+        }
+    };
+    write_export(&out, &run, &ndjson, &manifest, redact)
+}
+
+fn write_export(
+    out: &Path,
+    run: &str,
+    ndjson: &str,
+    manifest: &Value,
+    redact: bool,
+) -> Result<ExitCode> {
+    std::fs::create_dir_all(out)?;
     let journal_path = out.join(format!("{run}.ndjson"));
-    std::fs::write(&journal_path, &ndjson)?;
+    std::fs::write(&journal_path, ndjson)?;
     std::fs::write(
         out.join(format!("{run}.manifest.json")),
-        serde_json::to_string_pretty(&manifest)?,
+        serde_json::to_string_pretty(manifest)?,
     )?;
     eprintln!("exported {}", journal_path.display());
     if redact {
-        export_redacted(&out, &run, &ndjson, &manifest)?;
+        export_redacted(out, run, ndjson, manifest)?;
     }
     Ok(Exit::Completed.into())
 }
@@ -123,9 +146,17 @@ fn export_redacted(out: &Path, run: &str, ndjson: &str, manifest: &Value) -> Res
 /// `brokkr journal import`: adopt an exported run byte-identically.
 pub(crate) fn import(
     workspace: &Path,
-    ImportArgs { from, realms, db }: ImportArgs,
+    ImportArgs { from, target }: ImportArgs,
 ) -> Result<ExitCode> {
-    let db = journal_of(workspace, realms, db)?;
+    let crate::JournalArgs { realms, db } = target.journal;
+    crate::validate_realms(workspace, realms.as_deref())?;
+    let backend = resolve_run_backend(
+        workspace,
+        target.store.as_deref(),
+        db,
+        realms.is_some(),
+        target.secrets_file.as_deref(),
+    )?;
     // The sidecar is required, not optional: it is where an
     // export declares itself redacted, and an import that
     // shrugged at a missing manifest would accept exactly the
@@ -134,10 +165,25 @@ pub(crate) fn import(
     let ndjson = std::fs::read_to_string(&from).context(format!("reading {}", from.display()))?;
     let raw = std::fs::read_to_string(&manifest_path)
         .context(format!("reading {}", manifest_path.display()))?;
-    let manifest: Value =
+    let manifest: brokkr_store::ImportSidecar =
         serde_json::from_str(&raw).context(format!("parsing {}", manifest_path.display()))?;
-    let mut store = open_journal(&db, Access::Append)?;
-    let adoption = store.import_run(&ndjson, &manifest, &from)?;
+    let (adoption, destination) = match backend {
+        RunBackend::Sqlite(db) => {
+            let db = journal_of(workspace, realms, db)?;
+            let mut store = open_journal(&db, Access::Append)?;
+            (
+                store.import_run(&ndjson, &manifest, &from)?,
+                db.display().to_string(),
+            )
+        }
+        RunBackend::Port(port) => {
+            let (journal, _) = open_port_journal(&port)?;
+            (
+                journal.import_run(&ndjson, &manifest, &from)?,
+                port.display_flag(),
+            )
+        }
+    };
     println!("{}", serde_json::to_string_pretty(&adopted(&adoption))?);
     // `import_run`'s run_id gate already refuses anything a
     // terminal could not print plainly, so this is belt over
@@ -148,7 +194,7 @@ pub(crate) fn import(
     eprintln!(
         "imported {} into {} ({} events)",
         render::Safe::new(&adoption.run_id).as_str(),
-        db.display(),
+        render::Safe::new(&destination).as_str(),
         adoption.events
     );
     Ok(Exit::Completed.into())
@@ -181,11 +227,27 @@ fn adopted(adoption: &Adoption) -> Adopted<'_> {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("supply either a journal file or --db, and use --key-id only with --verify-key on a file")]
+struct InvalidVerification;
+
 /// `brokkr journal verify`: verify an exported `<run>.ndjson` journal's
 /// chain, envelopes and fold, or with `--db` verify a standalone SQLite
 /// journal read-only (SQLite `PRAGMA integrity_check`, every run's envelopes,
 /// hash chain, SQL row identity, and projections; #1000).
-pub(crate) fn verify_run(VerifyRunArgs { file, db }: VerifyRunArgs) -> Result<ExitCode> {
+pub(crate) fn verify_run(args: VerifyRunArgs) -> Result<ExitCode> {
+    let VerifyRunArgs {
+        file,
+        db,
+        verify_key,
+        key_id,
+    } = args;
+    if (file.is_some() && db.is_some())
+        || (db.is_some() && verify_key.is_some())
+        || (key_id.is_some() && verify_key.is_none())
+    {
+        return Err(InvalidVerification.into());
+    }
     if let Some(db) = db {
         let (runs, events) = brokkr_store::backup::verify_journal_file(&db)?;
         println!(
@@ -194,12 +256,18 @@ pub(crate) fn verify_run(VerifyRunArgs { file, db }: VerifyRunArgs) -> Result<Ex
         );
         return Ok(Exit::Completed.into());
     }
-    let file = file.expect("clap requires either <file> or --db");
+    let file = file.ok_or(InvalidVerification)?;
     let ndjson = std::fs::read_to_string(&file).context(format!("reading {}", file.display()))?;
     let (events, state) = brokkr_store::verified_events(&ndjson)?;
+    let trusted = verify_key
+        .as_deref()
+        .map(|key| {
+            super::receipt::authenticate(&file, &ndjson, &events, &state, key, key_id.as_deref())
+        })
+        .transpose()?;
     println!(
         "{}",
-        serde_json::to_string_pretty(&verified(&state, &events))?
+        serde_json::to_string_pretty(&verified(&state, &events, trusted))?
     );
     Ok(Exit::Completed.into())
 }
@@ -209,12 +277,21 @@ pub(crate) fn verify_run(VerifyRunArgs { file, db }: VerifyRunArgs) -> Result<Ex
 #[derive(Serialize)]
 struct Verified {
     chain: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    key_id: Option<String>,
     state: Value,
+    verification: &'static str,
 }
 
-fn verified(state: &RunState, events: &[EventEnvelope]) -> Verified {
+fn verified(state: &RunState, events: &[EventEnvelope], key_id: Option<String>) -> Verified {
     Verified {
         chain: "verified",
+        verification: if key_id.is_some() {
+            "authenticated"
+        } else {
+            "integrity-only"
+        },
+        key_id,
         state: summarize(state, events),
     }
 }

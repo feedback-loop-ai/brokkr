@@ -13,18 +13,14 @@ use crate::overrides::Override;
 
 pub(crate) mod launch;
 mod models;
-#[cfg(test)]
-pub(crate) mod oidc_sync;
-#[cfg(not(test))]
-mod oidc_sync;
 mod session;
-mod stage;
+pub(crate) mod stage;
 
 #[cfg(test)]
 pub(crate) mod tests;
 
 pub(crate) const PROVIDER: &str = "vibe";
-pub(crate) const VERSION: &str = "3.2.7";
+pub(crate) const VERSION: &str = "3.2.9";
 pub(crate) const STORE_PREFIX: &str = "vibe-home-";
 
 pub(crate) fn new_session_id() -> String {
@@ -64,6 +60,12 @@ impl HarnessDriver for VibeDriver {
     ) -> Result<(), DriverError> {
         refuse_declared_bindings("vibe", &ctx.secrets, &plan.env, &["VIBE_"])
             .map_err(|error| masked(error, ctx))
+    }
+
+    fn verify_staged(&self, ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
+        ctx.secrets
+            .verify_staged()
+            .map_err(|error| map_turn(TurnError::Staged(error), &ctx.secrets.bindings()))
     }
 
     fn version_probe_target<'a>(

@@ -894,7 +894,7 @@ fn pg_list_propagates_backend_io_error_instead_of_quarantining() {
             srv.db.lock().unwrap().omit_tables.insert(table);
         },
     );
-    assert_list_fails_after("SELECT r.run_id, k.kept_json FROM brokkr_runs r", |_| {});
+    assert_list_fails_after("SELECT r.run_id, k.kept_json, k.folded_seq", |_| {});
     // The kept rows' own listing fails too, after the look for their table.
     assert_list_fails_after("SELECT column_name", |_| {});
 }
@@ -1092,12 +1092,10 @@ fn runs_verb_returns_early_for_fs_store_target() {
         dir.path(),
         crate::cli_args::RunsArgs {
             read: crate::cli_args::ReadViewArgs {
-                journal: crate::cli_args::JournalArgs {
-                    realms: None,
-                    db: None,
+                target: crate::TargetArgs {
+                    store: Some(format!("fs:{}", split.display())),
+                    ..Default::default()
                 },
-                store: Some(format!("fs:{}", split.display())),
-                secrets_file: None,
                 json: true,
             },
             limit: None,

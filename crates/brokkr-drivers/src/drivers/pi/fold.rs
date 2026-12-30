@@ -87,6 +87,8 @@ enum ToolDeclaration {
     Tools {
         #[serde(rename = "toolsAdded", default)]
         tools_added: Vec<DeclaredTool>,
+        #[serde(rename = "toolsRemoved", default)]
+        tools_removed: Vec<DeclaredTool>,
     },
     Malformed(serde::de::IgnoredAny),
 }
@@ -125,7 +127,9 @@ enum Block {
         text: String,
     },
     Thinking,
-    ToolCall,
+    ToolCall {
+        name: String,
+    },
     #[serde(other)]
     Informational,
 }
@@ -317,47 +321,93 @@ enum Position {
     Settled,
 }
 
-pub(super) struct BoxedTools<'a> {
+struct BoxedTools<'a> {
     expected: &'a [&'a str],
     confirmed: bool,
 }
 
 impl BoxedTools<'_> {
-    fn verify(&mut self, event: &Event) -> Result<(), Refusal> {
+    fn verify(&mut self, event: &Event, rejoining: bool) -> Result<(), Refusal> {
         match event {
             Event::MessageEnd {
                 message: Message::System { declaration },
             } => {
-                let ToolDeclaration::Tools { tools_added } = declaration else {
-                    return Err(Refusal::Stream);
-                };
-                let names = tools_added.iter().map(|tool| tool.name.as_str());
-                if !names.clone().eq(self.expected.iter().copied()) {
-                    return Err(self.refused(&names.collect::<Vec<_>>().join(", ")));
-                }
+                self.verify_declaration(declaration)?;
                 self.confirmed = true;
+                Ok(())
             }
             Event::MessageEnd {
-                message: Message::Assistant(_),
+                message: Message::Assistant(assistant),
+            } => self.verify_assistant(assistant, rejoining),
+            Event::ToolExecutionStart { tool_name, .. } => {
+                self.verify_tool_start(tool_name, rejoining)
             }
-            | Event::ToolExecutionStart { .. }
-            | Event::ToolExecutionEnd { .. }
-            | Event::AgentSettled { aborted: false }
+            Event::ToolExecutionEnd { .. } | Event::AgentSettled { aborted: false }
                 if !self.confirmed =>
             {
-                return Err(self.refused(""));
-            }
-            Event::ToolExecutionStart { tool_name, .. }
-                if !self.expected.contains(&tool_name.as_str()) =>
-            {
-                return Err(self.unexpected_tool(tool_name, "started"));
+                Err(self.refused(""))
             }
             Event::ToolExecutionEnd { tool_name, .. }
                 if !self.expected.contains(&tool_name.as_str()) =>
             {
-                return Err(self.unexpected_tool(tool_name, "completed"));
+                Err(self.unexpected_tool(tool_name, "completed"))
             }
-            _ => {}
+            _ => Ok(()),
+        }
+    }
+
+    fn verify_assistant(&self, assistant: &Assistant, rejoining: bool) -> Result<(), Refusal> {
+        self.verify_calls(assistant)?;
+        // Pi 1.10 omits an unchanged declaration on rejoin. Allow the
+        // request through, but require the workspace execution before
+        // accepting a final answer or a completion checkpoint.
+        let needs_confirmation = match assistant.stop_reason {
+            StopReason::Stop => true,
+            StopReason::ToolUse => !rejoining,
+            StopReason::Error | StopReason::Aborted => false,
+        };
+        if !self.confirmed && needs_confirmation {
+            return Err(self.refused(""));
+        }
+        Ok(())
+    }
+
+    fn verify_tool_start(&mut self, tool_name: &str, rejoining: bool) -> Result<(), Refusal> {
+        if !self.confirmed && !rejoining {
+            return Err(self.refused(""));
+        }
+        if !self.expected.contains(&tool_name) {
+            return Err(self.unexpected_tool(tool_name, "started"));
+        }
+        self.confirmed = true;
+        Ok(())
+    }
+
+    fn verify_declaration(&self, declaration: &ToolDeclaration) -> Result<(), Refusal> {
+        let ToolDeclaration::Tools {
+            tools_added,
+            tools_removed,
+        } = declaration
+        else {
+            return Err(Refusal::Stream);
+        };
+        if !tools_removed.is_empty() {
+            return Err(self.refused(""));
+        }
+        let names = tools_added.iter().map(|tool| tool.name.as_str());
+        if !names.clone().eq(self.expected.iter().copied()) {
+            return Err(self.refused(&names.collect::<Vec<_>>().join(", ")));
+        }
+        Ok(())
+    }
+
+    fn verify_calls(&self, assistant: &Assistant) -> Result<(), Refusal> {
+        for block in &assistant.content {
+            if let Block::ToolCall { name } = block {
+                if !self.expected.contains(&name.as_str()) {
+                    return Err(self.unexpected_tool(name, "requested"));
+                }
+            }
         }
         Ok(())
     }
@@ -378,18 +428,21 @@ impl BoxedTools<'_> {
     }
 }
 
-pub(super) enum Shape<'a> {
-    Kept(&'a Start),
-    Boxed(BoxedTools<'a>),
-    Unchecked,
+#[derive(Default)]
+pub(super) struct Shape<'a> {
+    pub(super) start: Option<&'a Start>,
+    tools: Option<BoxedTools<'a>>,
 }
 
 impl<'a> Shape<'a> {
     pub(super) fn boxed(expected: &'a [&'a str]) -> Self {
-        Self::Boxed(BoxedTools {
-            expected,
-            confirmed: false,
-        })
+        Self {
+            start: None,
+            tools: Some(BoxedTools {
+                expected,
+                confirmed: false,
+            }),
+        }
     }
 }
 
@@ -448,8 +501,9 @@ impl<'a> Fold<'a> {
         let folded = serde_json::from_slice(bytes)
             .map_err(|_| Refusal::Stream)
             .and_then(|event| {
-                if let Shape::Boxed(boxed) = &mut self.shape {
-                    boxed.verify(&event)?;
+                let rejoining = self.rejoining();
+                if let Some(boxed) = &mut self.shape.tools {
+                    boxed.verify(&event, rejoining)?;
                 }
                 self.event(event, emit)
             });
@@ -469,7 +523,7 @@ impl<'a> Fold<'a> {
     ) -> Result<(), Refusal> {
         match (&self.position, event) {
             (Position::Opening, Event::Session(header)) => {
-                if let Shape::Kept(start) = self.shape {
+                if let Some(start) = self.shape.start {
                     start.check(&header)?;
                 }
                 self.header = Some(header);
@@ -548,7 +602,7 @@ impl<'a> Fold<'a> {
             .into_iter()
             .filter_map(|block| match block {
                 Block::Text { text } => Some(text),
-                Block::Thinking | Block::ToolCall | Block::Informational => None,
+                Block::Thinking | Block::ToolCall { .. } | Block::Informational => None,
             })
             .collect();
         self.usage.add(message.usage);
@@ -599,7 +653,7 @@ impl<'a> Fold<'a> {
     }
 
     fn rejoining(&self) -> bool {
-        matches!(self.shape, Shape::Kept(start) if start.rejoining().is_some())
+        self.shape.start.and_then(Start::rejoining).is_some()
     }
 
     fn end_refusal(&self, turn: &Turn) -> Option<Refusal> {

@@ -20,8 +20,8 @@ use brokkr_store::{QueueRefusal, StoreError};
 use crate::config::PgConfig;
 use crate::error::PgError;
 use crate::fence::{
-    advance_active_expected_epochs, mark_split_event_committed, try_with_active_tx,
-    ExpectedRouteEpoch, FenceCall, FenceDispatch, PgHandleIdentity, PoisonPolicy,
+    record_fenced_append, try_with_active_tx, ExpectedRouteEpoch, FenceCall, FenceDispatch,
+    FenceOp, PgHandleIdentity,
 };
 use crate::schema::encode_pg_text;
 use crate::wire::{PgClient, PgRow};
@@ -229,7 +229,10 @@ pub(crate) fn bump_fence_epochs(
         return Ok(BTreeMap::new());
     }
     let states = client.in_transaction(
-        |tx| bump_fence_epochs_tx(tx, subjects),
+        |tx| {
+            crate::fence::check_epoch_wait(tx, subjects.iter())?;
+            bump_fence_epochs_tx(tx, subjects)
+        },
         PgError::into_store_error,
     )?;
     Ok(states.into_iter().map(|(k, v)| (k, v.epoch)).collect())
@@ -378,6 +381,8 @@ fn append_unfenced_envelopes(
     }
     crate::lock_client(req.client).in_transaction(
         |tx| {
+            let subjects = routes.iter().map(|(p, r)| route_epoch_subject(p, r));
+            crate::fence::check_epoch_wait(tx, subjects)?;
             let _ = append_envelopes_with_cooldowns_tx(
                 tx,
                 req.run_id,
@@ -404,10 +409,11 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
     };
     let routes = derived_routes(&derived);
     let call = FenceCall {
+        client: req.client,
         identity: req.identity,
         run_id: req.run_id,
         routes: &routes,
-        poison: PoisonPolicy::OnAnyErr,
+        op: FenceOp::Append(req.envelopes),
     };
     match try_with_active_tx(&call, |tx| {
         if let Some(err) = decode_err.take() {
@@ -425,7 +431,7 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
     }) {
         FenceDispatch::Handled(res) => {
             let bumped = res?;
-            advance_active_expected_epochs(req.run_id, &bumped);
+            record_fenced_append(req.envelopes, &bumped);
             Ok(())
         }
         FenceDispatch::Split(check) => {
@@ -447,8 +453,7 @@ pub(crate) fn append_fenced_envelopes(req: AppendEnvelopesReq<'_>) -> Result<(),
                 },
                 PgError::into_store_error,
             )?;
-            mark_split_event_committed(req.run_id);
-            advance_active_expected_epochs(req.run_id, &bumped);
+            record_fenced_append(req.envelopes, &bumped);
             Ok(())
         }
         FenceDispatch::NoFence => {

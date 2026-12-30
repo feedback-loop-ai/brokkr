@@ -476,6 +476,12 @@ impl<'a> SiteCompiler<'a> {
             law,
             &mut self.sites,
         )?;
+        if self.boundary == Boundary::MicroVm && class == SeatClass::Gate {
+            return Err(CompileError::Invalid(format!(
+                "seat '{what}': {}",
+                super::MICROVM_GATE
+            )));
+        }
         record_hands(what, raw, agent_hands, at.secrets, &mut self.sites)?;
         Ok(class)
     }

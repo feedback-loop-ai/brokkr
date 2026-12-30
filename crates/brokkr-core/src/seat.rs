@@ -257,6 +257,27 @@ pub const AGY_TRANSCRIPT_KIND: &str = "agy-conversation";
 /// Recorded transcript and root kind declared by pi's adapter.
 pub const PI_TRANSCRIPT_KIND: &str = "pi-session";
 
+/// Recorded transcript and root kind declared by Muse Code's adapter.
+pub const MUSE_TRANSCRIPT_KIND: &str = "muse-session";
+/// Muse keeps logs beneath its XDG data directory.
+pub const MUSE_SESSIONS_DIR: &str = "muse/sessions";
+pub const MUSE_TRANSCRIPT_FILE: &str = "session.jsonl";
+
+/// The complete provider id in a dated, store-relative Muse log address.
+pub fn muse_session_id(locator: &str) -> Option<&str> {
+    let relative = locator.strip_prefix(MUSE_SESSIONS_DIR)?.strip_prefix('/')?;
+    let mut parts = relative.split('/');
+    for width in [4, 2, 2] {
+        let part = parts.next()?;
+        if part.len() != width || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+    }
+    let id = parts.next()?;
+    (is_agy_uuid(id) && parts.next() == Some(MUSE_TRANSCRIPT_FILE) && parts.next().is_none())
+        .then_some(id)
+}
+
 /// Recorded transcript and root kind declared by Mistral Vibe's adapter.
 pub const VIBE_TRANSCRIPT_KIND: &str = "vibe-session";
 

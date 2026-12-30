@@ -38,6 +38,8 @@ pub(crate) enum StoreError {
 pub(crate) enum IdentityMismatch {
     #[error("pi's session id differed")]
     Id,
+    #[error("pi's session hands differed")]
+    Hands,
     #[error("pi's session creation timestamp differed")]
     Timestamp,
     #[error("pi's session working directory differed")]
@@ -72,6 +74,13 @@ impl Header {
         }
         Ok(())
     }
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Identity<T> {
+    header: T,
+    boxed: bool,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +141,7 @@ impl Session {
         root: &DurableHome,
         id: &str,
         target: Target<'_>,
+        boxed: bool,
     ) -> Result<Self, StoreError> {
         let home = Path::new(target.persistence_home);
         if target.provider_id != id
@@ -142,7 +152,11 @@ impl Session {
         }
         let dir = StoreDirectory(root.open_store(home, STORE_PREFIX)?);
         dir.lock()?;
-        let kept: Header = read_row(open_child(&dir, IDENTITY_FILE)?)?;
+        let identity: Identity<Header> = read_row(open_child(&dir, IDENTITY_FILE)?)?;
+        if identity.boxed != boxed {
+            return Err(IdentityMismatch::Hands.into());
+        }
+        let kept = identity.header;
         kept.check(id, None)?;
         let path = home.join(target.persistence_locator);
         let FileHeader::Session(header) = read_row(open_child(&dir, target.persistence_locator)?)?;
@@ -176,7 +190,7 @@ impl Session {
         Ok(header.check(&self.header.id, Some(&self.header))?)
     }
 
-    pub(super) fn keep_identity(&self) -> Result<(), StoreError> {
+    pub(super) fn keep_identity(&self, boxed: bool) -> Result<(), StoreError> {
         self.dir.lock()?;
         let file = openat(
             &self.dir.0,
@@ -187,7 +201,14 @@ impl Session {
         .map_err(io::Error::from)?;
         use std::io::Write;
         let mut file = File::from(file);
-        serde_json::to_writer(&mut file, &self.header).map_err(io::Error::from)?;
+        serde_json::to_writer(
+            &mut file,
+            &Identity {
+                header: &self.header,
+                boxed,
+            },
+        )
+        .map_err(io::Error::from)?;
         file.write_all(b"\n")?;
         file.sync_all()?;
         Ok(())

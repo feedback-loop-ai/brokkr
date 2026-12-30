@@ -140,7 +140,7 @@ fn pi_driver_masks_tool_checkpoints_and_bounds_the_masked_target() {
     assert_eq!(row["[secret:FIELD]"], projected);
 }
 
-/// The boxed namespace start both boxed pi driver tests build on.
+/// The boxed namespace start shared by the pi driver tests.
 fn boxed_start(root: &Path) -> Value {
     use brokkr_protocol::native_controls::{
         SealedAssessment, SealedBoundary, SealedDialect, SealedIsolation, SealedServers,
@@ -155,6 +155,11 @@ fn boxed_start(root: &Path) -> Value {
         isolation: SealedIsolation {
             servers: SealedServers::Hands,
             cold: SealedAssessment::Measured,
+            replacement: SealedAssessment::Measured,
+            resume: std::collections::BTreeMap::from([(
+                "print-work-site-boxed".into(),
+                SealedAssessment::Measured,
+            )]),
             ..SealedIsolation::default()
         },
         pins: Vec::new(),
@@ -265,6 +270,14 @@ fn assert_ultra_v9_turn(messages: &[Value], path: &str, expected_target: Option<
     crate::driver_dispatch::assert_v10_result(record);
 }
 
+fn write_ultra_auth(root: &Path) {
+    write_mode(
+        &root.join("auth.json"),
+        br#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}}"#,
+        0o600,
+    );
+}
+
 #[test]
 fn pi_ultra_turn_omits_zero_counters_and_validates_under_v9() {
     let (_temp, root) = root();
@@ -282,11 +295,7 @@ cat recording.ndjson
 "#,
         0o755,
     );
-    write_mode(
-        &root.join("auth.json"),
-        br#"{"google-ai-ultra":{"type":"oauth","refresh":"fixture-refresh-token","access":"fixture-access-token","expires":1720000000000,"dpopKey":{"kty":"EC","crv":"P-256","x":"fixture-dpop-x-coord","y":"fixture-dpop-y-coord","d":"fixture-private-key"},"dpopNonce":"fixture-dpop-nonce"}}"#,
-        0o600,
-    );
+    write_ultra_auth(&root);
     let store = root.join("bindings.env");
     write_mode(&store, b"FIELD=target\n", 0o600);
     let mut start = boxed_start(&root);
@@ -346,8 +355,6 @@ cat recording.ndjson
 
 #[test]
 fn pi_driver_requires_the_boxed_workspace_tool_before_answering() {
-    use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
-
     let (_temp, root) = root();
     let fake = root.join("fake-pi");
     write_mode(
@@ -363,13 +370,7 @@ cat recording.ndjson
 "#,
         0o755,
     );
-    let mut start = boxed_start(&root);
-    let store = root.join("kept");
-    start["input"][KEPT_SESSION_HOME] = json!(store);
-    start["input"]["resume_context"] = json!({
-        "declared_transcript_kind": "pi-session",
-        "declared_root_session_kind": "pi-session",
-    });
+    let start = boxed_start(&root);
 
     // Rebind the recorded sentinel names to the production server's
     // declaration. The fold tests read the original lab streams in place.
@@ -394,7 +395,6 @@ cat recording.ndjson
     let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
     assert_eq!(result["status"], "succeeded", "{result}");
     assert_eq!(result["result"]["model"], "deepseek/deepseek-flash");
-    assert!(!store.exists());
     let retained = messages
         .iter()
         .filter_map(|msg| msg["data"]["step"].as_str())
@@ -423,4 +423,120 @@ cat recording.ndjson
         result["refusal"]["words"],
         "hands_unconfirmed: pi declared tools [], expected [mcp__brokkr__workspace]"
     );
+}
+
+fn kept_start(root: &Path) -> Value {
+    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
+    use brokkr_protocol::adapter_data::KEPT_SESSION_HOME;
+
+    let mut start = boxed_start(root);
+    let adapter = adapter_recording(Path::new("../../docs/examples/adapters/pi.json"));
+    let data: Value = serde_json::from_str(&adapter).unwrap();
+    let keyed = Keyed::of(root, &root.join(".forge"));
+    start["input"][KEPT_SESSION_HOME] = json!(keyed
+        .path()
+        .join(SEAT_SCRATCH)
+        .join("00000000-0000-0000-0000-000000000001")
+        .join("kept-pi"));
+    start["input"]["resume_context"] = json!({
+        "assessment": data["resume"],
+        "declared_transcript_kind": "pi-session",
+        "declared_root_session_kind": "pi-session",
+    });
+    start
+}
+
+fn replay_boxed(root: &Path, pin: &str, start: &Value, resume: &str) -> Value {
+    let name = if resume.is_empty() {
+        "boxed-cold.ndjson"
+    } else {
+        "boxed-rejoin.ndjson"
+    };
+    let stream =
+        adapter_recording(&Path::new("../../docs/evidence/adapters/pi-cli-1-10").join(name));
+    let (provider, model) = pin.split_once('/').unwrap();
+    let wire = stream
+        .replace("/lab/pi/ws", root.to_str().unwrap())
+        .replace("deepseek-flash", model)
+        .replace("deepseek", provider);
+    std::fs::write(root.join("turn"), wire).unwrap();
+    let hello = json!({"proto":"forge-driver/v1","msg_id":"hello","type":"hello","engine_version":env!("CARGO_PKG_VERSION")});
+    let messages = drive_pin(
+        &root.join("fake-pi"),
+        format!("{hello}\n{resume}{start}\n").as_bytes(),
+        pin,
+        "high",
+    );
+    let result = messages.iter().find(|msg| msg["type"] == "result").unwrap();
+    assert_eq!(result["status"], "succeeded", "{messages:?}");
+    assert_eq!(result["result"]["model"], pin);
+    let launch = messages
+        .iter()
+        .find(|msg| msg["data"]["step"] == "harness-started")
+        .unwrap();
+    launch["data"].clone()
+}
+
+#[test]
+fn pi_boxed_keeps_only_the_session_across_standard_and_ultra_launches() {
+    for pin in ["deepseek/deepseek-flash", "google-ai-ultra/gemini-4-neon"] {
+        let (_temp, root) = root();
+        write_ultra_auth(&root);
+        write_mode(
+            &root.join("fake-pi"),
+            br#"#!/bin/sh
+set -eu
+if [ "$1" = --version ]; then echo 1.10.0; exit 0; fi
+cat > prompt
+[ "$4" = --session-dir ]
+[ "$8" = --agent-dir ]
+[ "$PI_CODING_AGENT_DIR" = "$9" ]
+[ -r "$9/mcp.json" ]
+[ ! -e "$5/mcp.json" ]
+[ ! -e "$5/auth.json" ]
+case "$*" in
+  *google-ai-ultra*) grep -q fixture-refresh-token "$9/auth.json" ;;
+  *) [ ! -e "$9/auth.json" ] ;;
+esac
+echo "$9" >> stages
+case "$6" in
+  --session-id) id="$7"; file="$5/recorded_$id.jsonl" ;;
+  --session)
+    file="$7"
+    [ -f "$file" ]
+    [ "$(dirname "$file")" = "$5" ]
+    id=$(basename "$file" .jsonl)
+    id=${id#recorded_} ;;
+  *) exit 31 ;;
+esac
+sed "s/22222222-3333-4444-8555-666666666666/$id/g" turn > output
+if [ "$6" = --session-id ]; then head -1 output > "$file"; fi
+printf '{"result":"complete"}' > result-pi.json
+cat output
+"#,
+            0o755,
+        );
+        let mut start = kept_start(&root);
+        let cold = replay_boxed(&root, pin, &start, "");
+        assert_eq!(cold["launch"], "cold");
+        let id = cold["root_session"]["id"].as_str().unwrap();
+        let context = &mut start["input"]["resume_context"];
+        context["originating_harness_version"] = json!("1.10.0");
+        context["owned_target"] = json!({
+            "provider_id": id, "persistence_locator": cold["transcript"]["locator"],
+            "persistence_home": cold["transcript"]["home"],
+        });
+        let resume = json!({"proto":"forge-driver/v1","msg_id":"0","type":"resume",
+            "effect_id":start["effect_id"],"attempt_id":start["attempt_id"],"session_ref":id});
+        std::fs::remove_file(root.join("result-pi.json")).unwrap();
+        let warm = replay_boxed(&root, pin, &start, &format!("{resume}\n"));
+        assert_eq!(warm["launch"], "resumed");
+        assert_eq!(warm["root_session"], cold["root_session"]);
+        assert_eq!(warm["transcript"], cold["transcript"]);
+        let log = std::fs::read_to_string(root.join("stages")).unwrap();
+        let stages: Vec<_> = log.lines().collect();
+        assert_eq!(stages.len(), 2);
+        assert_ne!(stages[0], stages[1]);
+        assert!(stages.iter().all(|dir| !Path::new(dir).exists()));
+    }
 }

@@ -1204,3 +1204,45 @@ fn queue_audit_table_builds_shared_audit_shape() {
     assert!(repins.table_constraints.is_empty());
     assert!(repins.indexes.is_empty());
 }
+
+fn check_fenced_queue_read(
+    expected: &str,
+    read: impl Fn(&PgStore, EntryId, EntryId, Wait) -> Result<(), StoreError>,
+) {
+    let (server, _, store) = connect_coord_pair();
+    let (a, b, wait) = enqueue_merge_pair(&store, "2026-12-10T00:00:02Z", (None, Some("b")));
+    server.db.lock().unwrap().queue_claim_marks.insert(a.0, 1);
+    let (first, _) = crate::slice2b_tests::seed_fenced_wait_pair(&store, "run", "p", "r");
+    crate::fence_tests::checked_fence(&store, "run", || {
+        server.db.lock().unwrap().queries.clear();
+        read(&store, a, b, wait)?;
+        let queries = server.db.lock().unwrap().queries.clone();
+        let reads: Vec<_> = queries
+            .iter()
+            .filter(|q| q.contains("FROM brokkr_queue_"))
+            .collect();
+        assert_eq!(reads.len(), 1, "{reads:?}");
+        assert!(reads[0].contains("brokkr_queue_waits") && reads[0].contains(expected));
+        Ok(first.clone())
+    })
+    .unwrap();
+}
+
+#[test]
+fn fenced_list_queue_reads_entries_waits_and_marks_in_one_statement() {
+    check_fenced_queue_read("claim_mark", |store, a, b, wait| {
+        let listed = store.list_queue()?;
+        assert_eq!([listed[0].id, listed[1].id], [b, a]);
+        assert_eq!(listed[0].waits, [wait]);
+        Ok(())
+    });
+}
+
+#[test]
+fn fenced_queue_entry_reads_position_and_waits_in_one_statement() {
+    check_fenced_queue_read("COUNT(*)", |store, _, b, wait| {
+        let entry = store.queue_entry(b)?;
+        assert_eq!((entry.position, entry.waits), (Some(1), vec![wait]));
+        Ok(())
+    });
+}

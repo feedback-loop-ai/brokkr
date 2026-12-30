@@ -61,7 +61,27 @@ pub(super) enum RawDriverRun {
     },
 }
 
-impl DriverRunner<'_> {
+impl<'a> DriverRunner<'a> {
+    pub(super) fn new(
+        engine: &'a mut super::Engine,
+        driver_seat: &str,
+        workdir: &'a Path,
+        begun: Option<&'a Begun>,
+    ) -> Self {
+        let boundary = engine.site_boundary(driver_seat);
+        Self {
+            bundle: &engine.bundle,
+            run_id: &engine.run_id,
+            workdir,
+            boundary,
+            held: engine.attempt.held.as_ref(),
+            begun,
+            store: &mut engine.store,
+            fence: &mut engine.fence,
+            idempotency_key: &mut engine.attempt.active_idempotency_key,
+        }
+    }
+
     /// Spawn the site process for `call`, stream its live checkpoints through
     /// [`Checkpoints`] into `self.store`, and return the raw [`AttemptReport`]
     /// together with the site's structural stamp for post-run broker folding.

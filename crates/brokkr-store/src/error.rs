@@ -115,11 +115,16 @@ pub enum StoreError {
     /// The event log committed envelopes for `run_id`, but updating derived
     /// projections failed. The event is durable; callers must NOT treat this
     /// as contention (`is_contention() == false`).
+    /// The head identifies this batch even after a peer advances the log.
+    /// There is no batch head for deferred projection alone or for a v1
+    /// HTTP refusal decoded without its append request.
     #[error(
-        "projection lag for run '{run_id}': event log committed, but projection update failed ({source})"
+        "projection lag for run '{run_id}': event log committed{}, but projection update failed ({source})",
+        .committed_head.as_deref().map(|(seq, hash)| format!(" at seq {seq} ({hash})")).unwrap_or_default()
     )]
     ProjectionLag {
         run_id: String,
+        committed_head: Option<Box<(u64, String)>>,
         #[source]
         source: Box<StoreError>,
     },
@@ -267,6 +272,17 @@ impl From<rusqlite::Error> for StoreError {
 }
 
 impl StoreError {
+    /// Record the batch's own last envelope, without reading a moving log tip
+    /// or retaining the event payload.
+    #[doc(hidden)]
+    pub fn projection_lag(head: &EventEnvelope, source: StoreError) -> Self {
+        Self::ProjectionLag {
+            run_id: head.run_id.clone(),
+            committed_head: Some(Box::new((head.seq, head.event_hash.clone()))),
+            source: Box::new(source),
+        }
+    }
+
     /// Whether a queue latch lost its eligible entry or measured pin.
     pub fn is_benign_latch_refusal(&self) -> bool {
         matches!(

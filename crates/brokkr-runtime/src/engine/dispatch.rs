@@ -12,15 +12,16 @@ use std::time::{Duration, Instant};
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::RunState;
 use brokkr_core::park::Park;
+use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
 use brokkr_hands::hands::HandsSpec;
-use brokkr_protocol::native_controls::{Origin, SealedBroker};
+use brokkr_protocol::native_controls::SealedBroker;
 use brokkr_protocol::process::DriverProcess;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::broker::fold::Begun;
-use super::broker::{admission, observed, settlement, Held, Observed};
+use super::broker::{admission, observed, settlement, Attempt, Held, Observed};
 use super::carry::{CarryPlan, CarryRefusal};
 use super::gate_read::{ActiveGateRead, GateReadRequest};
 use super::heads::ArmedSpan;
@@ -31,11 +32,15 @@ use super::{
     argv_for, arms_effect_gate_head, invocation_sites, phase_of, select_candidates, site_label,
     verify_record, Engine, EngineError, Selection, SiteSpawn,
 };
-use crate::bundle::{layer_drift, site_charter_text, Bundle, ExecutableBody, Invocation, Seat};
+use crate::bundle::{layer_drift, site_charter_text, Bundle, ExecutableBody, Invocation};
+
+mod helpers;
 use deadline::RouteRefusal;
+use helpers::{driver_label, rewalk_refusal};
 
 pub(super) mod deadline;
 mod kill;
+mod microvm;
 mod snapshot;
 pub(super) use kill::{ProbeDeadline, SpawnDeadline, Unspawned};
 
@@ -54,14 +59,51 @@ pub(super) struct Dispatch<'a> {
     pub(super) events: &'a [EventEnvelope],
 }
 
-/// What an admitted launch carries from its effect arm through admission
-/// and patch preparation into its body: the gate, protection and container
-/// guard flags and the one-time effect permit (design DD11).
-pub(super) struct DispatchLaunch<'a> {
-    pub(super) gate: bool,
+impl Dispatch<'_> {
+    pub(super) fn ids(&self) -> Attempt<'_> {
+        Attempt {
+            effect: self.effect_id,
+            attempt: self.attempt_id,
+            site: self.site_name,
+        }
+    }
+}
+
+/// Inputs checked before the durable start. The gate can cover the whole
+/// effect or individual steps, independently of phase protection.
+struct Start<'a> {
+    gate_effect: bool,
+    protected: bool,
+    snapshot: Option<&'a crate::snapshot::SnapshotConfig>,
+    gate_read: Option<&'a GateReadRequest>,
+}
+
+/// The same observation must be armed again after a verify snapshot.
+#[derive(Clone, Copy)]
+pub(super) struct Observation {
+    pub(super) gate_effect: bool,
     pub(super) protected: bool,
-    pub(super) guard: bool,
-    pub(super) effect: ArmedSpan<Dispatch<'a>>,
+    pub(super) container_ro: bool,
+}
+
+/// What an admitted launch carries from its effect arm through admission
+/// and patch preparation into its body: the observation flags and the
+/// one-time effect permit (design DD11).
+pub(super) struct DispatchLaunch<'a> {
+    pub(super) observation: Observation,
+    pub(super) effect: Option<ArmedSpan<Dispatch<'a>>>,
+}
+
+/// The immutable inputs of one durably started attempt. Admission borrows
+/// the plan. Provisioning consumes it before updating the selected sites
+/// with their sealed brokers and kept sessions.
+pub(super) struct AttemptPlan<'a> {
+    pub(super) at: Dispatch<'a>,
+    pub(super) observation: Observation,
+    pub(super) snapshot: Option<crate::snapshot::SnapshotConfig>,
+    pub(super) selection: Selection,
+    pub(super) began: Instant,
+    pub(super) deadline: deadline::Deadline,
 }
 
 /// How an attempt's provisioning is done: normally [`Engine::provision`],
@@ -69,9 +111,10 @@ pub(super) struct DispatchLaunch<'a> {
 /// real broker plan.
 type Provision<'a> = dyn FnOnce(
         &mut Engine,
-        [&str; 3],
+        &Attempt<'_>,
         &mut Selection,
-        (Instant, &mut Duration),
+        Instant,
+        &mut Duration,
         Observed,
     ) -> Result<bool, EngineError>
     + 'a;
@@ -101,7 +144,14 @@ impl Engine {
         effect_id: &str,
         seat_name: &str,
     ) -> Result<(), EngineError> {
-        self.execute_at(events, state, effect_id, seat_name, Instant::now())
+        self.execute_with(
+            events,
+            state,
+            effect_id,
+            seat_name,
+            Instant::now(),
+            Box::new(Engine::provision),
+        )
     }
 
     /// [`Engine::execute`] with the instant the attempt began given, so a
@@ -109,35 +159,6 @@ impl Engine {
     /// without sleeping through it first, and with provisioning itself
     /// substitutable (the house's closure seam) so that test can spend the
     /// share without a real broker plan.
-    fn execute_at(
-        &mut self,
-        events: &[EventEnvelope],
-        state: &RunState,
-        effect_id: &str,
-        seat_name: &str,
-        began: Instant,
-    ) -> Result<(), EngineError> {
-        self.execute_with(
-            events,
-            state,
-            effect_id,
-            seat_name,
-            began,
-            Box::new(
-                |engine: &mut Engine,
-                 ids: [&str; 3],
-                 selection: &mut Selection,
-                 timed: (Instant, &mut Duration),
-                 observed: Observed| {
-                    engine.provision(ids, selection, timed, observed)
-                },
-            ),
-        )
-    }
-
-    /// [`Engine::execute_at`] with `provision` given: the attempt's plans
-    /// provisioned and its remaining budget written down, normally by
-    /// [`Engine::provision`].
     fn execute_with(
         &mut self,
         events: &[EventEnvelope],
@@ -195,23 +216,24 @@ impl Engine {
         else {
             return Ok(());
         };
-        let protected = self.bundle.is_protected_phase(&phase);
-        let snapshot_cfg = self.verify_snapshot_for(&phase);
-        self.active_gate_read = gate_read_plan
-            .as_ref()
+        let snapshot = self.verify_snapshot_for(&phase);
+        let start = Start {
+            gate_effect: arms_effect_gate_head(&body, &seat, strategy),
+            protected: self.bundle.is_protected_phase(&phase),
+            snapshot: snapshot.as_ref(),
+            gate_read: gate_read_plan.as_ref(),
+        };
+        self.attempt.active_gate_read = start
+            .gate_read
             .map(|request| ActiveGateRead::from_plan(&request.plan));
-        let Some(launch) = self.start_dispatch(
-            &at,
-            &seat,
-            (strategy, protected),
-            (snapshot_cfg.is_some(), gate_read_plan.as_ref()),
-            &selection,
-            started,
-        )?
-        else {
-            self.active_gate_read = None;
+        let Some(launch) = self.start_dispatch(&at, start, &selection, started)? else {
+            self.attempt.active_gate_read = None;
             return Ok(());
         };
+        let DispatchLaunch {
+            observation,
+            effect,
+        } = launch;
         let deadline = deadline::Deadline::of(
             self.cooldown.host.as_deref(),
             &self.bundle.sites,
@@ -219,27 +241,44 @@ impl Engine {
             &selection,
             seat.limits.timeout_seconds,
         );
-        let ids = [effect_id, attempt_id.as_str(), site_name.as_str()];
+        if self.boundary == Boundary::MicroVm {
+            return self.remote_turn(
+                &at,
+                (&phase, observation.protected),
+                &selection,
+                &requested_digest,
+                (began, deadline.bound()),
+            );
+        }
+        let effect = effect.expect("non-microvm dispatch armed its span");
+        let plan = AttemptPlan {
+            at,
+            observation,
+            snapshot,
+            selection,
+            began,
+            deadline,
+        };
         // U8a2a (CR2, MB3): the attempt's whole writer reach is reserved on
         // its worktree before anything of it is provisioned or spawns, and
         // released only once its owned processes are proven settled. Both
         // admission and provisioning decide on one observation of the host
         // and spend one startup deadline from here.
         let observed = observed();
-        let target = (body, at.gate);
-        let window = (began, deadline.bound());
-        if !self.admit(ids, target, &selection, window, &observed)? {
+        if !self.admit(
+            &plan.at.ids(),
+            admission::Target {
+                body: plan.at.body,
+                gate: plan.at.gate,
+            },
+            &plan.selection,
+            plan.began,
+            plan.deadline.bound(),
+            &observed,
+        )? {
             return Ok(());
         }
-        let timed = (began, deadline);
-        let ran = self.run_with_snapshot(
-            (snapshot_cfg.as_ref(), &at),
-            launch,
-            input,
-            timed,
-            (observed, selection),
-            provision,
-        );
+        let ran = self.run_with_snapshot(plan, effect, input, observed, provision);
         self.settle(&attempt_id, ran)
     }
 
@@ -263,7 +302,6 @@ impl Engine {
     ) -> Result<(), EngineError> {
         self.record_attempt_setup_failure(at, &err.to_string())
     }
-
     pub(super) fn check_single_gate_private_head(
         &mut self,
         at: &Dispatch<'_>,
@@ -275,20 +313,21 @@ impl Engine {
         if !self.judges_private_head(super::private_git::settled(&report.cleanup)) {
             return Ok(false);
         }
-        self.usage.seat(at.attempt_id, run);
-        self.stderr.active = Some(report.stderr.clone());
+        self.attempt.usage.seat(at.attempt_id, run);
+        self.attempt.stderr.active = Some(report.stderr.clone());
         let defect = self.private_head_defect(at.effect_id, at.attempt_id)?;
-        self.stderr.active = None;
+        self.attempt.stderr.active = None;
         Ok(defect)
     }
 
-    fn record_attempt_setup_failure(
+    pub(super) fn record_attempt_setup_failure(
         &mut self,
         at: &Dispatch<'_>,
-        error: &str,
+        error: &(impl std::fmt::Display + ?Sized),
     ) -> Result<(), EngineError> {
-        self.spans.abandon();
-        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, error);
+        let error = error.to_string();
+        self.attempt.spans.abandon();
+        let payload = super::payloads::effect_failed(at.effect_id, at.attempt_id, &error);
         let attempt = Some(at.attempt_id.to_string());
         self.append(EventType::EffectFailed, payload, attempt)
             .map(drop)
@@ -304,33 +343,33 @@ impl Engine {
     fn prepare_dispatch_guard(
         &mut self,
         at: &Dispatch<'_>,
-        seat: &Seat,
-        strategy: Option<&str>,
-    ) -> Result<Option<(bool, bool)>, EngineError> {
-        let gate_effect = arms_effect_gate_head(&at.body, seat, strategy);
-        let container_ro = match self.container_body_read_only(&at.body, at.site_name, gate_effect)
-        {
-            Ok(ro) => ro,
-            Err(refusal) => {
-                self.park(&Park::ruled(refusal.to_string()))?;
-                return Ok(None);
-            }
-        };
+        start: &Start<'_>,
+    ) -> Result<Option<Observation>, EngineError> {
+        let container_ro =
+            match self.container_body_read_only(&at.body, at.site_name, start.gate_effect) {
+                Ok(ro) => ro,
+                Err(refusal) => {
+                    self.park(&Park::ruled(refusal.to_string()))?;
+                    return Ok(None);
+                }
+            };
         if let Err(err) = self.ensure_results_dir() {
             self.park(&Park::ruled(format!(
                 "workspace scratch/results directory preparation failed: {err}"
             )))?;
             return Ok(None);
         }
-        Ok(Some((gate_effect, container_ro)))
+        Ok(Some(Observation {
+            gate_effect: start.gate_effect,
+            protected: start.protected,
+            container_ro,
+        }))
     }
 
     fn start_dispatch<'a>(
         &mut self,
         at: &Dispatch<'a>,
-        seat: &Seat,
-        (strategy, protected): (Option<&str>, bool),
-        (snapshot_opted_in, gate_read): (bool, Option<&GateReadRequest>),
+        start: Start<'_>,
         selection: &Selection,
         started: Value,
     ) -> Result<Option<DispatchLaunch<'a>>, EngineError> {
@@ -341,27 +380,28 @@ impl Engine {
                 return Ok(None);
             }
         };
-        let Some((gate_effect, container_ro)) = self.prepare_dispatch_guard(at, seat, strategy)?
-        else {
+        let Some(observation) = self.prepare_dispatch_guard(at, &start)? else {
             return Ok(None);
         };
-        let preflight_err = if snapshot_opted_in {
-            crate::snapshot::preflight(&self.repo).err()
-        } else {
-            None
-        };
+        let preflight_err = start
+            .snapshot
+            .and_then(|_| crate::snapshot::preflight(&self.repo).err());
         // The container baseline must include the engine's patch publication.
         // Arm the gate's Git span first so it can still refuse a stale patch.
-        let defer_ro = container_ro && gate_read.is_some();
-        let permit = if preflight_err.is_none() {
+        let defer_ro = observation.container_ro && start.gate_read.is_some();
+        let permit = if preflight_err.is_none() && self.boundary != Boundary::MicroVm {
             // A crash between the durable start and spawn recovers the
             // attempt as indeterminate.
-            match self.arm_observation(&at.body, gate_effect, protected, container_ro && !defer_ro)
-            {
+            match self.arm_observation(
+                &at.body,
+                observation.gate_effect,
+                observation.protected,
+                observation.container_ro && !defer_ro,
+            ) {
                 Ok(permit) => Some(permit),
                 Err(refused) => {
                     let error = refused.into_error();
-                    self.spans.abandon();
+                    self.attempt.spans.abandon();
                     self.park_refused_arm(&error)?;
                     return Ok(None);
                 }
@@ -375,8 +415,9 @@ impl Engine {
         self.finish_admitted_dispatch(
             at,
             preflight_err,
-            gate_read,
-            (gate_effect, protected, container_ro, defer_ro),
+            start.gate_read,
+            observation,
+            defer_ro,
             permit,
         )
     }
@@ -386,11 +427,12 @@ impl Engine {
         at: &Dispatch<'a>,
         preflight_err: Option<crate::snapshot::SnapshotError>,
         gate_read: Option<&GateReadRequest>,
-        (gate, protected, guard, defer_ro): (bool, bool, bool, bool),
+        observation: Observation,
+        defer_ro: bool,
         permit: Option<ArmedSpan<Dispatch<'a>>>,
     ) -> Result<Option<DispatchLaunch<'a>>, EngineError> {
         if let Some(err) = preflight_err {
-            self.record_unready(at, &err)?;
+            self.record_attempt_setup_failure(at, &err)?;
             return Ok(None);
         }
         if !self.prepare_gate_read_patch(at, gate_read)? {
@@ -399,29 +441,34 @@ impl Engine {
         if defer_ro {
             self.arm_effect_container_ro();
         }
-        Ok(permit.map(|effect| DispatchLaunch {
-            gate,
-            protected,
-            guard,
-            effect,
+        Ok(Some(DispatchLaunch {
+            observation,
+            effect: permit,
         }))
     }
 
     /// The admitted attempt's plans provisioned by `provision` on the host
     /// as `observed`, and its body run on what provisioning left of its
     /// `deadline`, which began at `began`.
-    fn provisioned_body(
+    pub(super) fn provisioned_body(
         &mut self,
-        at: &Dispatch<'_>,
+        plan: AttemptPlan<'_>,
         mut input: Value,
-        (began, deadline): (Instant, deadline::Deadline),
-        (observed, mut selection): (Observed, Selection),
+        observed: Observed,
         provision: Box<Provision<'_>>,
         _effect: ArmedSpan<Dispatch<'_>>,
     ) -> Result<(), EngineError> {
-        let ids = [at.effect_id, at.attempt_id, at.site_name];
-        let mut remaining = deadline.bound();
-        if !provision(self, ids, &mut selection, (began, &mut remaining), observed)? {
+        let at = &plan.at;
+        let mut selection = plan.selection;
+        let mut remaining = plan.deadline.bound();
+        if !provision(
+            self,
+            &at.ids(),
+            &mut selection,
+            plan.began,
+            &mut remaining,
+            observed,
+        )? {
             return Ok(());
         }
         if !self.verify_approved_target_before_launch(at)? {
@@ -430,7 +477,7 @@ impl Engine {
         selection.kept_sessions = match super::kept_sessions::prepare(self, at, &selection, &input)
         {
             Ok(homes) => homes,
-            Err(error) => return self.record_unready(at, &error),
+            Err(error) => return self.record_attempt_setup_failure(at, &error),
         };
         let hands = self.runtime_hands(at.site_name);
         // Sealed once its plans are provisioned, as members and steps are
@@ -438,7 +485,7 @@ impl Engine {
         // serves none, and takes this same compose-and-mark path.
         let brokers = selection.brokers(at.site_name);
         let single = self.composed_single(at, &selection, &mut input, hands.as_ref(), brokers);
-        self.run_body(at, input, &deadline, remaining, &selection, single)
+        self.run_body(at, input, &plan.deadline, remaining, &selection, single)
     }
 
     /// The world changed between request and execution (bundle edit,
@@ -588,11 +635,10 @@ impl Engine {
         at: &Dispatch<'_>,
         selection: &Selection,
     ) -> Result<Vec<(String, String)>, RetryRefusal> {
-        if self.cooldown.refused.is_empty() {
+        if self.attempt.refused.is_empty() {
             return Ok(Vec::new());
         }
-        let mut routes: BTreeSet<(String, String)> =
-            self.cooldown.refused.iter().cloned().collect();
+        let mut routes: BTreeSet<(String, String)> = self.attempt.refused.iter().cloned().collect();
         for (site, _) in invocation_sites(at.body) {
             let label = site_label(at.site_name, &site);
             // The capability walk seals facts for each executable site
@@ -692,7 +738,7 @@ impl Engine {
         // so their answers are the wait's end, journaled here as `probes`.
         // A single seat writes one entry; a panel writes one per answered
         // member, in the wait's declared order (decision 0103 slice 4c2a).
-        let answers = std::mem::take(&mut self.cooldown.answers);
+        let answers = std::mem::take(&mut self.attempt.answers);
         if !answers.is_empty() {
             started["probes"] =
                 serde_json::to_value(&answers).expect("a probe answer is four serializable fields");
@@ -742,7 +788,7 @@ impl Engine {
             ExecutableBody::Invocation(Invocation::Single { .. }) => {
                 let spawn = single.expect("a single seat composed its command");
                 let plan = selection.plan(&None);
-                self.active_idempotency_key =
+                self.attempt.active_idempotency_key =
                     super::effect_replay::requested_idempotency_key(at.events, at.effect_id);
                 let mut run = self.run_driver(
                     at.effect_id,
@@ -775,7 +821,7 @@ impl Engine {
         if self.check_single_gate_private_head(at, &run)? {
             return Ok(());
         }
-        super::private_git::apply_to_single(self.private_git.take(), &mut run);
+        super::private_git::apply_to_single(self.attempt.private_git.take(), &mut run);
         let boundary = self.site_boundary(at.site_name);
         self.conclude_single_at(
             super::effect_replay::SingleTarget {
@@ -946,26 +992,6 @@ fn spawned(
     Ok(process)
 }
 
-/// Decision 0048's walk refusal, worded for the spawn it refused (#832).
-/// Under a boxed boundary the engine composes no unboxed exec dispatch with
-/// hands, so a spawn there led by a `hands` segment, the box's own prefix
-/// as composition carried it, is boxed; every other one, a hands-less site
-/// in a boxed realm among them, is unboxed and keeps 0048's own text.
-fn rewalk_refusal(bundle: &Bundle, spawn: &SiteSpawn, (layer, key): (String, String)) -> String {
-    let led = spawn.segments.first().map(|segment| segment.origin);
-    match bundle.boundary.is_boxed() && led == Some(Origin::Hands) {
-        true => format!(
-            "boxed exec dispatch refused: layer '{layer}' moved since the compile ({key}); the \
-             bytes a gate runs must be the bytes its digest names (decision 0046 ruling 4, \
-             decision 0048, #832)"
-        ),
-        false => format!(
-            "unboxed exec dispatch refused: layer '{layer}' moved since the compile ({key}); \
-             the bytes an unboxed gate runs must be the bytes its digest names (decision 0046 ruling 4)"
-        ),
-    }
-}
-
 /// The input digest recorded when `effect_id` was requested.
 fn requested_digest(events: &[EventEnvelope], effect_id: &str) -> Result<String, EngineError> {
     super::effect_replay::requested_field(events, effect_id, "input_digest")
@@ -974,17 +1000,6 @@ fn requested_digest(events: &[EventEnvelope], effect_id: &str) -> Result<String,
             let detail = format!("no requested event for {effect_id}");
             EngineError::Invariant("effect requested", detail)
         })
-}
-
-/// The attempt's `driver` label, as every consumer displays it.
-fn driver_label(body: ExecutableBody<'_>) -> String {
-    match body {
-        ExecutableBody::Invocation(Invocation::Single { command, .. }) => command[0].clone(),
-        ExecutableBody::Invocation(Invocation::Panel { members, aggregate }) => {
-            format!("panel[{}]:{}", members.len(), aggregate.input_word())
-        }
-        ExecutableBody::Sequence { steps } => format!("sequence[{}]", steps.len()),
-    }
 }
 
 #[cfg(test)]

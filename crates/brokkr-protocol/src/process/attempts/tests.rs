@@ -64,6 +64,7 @@ fn closed(group: i32, recorded: &[Entry], before: &[Entry]) -> Live {
         ended: None,
         meter: Meter::new(),
         spawned: Instant::now(),
+        stage: None,
     }
 }
 
@@ -1500,3 +1501,132 @@ fn the_watchdog_kills_at_its_deadline_while_the_registry_is_held() {
 
 #[cfg(target_os = "linux")]
 mod questions;
+
+#[test]
+fn stopping_removes_every_private_stage_even_after_a_cleanup_failure() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let first = Stage::create().unwrap();
+    let second = Stage::create().unwrap();
+    let root = Path::new(second.path()).to_owned();
+    let sibling = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(sibling.path(), root.join("link")).unwrap();
+    fs::set_permissions(sibling.path(), fs::Permissions::from_mode(0o500)).unwrap();
+    // Replace the first attempt's directory with a link to a sibling.
+    fs::remove_dir(first.path()).unwrap();
+    std::os::unix::fs::symlink(sibling.path(), first.path()).unwrap();
+    let first = Arc::new(first);
+    let mut attempts = registry([closed(GROUP, &[], &[]), closed(GROUP + 1, &[], &[])]);
+    attempts.attempts.get_mut(&0).unwrap().stage = Some(first.clone());
+    attempts.attempts.get_mut(&1).unwrap().stage = Some(Arc::new(second));
+    let host = Host {
+        table: || Ok(table([])),
+        ..Host::REAL
+    };
+    let reason = stop(&mut attempts, host).unwrap_err();
+    fs::remove_file(first.path()).unwrap();
+    assert_eq!(reason, Unsettled::Stage(std::io::ErrorKind::InvalidData));
+    assert_eq!(
+        reason.to_string(),
+        "its private Vibe launch directory could not be removed: invalid data"
+    );
+    assert!(!root.try_exists().unwrap());
+    assert_eq!(
+        fs::metadata(sibling.path()).unwrap().permissions().mode() & 0o777,
+        0o500
+    );
+}
+
+#[test]
+fn stage_open_failure_removes_the_new_parent() {
+    let mut created = std::path::PathBuf::new();
+    let result = Stage::create_with(|path| {
+        created.push(path);
+        assert!(created.is_dir());
+        Err(Errno::MFILE)
+    });
+    assert_eq!(result.err().unwrap().raw_os_error(), Some(libc::EMFILE));
+    assert!(!created.try_exists().unwrap());
+}
+
+#[test]
+fn stage_cleanup_removes_credentials_below_unreadable_directories() {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let stage = Stage::create().unwrap();
+    let root = Path::new(stage.path());
+    let turn = root.join("turn");
+    let home = turn.join("VIBE_HOME");
+    fs::create_dir_all(&home).unwrap();
+    fs::write(home.join("oidc_tokens.json"), b"staged access").unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o000)).unwrap();
+    fs::set_permissions(&turn, fs::Permissions::from_mode(0o111)).unwrap();
+
+    assert_eq!(stage.remove(), Ok(()));
+    assert!(!root.try_exists().unwrap());
+}
+
+#[test]
+fn stage_cleanup_has_bounded_descriptors_at_depth() {
+    use rustix::process::{getrlimit, setrlimit, Resource};
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::Path;
+
+    let test = "process::attempts::tests::stage_cleanup_has_bounded_descriptors_at_depth";
+    if !crate::process::in_its_own_engine(test) {
+        return;
+    }
+    let stage = Stage::create().unwrap();
+    let root = Path::new(stage.path());
+    let mut leaf = root.to_owned();
+    for _ in 0..320 {
+        leaf.push("d");
+        fs::create_dir(&leaf).unwrap();
+    }
+    fs::write(leaf.join("oidc_tokens.json"), b"staged access").unwrap();
+    for dir in leaf.ancestors().take_while(|dir| *dir != root) {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o500)).unwrap();
+    }
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = Some(limit.current.unwrap_or(32).min(32));
+    setrlimit(Resource::Nofile, limit).unwrap();
+    assert_eq!(stage.remove(), Ok(()), "{}", stage.path());
+    assert!(!root.try_exists().unwrap());
+}
+
+#[test]
+fn stage_cleanup_stays_on_the_held_root_after_a_swap() {
+    use std::fs;
+    use std::path::Path;
+
+    let stage = Stage::create().unwrap();
+    let root = Path::new(stage.path());
+    let sibling = tempfile::tempdir_in(root.parent().unwrap()).unwrap();
+    let moved = sibling.path().join("moved");
+    let other = sibling.path().join("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("keep"), b"unrelated").unwrap();
+    fs::write(root.join("credential"), b"staged").unwrap();
+    let target = sibling.path().join("target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("keep"), b"outside").unwrap();
+    std::os::unix::fs::symlink(&target, root.join("link")).unwrap();
+
+    let result = stage.remove_with(|| {
+        fs::rename(root, &moved).unwrap();
+        fs::rename(&other, root).unwrap();
+    });
+    assert_eq!(
+        result,
+        Err(Unsettled::Stage(std::io::ErrorKind::InvalidData))
+    );
+    fs::rename(root, &other).unwrap();
+    assert_eq!(fs::read(other.join("keep")).unwrap(), b"unrelated");
+    assert_eq!(fs::read(target.join("keep")).unwrap(), b"outside");
+    assert_eq!(fs::read_dir(moved).unwrap().count(), 0);
+}

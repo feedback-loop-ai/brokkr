@@ -2,7 +2,7 @@
 //! per-store dispatchers, and route-cooldown fencing (`#1455` Slice 2B).
 
 use std::collections::BTreeSet;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex};
 
 use brokkr_store::ports::{
     CoordinationStore, EventLog, PortLock, PortLockOutcome, ProjectionStore, SessionPorts,
@@ -12,6 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::config::PgConfig;
 use crate::error::PgError;
+use crate::fence;
 use crate::wire::{PgClient, PgRow, QueryResult};
 
 const TRY_ADVISORY_LOCK_SQL: &str = "SELECT pg_try_advisory_lock($1::bigint)";
@@ -82,11 +83,15 @@ pub(crate) fn try_lock_route_xact(
     provider: &str,
     route: &str,
 ) -> Result<bool, StoreError> {
-    let key = route_key(provider, route).to_string();
+    let key = route_key(provider, route);
     let res = tx
-        .query(TRY_ADVISORY_XACT_LOCK_SQL, &[Some(key.as_str())])
+        .query(TRY_ADVISORY_XACT_LOCK_SQL, &[Some(&key.to_string())])
         .map_err(PgError::into_store_error)?;
-    Ok(first_row_bool(&res.rows))
+    let acquired = pg_bool(&res);
+    if !acquired {
+        fence::check_route_wait(tx, key)?;
+    }
+    Ok(acquired)
 }
 
 fn first_row_bool(rows: &[PgRow]) -> bool {
@@ -132,7 +137,7 @@ pub(crate) fn run_with_non_inverting_routes(
     mut body: impl FnMut(&mut PgClient) -> Result<(), StoreError>,
 ) -> Result<(), StoreError> {
     loop {
-        let attempt = crate::lock_client(client).in_transaction(
+        let attempt = fence::lock_unfenced(client)?.in_transaction(
             |tx| {
                 try_lock_routes_xact(tx, routes)?;
                 body(tx).map_err(RouteTryErr::Store)
@@ -142,9 +147,28 @@ pub(crate) fn run_with_non_inverting_routes(
         match attempt {
             Ok(()) => return Ok(()),
             Err(RouteTryErr::Store(err)) => return Err(err),
-            Err(RouteTryErr::Contended(key)) => wait_for_route_release(config, key)?,
+            Err(RouteTryErr::Contended(key)) => {
+                wait_for_route_release(config, key)?;
+            }
         }
     }
+}
+
+fn verify_session(
+    client: &mut PgClient,
+    owner: &mut PgClient,
+    identity: &crate::PgHandleIdentity,
+) -> Result<(), StoreError> {
+    // The endpoint may have moved since connect. Only lend the original
+    // store's identity to a session proved to reach the same live database.
+    if crate::fence::read_session_context(client).map_err(PgError::into_store_error)?
+        != identity.session
+        || !crate::fence::prove_same_live_server(client, owner)
+            .map_err(PgError::into_store_error)?
+    {
+        return Err(StoreError::SplitSessionUnsupported);
+    }
+    Ok(())
 }
 
 /// Acquire a non-blocking PostgreSQL session advisory lock on a dedicated
@@ -158,18 +182,11 @@ pub(crate) fn try_acquire_session_lock(
     namespace: &str,
     subject: &str,
 ) -> Result<PortLockOutcome, StoreError> {
+    coord.check_unfenced()?;
     let config = coord.config();
     let colocated = coord.colocated();
     let mut client = PgClient::connect(config).map_err(PgError::into_store_error)?;
-    // The endpoint may have moved since connect. Only lend the original
-    // store's identity to a session proved to reach the same live database.
-    if crate::fence::read_session_context(&mut client).map_err(PgError::into_store_error)?
-        != identity.session
-        || !crate::fence::prove_same_live_server(&mut client, &mut *coord.lock()?)
-            .map_err(PgError::into_store_error)?
-    {
-        return Err(StoreError::SplitSessionUnsupported);
-    }
+    verify_session(&mut client, &mut *coord.lock()?, identity)?;
     let advisory = advisory_key(namespace, subject);
     let key = advisory.to_string();
     let res = client
@@ -178,28 +195,33 @@ pub(crate) fn try_acquire_session_lock(
     if !pg_bool(&res) {
         return Ok(PortLockOutcome::Contended);
     }
+    // PortLock serializes its probes. Give the check its own proven peer
+    // so it never waits on the lock owner while holding that serialization.
+    let mut observer = PgClient::connect(config).map_err(PgError::into_store_error)?;
+    verify_session(&mut observer, &mut client, identity)?;
     let pid = client.backend_pid().map_err(PgError::into_store_error)?;
     client.set_advisory_lock_guard(key.clone());
     let epoch = bump_lock_fence(&mut client, &key).map_err(PgError::into_store_error)?;
     let shared = Arc::new(Mutex::new(client));
+    let identity = identity.for_lock_session();
     let session = SessionPorts {
         event_log: colocated.event_log.then(|| {
             Box::new(crate::PgEventLog::from_store(
                 Arc::clone(&shared),
                 Box::new(config.clone()),
-                Arc::clone(identity),
+                Arc::clone(&identity),
                 true,
             )) as Box<dyn EventLog + Send>
         }),
         projections: colocated.projections.then(|| {
             Box::new(crate::PgProjectionStore::from_store(
                 Arc::clone(&shared),
-                Arc::clone(identity),
+                Arc::clone(&identity),
             )) as Box<dyn ProjectionStore + Send>
         }),
         coordination: Some(Box::new(crate::PgCoordinationStore::from_store(
             crate::CoordinationClient::new(Arc::clone(&shared), config.clone(), colocated),
-            Arc::clone(identity),
+            Arc::clone(&identity),
             link.cloned(),
         )) as Box<dyn CoordinationStore + Send>),
     };
@@ -209,26 +231,31 @@ pub(crate) fn try_acquire_session_lock(
     Ok(PortLockOutcome::Acquired(
         PortLock::with_session(
             move || {
-                let mut client = release_client
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
+                let mut client = fence::lock_unfenced(&release_client)
+                    .expect("PortLock outlives every borrow of its session ports");
                 let _ = client.query(ADVISORY_UNLOCK_SQL, &[Some(release_key.as_str())]);
             },
             move || {
-                let mut client = shared.lock().unwrap_or_else(PoisonError::into_inner);
-                client
-                    .query(CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
-                    .ok()
-                    .is_some_and(|res| pg_bool(&res))
+                let busy = || {
+                    observer
+                        .in_transaction(
+                            |tx| tx.peer_lock_held((pid, advisory, epoch)),
+                            std::convert::identity,
+                        )
+                        .unwrap_or(false)
+                };
+                fence::probe_client(&shared, busy, |client| {
+                    client
+                        .query(CHECK_ADVISORY_LOCK_SQL, &[Some(key.as_str())])
+                        .map(|res| pg_bool(&res))
+                        .map_err(PgError::into_store_error)
+                })
             },
             session,
         )
         .with_postgres_advisory_lock(pid, advisory, epoch)
         .with_co_guard_hook(move |guard| {
-            hook_client
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .set_peer_guard(guard);
+            fence::set_peer_guard(&hook_client, guard);
         }),
     ))
 }

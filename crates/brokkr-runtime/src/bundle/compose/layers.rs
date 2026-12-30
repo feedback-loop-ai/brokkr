@@ -179,15 +179,17 @@ pub(super) fn sealed(
         dir,
         name,
         chain,
-        None,
-        None,
-        &BTreeMap::new(),
-        &Map::new(),
+        crate::bundle::ManifestRecords {
+            agents: None,
+            drivers: None,
+            hands: &BTreeMap::new(),
+            select: &Map::new(),
+            // Nor does an ancestor hold or grant a capability (decision
+            // 0065): authority belongs to the composed bundle compiled in
+            // a realm, so a layer's digest carries none and does not move.
+            capabilities: None,
+        },
         (brokkr_core::realms::Boundary::Namespace, boundary),
-        // Nor does an ancestor hold or grant a capability (decision
-        // 0065): authority belongs to the composed bundle compiled in
-        // a realm, so a layer's digest carries none and does not move.
-        None,
         &read.digests(),
     )?;
     let files = manifest["files"]

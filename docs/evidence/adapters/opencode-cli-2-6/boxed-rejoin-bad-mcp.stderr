@@ -1,0 +1,21 @@
+timestamp=2026-12-29T01:03:39.121Z level=INFO run=021c77f2 message="cli starting" version=2.6.4 channel=latest local=false args="[\"serve\",\"--stdio\",\"--port\",\"0\"]" role=cli
+timestamp=2026-12-29T01:03:39.374Z level=INFO run=021c77f2 message="watcher started" path=/etc type=entries backend=node ignores=0 http.span=85 role=server
+timestamp=2026-12-29T01:03:39.374Z level=INFO run=021c77f2 message="watcher started" path=/lab/oc/home type=entries backend=node ignores=0 http.span=85 role=server
+timestamp=2026-12-29T01:03:39.393Z level=INFO run=021c77f2 message="watcher started" path=/lab/oc/home/cfg/opencode type=directory backend=inotify ignores=6 http.span=104 role=server
+timestamp=2026-12-29T01:03:39.410Z level=INFO run=021c77f2 message="location services booted" directory=/lab/oc/ws workspaceID=undefined durationMs=56 http.span=121 role=server
+timestamp=2026-12-29T01:03:39.778Z level=INFO run=021c77f2 message="watcher started" path=/lab/oc/home/cfg/opencode/AGENTS.md type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:39.791Z level=INFO run=021c77f2 message="watcher started" path=/lab/oc/home/cfg/opencode/skill type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:39.791Z level=INFO run=021c77f2 message="watcher started" path=/lab/oc/home/cfg/opencode/skills type=file backend=node ignores=0 role=server
+timestamp=2026-12-29T01:03:39.812Z level=INFO run=021c77f2 message=event event.id=evt_2bf530924001rmUpOZMix2eD61 event.created=1798506219812 event.type=provider.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=523 role=server
+timestamp=2026-12-29T01:03:39.815Z level=INFO run=021c77f2 message=event event.id=evt_2bf530927001nhCGiu9qM0TRIT event.created=1798506219815 event.type=model.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=526 role=server
+timestamp=2026-12-29T01:03:39.857Z level=INFO run=021c77f2 message=event event.id=evt_2bf53095100166Wj5OjuZ5U1DF event.created=1798506219857 event.type=agent.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=568 role=server
+timestamp=2026-12-29T01:03:39.857Z level=INFO run=021c77f2 message=event event.id=evt_2bf530951002HWz5luYX93sNhn event.created=1798506219857 event.type=command.updated event.location.directory=/lab/oc/ws event.location.workspaceID=undefined event.data={} http.span=568 role=server
+timestamp=2026-12-29T01:03:39.888Z level=WARN run=021c77f2 message="mcp connect failed" server=brokkr status.status=failed status.error="NotFound: ChildProcess.spawn (/nonexistent/brokkr-hands )" http.span=599 role=server server=brokkr directory=/lab/oc/ws connectionID=a69c7b51-e7d3-43ec-8046-ce41635fb9fa
+timestamp=2026-12-29T01:03:39.960Z level=INFO run=021c77f2 message="Sent HTTP response" http.span=548 role=server http.method=GET http.url=/api/event http.status=200
+timestamp=2026-12-29T01:03:39.973Z level=INFO run=021c77f2 message="shutdown started" signal=SIGTERM role=cli
+timestamp=2026-12-29T01:03:39.974Z level=INFO run=021c77f2 message="watcher stopped" path=/lab/oc/home/cfg/opencode/skill type=file role=server
+timestamp=2026-12-29T01:03:39.974Z level=INFO run=021c77f2 message="watcher stopped" path=/lab/oc/home/cfg/opencode/skills type=file role=server
+timestamp=2026-12-29T01:03:39.976Z level=INFO run=021c77f2 message="watcher stopped" path=/lab/oc/home/cfg/opencode/AGENTS.md type=file role=server
+timestamp=2026-12-29T01:03:39.988Z level=INFO run=021c77f2 message="watcher stopped" path=/etc type=entries http.span=699 role=server
+timestamp=2026-12-29T01:03:39.988Z level=INFO run=021c77f2 message="watcher stopped" path=/lab/oc/home type=entries http.span=699 role=server
+timestamp=2026-12-29T01:03:39.988Z level=INFO run=021c77f2 message="watcher stopped" path=/lab/oc/home/cfg/opencode type=directory http.span=699 role=server

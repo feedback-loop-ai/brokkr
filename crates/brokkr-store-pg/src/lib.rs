@@ -55,6 +55,7 @@ mod schema;
 mod scram;
 #[macro_use]
 mod store_ports;
+mod subscription;
 mod wire;
 mod wire_codec;
 mod worktrees;
@@ -87,6 +88,8 @@ mod realm_tests;
 mod session_tests;
 #[cfg(test)]
 mod slice2b_tests;
+#[cfg(test)]
+mod subscription_tests;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
@@ -191,7 +194,7 @@ impl PgStore {
                 coord_cfg.clone(),
                 claim::ColocatedPorts {
                     event_log: colocated_coordination,
-                    projections: proj_identity.is_shared_with(&coord_identity),
+                    projections: proj_identity.is_same_database_as(&coord_identity),
                 },
             ),
             event_identity,

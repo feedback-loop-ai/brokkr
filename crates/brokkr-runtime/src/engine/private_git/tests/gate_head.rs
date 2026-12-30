@@ -73,7 +73,7 @@ fn a_single_gate_check_passes_over_what_it_cannot_judge() {
     }
 
     for eng in [&unarmed, &armed] {
-        assert!(eng.private_git.is_some());
+        assert!(eng.attempt.private_git.is_some());
         let events = eng.store.load(&eng.run_id).unwrap();
         assert!(!events.iter().any(|e| e.event_type == EffectIndeterminate));
     }
@@ -96,7 +96,7 @@ fn a_single_gate_that_moved_its_head_concludes_there() {
     assert_eq!(moved_heads(&eng).head_at_start, Some(fx.base_oid.clone()));
     let events = eng.store.load(&eng.run_id).unwrap();
     assert!(!events.iter().any(|e| e.event_type == EffectSucceeded));
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
     assert_eq!(
         git_ok(&fx.main, &["rev-parse", "refs/heads/brokkr/entry-1"]),
         fx.base_oid
@@ -174,7 +174,7 @@ fn an_admission_refusal_the_journal_refuses_ends_the_drive() {
 
     let events = eng.store.load(&eng.run_id).unwrap();
     assert!(!events.iter().any(|e| e.event_type == EffectStarted));
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
 }
 
 /// A gate span armed before admission staged the private store reads the
@@ -191,14 +191,11 @@ fn a_host_staged_entry_is_no_changed_tree_for_a_span_armed_before_admission() {
     git_ok(&fx.wt_a, &["add", "staged.txt"]);
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("staged.db"), "staged");
     let _ = eng.begin_effect_span(true, true, false);
-    assert!(eng.private_git.is_none());
+    assert!(eng.attempt.private_git.is_none());
 
-    assert!(admit_fixture_work(
-        &mut eng,
-        ["e-staged", "a-staged", "work"]
-    ));
+    assert!(admit_fixture_work(&mut eng, "e-staged", "a-staged"));
 
-    assert!(eng.private_git.is_some());
+    assert!(eng.attempt.private_git.is_some());
     assert_eq!(
         eng.check_gate_span(crate::engine::heads::Span::Effect, "e-staged"),
         None
@@ -296,7 +293,7 @@ fn a_host_commit_is_a_moved_head_for_a_span_armed_before_admission() {
     let _coord = Coordinated::at(host.home());
     let mut eng = fx.boxed_engine(&fx.wt_a, &fx.root.join("host-moved.db"), "host-moved");
     let _ = eng.begin_effect_span(true, true, false);
-    assert!(admit_fixture_work(&mut eng, ["e-moved", "a-moved", "work"]));
+    assert!(admit_fixture_work(&mut eng, "e-moved", "a-moved"));
     git_ok(
         &fx.wt_a,
         &[
@@ -366,12 +363,19 @@ fn an_admission_that_cannot_read_the_private_tree_settles_the_attempt() {
     std::fs::remove_file(&blob).unwrap();
     fifo(&blob, 0o600);
     let (admitted, waited) = stalled(|| {
-        let ids = ["effect", "attempt", "work"];
-        let began = (
+        let ids = crate::engine::broker::Attempt {
+            effect: "effect",
+            attempt: "attempt",
+            site: "work",
+        };
+        eng.admit(
+            &ids,
+            crate::engine::broker::admission::Target { body, gate: false },
+            &selection,
             std::time::Instant::now(),
             std::time::Duration::from_secs(60),
-        );
-        eng.admit(ids, (body, false), &selection, began, &observed())
+            &observed(),
+        )
     });
     assert_eq!((admitted.unwrap(), waited), (false, 1));
     let (event, payload) = last(&eng);
@@ -380,7 +384,7 @@ fn an_admission_that_cannot_read_the_private_tree_settles_the_attempt() {
     let told = payload["reason"].as_str().unwrap();
     assert_eq!(event, EffectIndeterminate);
     assert!(told.starts_with(&reason), "{told}");
-    assert_eq!(eng.held, None);
+    assert_eq!(eng.attempt.held, None);
     let (standing, settled) = host.attempts(&fx.wt_a, &eng.run_id);
     assert_eq!((standing.len(), settled.len()), (0, 1));
 }

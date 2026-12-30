@@ -199,18 +199,13 @@ pub(super) fn seal_chain_bundle(
 
     let projections = assemble::projections(&merged.sites);
     let select_records = assemble::select_records(&merged.seats);
-    let drivers = (!projections.drivers.is_empty()).then_some(&projections.drivers);
     let consumed = consumed_chain_doc(&doc.name, &bound_doc);
     let mut manifest = manifest_for(
         dir,
         &doc.name,
         &[],
-        Some(&projections.records),
-        drivers,
-        &projections.hands,
-        &select_records,
+        projections.manifest_records(&select_records, flat_capabilities),
         (boundary, crate::container::hands_boundary(boundary)),
-        Some(flat_capabilities),
         &consumed,
     )?;
     if !bound_doc.held.intact(&bound_doc.digest, bound_doc.bytes) {

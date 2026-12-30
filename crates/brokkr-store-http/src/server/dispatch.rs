@@ -11,8 +11,9 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::page::Kept;
 use brokkr_store::ports::{
-    folded_run, has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CoordinationStore,
-    EntryPin, EventLog, Judgement, KeptAsk, KeptRow, RunStarter,
+    folded_run, has_wait_event, verify_chain_checked, ClaimLease, ClaimOutcome, CooldownPorts,
+    CooldownStore, CoordinationLocks, CoordinationStore, EntryPin, EventLog, Judgement, KeptAsk,
+    KeptRow, ProbeHolds, ProviderLifts, QueueClaims, QueuePorts, QueueRead, QueueWrite, RunStarter,
 };
 use brokkr_store::{
     Attribution, CooldownRound, EntryId, Generation, NewEntry, NewLiftGrant, QueueRefusal,
@@ -26,10 +27,10 @@ use super::http::Status;
 use super::shipped::ShippedLog;
 use super::{Ports, Reply};
 use crate::body::{
-    AppendReq, ApplyReq, AskReq, BesideReq, ClaimReply, ClaimReq, CommandReq, EffectReq, Empty,
-    EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq, FromReq, GrantReq,
-    LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq, ReadReq, RebuildReq,
-    RoundReq, RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
+    AppendReq, ApplyReq, AskReq, BesideReq, ClaimLeaseLookup, ClaimReply, ClaimReq, CommandReq,
+    EffectReq, Empty, EndProbeReq, EnqueueReq, EntryReq, EnvelopesReq, FailReq, FencedCreateReq,
+    FromReq, GrantReq, LeaseReq, LinkReq, ManifestReq, MarkReq, NowReq, PendingReadReq, PidReq,
+    ReadReq, RebuildReq, RoundReq, RunReq, SettleReq, StepReq, StreamReq, WriterMarkReq, WriterReq,
 };
 use crate::lock_subject::{DecodedAdopt, DecodedSpawn};
 use crate::op::{ClaimOp, CooldownOp, EntryOp, LiftOp, LogOp, OriginOp, ProjectionOp};
@@ -38,20 +39,6 @@ use crate::wire::{
     WireEffectLifts, WireError, WireHeld, WireQueueEntry, WireRoundAppend,
 };
 use crate::HttpStoreError;
-
-/// Decode `body` as `Q` and answer with what `call` makes of it.
-pub(super) fn answer_with<Q: DeserializeOwned>(
-    body: &[u8],
-    call: impl FnOnce(Q) -> Result<Reply, StoreError>,
-) -> Reply {
-    match serde_json::from_slice::<Q>(body) {
-        Ok(req) => call(req).unwrap_or_else(refused),
-        Err(err) => Reply::refusal(
-            Status::BadRequest,
-            &format!("the request body is not this operation's: {err}"),
-        ),
-    }
-}
 
 /// Outcome of dispatching one non-lock `/v1` operation: either a finished HTTP
 /// reply (`200 OK` / `400 Bad Request`) or the typed [`StoreError`] from the
@@ -134,8 +121,8 @@ pub(crate) fn dispatch(
         WorkOp::Origin(op) => origin(ports.event_log, op, body),
         WorkOp::Projection(op) => projection(ports, op, body, log_id, lost),
         WorkOp::Claim(op) => claim(ports.coordination, op, body),
-        WorkOp::AdoptPort(req) => adopt_port(ports.coordination, req, entry_pin),
-        WorkOp::SpawnPort(req) => spawn_port(ports.coordination, req, entry_pin),
+        WorkOp::AdoptPort(req) => adopt_port(&QueuePorts::new(ports.coordination), req, entry_pin),
+        WorkOp::SpawnPort(req) => spawn_port(&QueuePorts::new(ports.coordination), req, entry_pin),
         WorkOp::Entry(op) => entry(ports.coordination, op, body),
         WorkOp::Cooldown(op) => cooldown(ports.coordination, op, body),
         WorkOp::SyncPending => {
@@ -147,13 +134,13 @@ pub(crate) fn dispatch(
                 lost.cooldown_check(),
             ))
         }
-        WorkOp::Lift(op) => lift(ports.coordination, op, body),
+        WorkOp::Lift(op) => lift(&CooldownPorts::new(ports.coordination), op, body),
     }
 }
 
 /// A new stream's chain, verified from the start before the backend sees
 /// it.
-fn verified_stream(req: &StreamReq) -> Result<(), StoreError> {
+fn verified_stream<M>(req: &StreamReq<M>) -> Result<(), StoreError> {
     verify_chain_checked(&req.run_id, (0, ZERO_HASH), &req.envelopes)
 }
 
@@ -193,11 +180,7 @@ fn load_pending(
 /// written inside the backend's route fence, in one step.
 pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Result<(), StoreError> {
     lost.check_run(&req.run_id)?;
-    let check_cooldown = match req.fence {
-        None => has_wait_event(&req.envelopes),
-        Some(_) => !ports.coordination.fenced_append_handles_cooldown_lock(),
-    };
-    if check_cooldown {
+    if req.fence.is_none() && has_wait_event(&req.envelopes) {
         lost.check_cooldown_append()?;
     }
     let head = (req.head_seq, req.head_hash.as_str());
@@ -219,7 +202,6 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
         .collect();
     let mut load = |peer: &str, abandoned| load_pending(ports.event_log, lost, peer, abandoned);
     let mut write = || {
-        ports.event_log.prepare_route_fence(&req.run_id, &routes)?;
         ports
             .event_log
             .append_envelopes(&req.run_id, head, &req.envelopes)
@@ -227,16 +209,86 @@ pub(crate) fn append(ports: Ports<'_>, req: AppendReq, lost: &LostLocks) -> Resu
     };
     ports
         .coordination
-        .append_clear_fenced_checked(
-            &req.run_id,
-            &routes,
-            fence.now,
+        .append_fenced_checked(
+            ports.event_log,
+            (&req.run_id, &routes, fence.now),
             &mut load,
             lost.cooldown_check(),
             &mut write,
         )
         .map(drop)
 }
+
+fn run_ids(
+    log: &dyn EventLog,
+    request: crate::body::RunIdsReq,
+) -> Result<crate::body::RunIdsReply, StoreError> {
+    use crate::body::{RunIdsReply, RunIdsReq};
+    match request {
+        RunIdsReq::All {} => log.list_run_ids().map(RunIdsReply::All),
+        RunIdsReq::After { after, limit } => {
+            log.run_ids_after(&after, limit).map(RunIdsReply::Batch)
+        }
+    }
+}
+
+fn adopt_stream(log: &dyn EventLog, r: crate::body::AdoptionReq) -> Result<(), StoreError> {
+    let stream = r.stream;
+    verified_stream(&stream)?;
+    brokkr_store::ports::validate_adoption_manifest(
+        &stream.run_id,
+        &stream.manifest,
+        &stream.envelopes,
+    )?;
+    log.adopt_run_stream(
+        &stream.run_id,
+        &stream.manifest,
+        &stream.envelopes,
+        &r.arrival,
+    )
+}
+
+fn log_arrival(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: RunReq| log.arrival(&r.run_id))
+}
+
+fn log_head(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: RunReq| log.head(&r.run_id))
+}
+
+fn log_read_stream(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: ReadReq| log.read_stream(&r.run_id, r.from_seq))
+}
+
+fn log_read_pending(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: PendingReadReq| {
+        log.read_pending_cooldown_stream(&r.run_id, r.abandoned_target)
+    })
+}
+
+fn log_manifest(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: RunReq| log.manifest(&r.run_id))
+}
+
+fn log_run_metadata(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: RunReq| log.run_metadata(&r.run_id))
+}
+
+fn log_run_claim_lease(log: &dyn EventLog, body: &[u8]) -> DispatchReply {
+    answer(body, |r: RunReq| log.run_claim_lease(&r.run_id))
+}
+
+pub(super) type LogRunRead = fn(&dyn EventLog, &[u8]) -> DispatchReply;
+
+pub(super) const LOG_RUN_READS: [(LogOp, LogRunRead); 7] = [
+    (LogOp::Arrival, log_arrival),
+    (LogOp::Head, log_head),
+    (LogOp::ReadStream, log_read_stream),
+    (LogOp::ReadPendingCooldownStream, log_read_pending),
+    (LogOp::Manifest, log_manifest),
+    (LogOp::RunMetadata, log_run_metadata),
+    (LogOp::RunClaimLease, log_run_claim_lease),
+];
 
 fn log(
     ports: Ports<'_>,
@@ -259,15 +311,19 @@ fn log(
             verified_stream(&r)
                 .and_then(|()| log.import_run_stream(&r.run_id, &r.manifest, &r.envelopes))
         }),
-        LogOp::Head => answer(body, |r: RunReq| log.head(&r.run_id)),
-        LogOp::ReadStream => answer(body, |r: ReadReq| log.read_stream(&r.run_id, r.from_seq)),
-        LogOp::ReadPendingCooldownStream => answer(body, |r: PendingReadReq| {
-            log.read_pending_cooldown_stream(&r.run_id, r.abandoned_target)
+        LogOp::AdoptRunStream => answer(body, |r| adopt_stream(log, r)),
+        LogOp::Arrival
+        | LogOp::Head
+        | LogOp::ReadStream
+        | LogOp::ReadPendingCooldownStream
+        | LogOp::Manifest
+        | LogOp::RunMetadata
+        | LogOp::RunClaimLease => LOG_RUN_READS[op as usize - LogOp::Arrival as usize].1(log, body),
+        LogOp::ListRunIds => answer(body, |r| run_ids(log, r)),
+        LogOp::ListActiveRunIds => answer(body, |_: Empty| log.list_active_run_ids()),
+        LogOp::FindRunByClaimLease => answer(body, |r: ClaimLeaseLookup| {
+            log.find_run_by_claim_lease(&r.lease)
         }),
-        LogOp::Manifest => answer(body, |r: RunReq| log.manifest(&r.run_id)),
-        LogOp::RunMetadata => answer(body, |r: RunReq| log.run_metadata(&r.run_id)),
-        LogOp::RunClaimLease => answer(body, |r: RunReq| log.run_claim_lease(&r.run_id)),
-        LogOp::ListRunIds => answer(body, |_: Empty| log.list_run_ids()),
         LogOp::Identity => answer(body, |_: Empty| {
             Ok(Text(log.remote_log_id()?.unwrap_or(log_id)))
         }),
@@ -339,7 +395,7 @@ fn caught_up(ports: Ports<'_>, run_id: &str) -> Result<Kept, StoreError> {
 /// The queue as a claim at `ask` offers it, judged by no one: every
 /// candidate deferred, so nothing is written.
 fn candidates(
-    coordination: &dyn CoordinationStore,
+    coordination: &dyn QueueClaims,
     ask: &AskReq,
 ) -> Result<Vec<WireCandidate>, StoreError> {
     let mut offered = Vec::new();
@@ -354,10 +410,7 @@ fn candidates(
     Ok(offered)
 }
 
-fn claim_judged(
-    coordination: &dyn CoordinationStore,
-    req: ClaimReq,
-) -> Result<ClaimReply, StoreError> {
+fn claim_judged(coordination: &dyn QueueClaims, req: ClaimReq) -> Result<ClaimReply, StoreError> {
     let judged_count = req.judged.len();
     let mut judged = req.judged.into_iter();
     let matched = Cell::new(true);
@@ -421,11 +474,7 @@ fn pinned_step(
     )
 }
 
-fn adopt_port(
-    c: &dyn CoordinationStore,
-    r: DecodedAdopt,
-    entry_pin: Option<&EntryPin>,
-) -> DispatchReply {
+fn adopt_port(c: &dyn QueueWrite, r: DecodedAdopt, entry_pin: Option<&EntryPin>) -> DispatchReply {
     let lease = &r.step.lease;
     let gen = lease.generation();
     pinned_step(gen, r.pin, entry_pin, |pin| {
@@ -440,11 +489,7 @@ fn adopt_port(
     })
 }
 
-fn spawn_port(
-    c: &dyn CoordinationStore,
-    r: DecodedSpawn,
-    entry_pin: Option<&EntryPin>,
-) -> DispatchReply {
+fn spawn_port(c: &dyn QueueWrite, r: DecodedSpawn, entry_pin: Option<&EntryPin>) -> DispatchReply {
     let lease = &r.step.lease;
     let gen = lease.generation();
     pinned_step(gen, r.pin, entry_pin, |pin| {
@@ -453,10 +498,10 @@ fn spawn_port(
 }
 
 fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> DispatchReply {
-    let c = coordination;
+    let c = QueuePorts::new(coordination);
     match op {
-        ClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(c, &r)),
-        ClaimOp::ClaimNext => answer(body, |r: ClaimReq| claim_judged(c, r)),
+        ClaimOp::ClaimCandidates => answer(body, |r: AskReq| candidates(&c, &r)),
+        ClaimOp::ClaimNext => answer(body, |r: ClaimReq| claim_judged(&c, r)),
         ClaimOp::DispatchHold => answer(body, |r: PidReq| c.dispatch_hold(r.pid).map(|g| g.0)),
         ClaimOp::DispatchHolder => answer(body, |_: Empty| {
             c.dispatch_holder()
@@ -517,8 +562,13 @@ fn claim(coordination: &dyn CoordinationStore, op: ClaimOp, body: &[u8]) -> Disp
     }
 }
 
+pub(crate) fn list_queue(queue: &dyn QueueRead) -> Result<Vec<WireQueueEntry>, StoreError> {
+    let rows = queue.list_queue()?;
+    Ok(rows.iter().map(WireQueueEntry::from).collect())
+}
+
 fn entry(coordination: &dyn CoordinationStore, op: EntryOp, body: &[u8]) -> DispatchReply {
-    let c = coordination;
+    let c = QueuePorts::new(coordination);
     match op {
         EntryOp::Enqueue => answer(body, |r: EnqueueReq| {
             let waits = waits_from(r.waits);
@@ -529,9 +579,10 @@ fn entry(coordination: &dyn CoordinationStore, op: EntryOp, body: &[u8]) -> Disp
             };
             c.enqueue(&new, &r.now).map(|id| id.0)
         }),
-        EntryOp::ListQueue => answer(body, |_: Empty| {
-            c.list_queue()
-                .map(|rows| rows.iter().map(WireQueueEntry::from).collect::<Vec<_>>())
+        EntryOp::ListQueue => answer(body, |_: Empty| list_queue(&c)),
+        EntryOp::ListActiveQueue => answer(body, |_: Empty| {
+            let rows = c.list_active_queue()?;
+            Ok(rows.iter().map(WireQueueEntry::from).collect::<Vec<_>>())
         }),
         EntryOp::QueueEntry => answer(body, |r: EntryReq| {
             c.queue_entry(EntryId(r.entry))
@@ -580,7 +631,7 @@ fn round(req: &RoundReq) -> CooldownRound<'_> {
 }
 
 fn cooldown(coordination: &dyn CoordinationStore, op: CooldownOp, body: &[u8]) -> DispatchReply {
-    let c = coordination;
+    let c = CooldownPorts::new(coordination);
     match op {
         CooldownOp::ActiveCooldowns => answer(body, |r: NowReq| {
             c.active_cooldowns(&r.now).map(|rows| cooldowns_of(&rows))
@@ -613,19 +664,19 @@ fn cooldown(coordination: &dyn CoordinationStore, op: CooldownOp, body: &[u8]) -
         CooldownOp::SettleProbeHolds => answer(body, |r: SettleReq| {
             c.check_probe_holds(&r.run_id, &r.settled)
         }),
-        CooldownOp::MarkPending => {
-            answer(body, |r: MarkReq| c.mark_cooldown_pending(&r.run_id, r.seq))
-        }
+        CooldownOp::MarkPending => answer(body, |r: MarkReq| {
+            coordination.mark_cooldown_pending(&r.run_id, r.seq)
+        }),
         CooldownOp::MarkPendingWriter => answer(body, |r: WriterMarkReq| {
-            c.mark_cooldown_pending_writer(&r.mark.run_id, r.mark.seq, &r.writer_id)
+            coordination.mark_cooldown_pending_writer(&r.mark.run_id, r.mark.seq, &r.writer_id)
         }),
         CooldownOp::ClearPendingWriter => answer(body, |r: WriterReq| {
-            c.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
+            coordination.clear_cooldown_pending_writer(&r.run_id, &r.writer_id)
         }),
         CooldownOp::ClearPending => answer(body, |r: MarkReq| {
-            c.clear_cooldown_pending(&r.run_id, r.seq)
+            coordination.clear_cooldown_pending(&r.run_id, r.seq)
         }),
-        CooldownOp::PendingRuns => answer(body, |_: Empty| c.pending_cooldown_runs()),
+        CooldownOp::PendingRuns => answer(body, |_: Empty| coordination.pending_cooldown_runs()),
     }
 }
 
@@ -648,8 +699,7 @@ fn grants(req: &GrantReq) -> Vec<NewLiftGrant<'_>> {
         .collect()
 }
 
-fn lift(coordination: &dyn CoordinationStore, op: LiftOp, body: &[u8]) -> DispatchReply {
-    let c = coordination;
+fn lift(c: &dyn ProviderLifts, op: LiftOp, body: &[u8]) -> DispatchReply {
     match op {
         LiftOp::EffectLifts => answer(body, |r: EffectReq| {
             c.effect_lifts(&r.run_id, &r.effect_id)

@@ -195,6 +195,27 @@ fn the_log_refuses_what_it_refuses_directly() {
 }
 
 #[test]
+fn single_export_persists_arrival_over_http_and_on_sqlite_and_split_logs() {
+    let adopt = |j: &Dyn<'_>| {
+        let first = started("adopted", &manifest("incoming"));
+        let stream = brokkr_store::ports::export_canonical_ndjson(&[first]).unwrap();
+        let receipt = j
+            .import_run(
+                &stream,
+                &Default::default(),
+                std::path::Path::new("incoming.ndjson"),
+            )
+            .unwrap();
+        assert_eq!(
+            j.event_log().arrival("adopted").unwrap(),
+            Some(receipt.arrival)
+        );
+    };
+    parity(adopt);
+    super::split_parity(adopt);
+}
+
+#[test]
 fn a_run_is_imported_and_a_bare_run_created_as_directly() {
     let read = parity(|j: &Dyn<'_>| {
         let log = j.event_log();
@@ -203,6 +224,15 @@ fn a_run_is_imported_and_a_bare_run_created_as_directly() {
         let done = next(&first, EventType::RunCompleted, json!({}));
         log.import_run_stream("run-i", &m, &[first, done]).unwrap();
         log.create_run("run-bare", &manifest("bare")).unwrap();
+        assert_eq!(
+            log.run_ids_after("", std::num::NonZeroU32::MIN).unwrap(),
+            (vec!["run-bare".into()], 1)
+        );
+        assert_eq!(
+            log.run_ids_after("run-bare", std::num::NonZeroU32::MIN)
+                .unwrap(),
+            (vec!["run-i".into()], 0)
+        );
         (
             log.head("run-i").unwrap().0,
             log.head("run-bare").unwrap(),
@@ -236,6 +266,33 @@ pub(super) fn claim_one<'a>(j: &Dyn<'_>, worker: &'a str, ts: &str) -> ClaimLeas
         worker,
         generation,
     }
+}
+
+/// One unspawned claim and a concluded import, for the current and legacy reads.
+pub(super) fn linked_dispatch_run(admin: &crate::HttpStore) -> ClaimLease<'static> {
+    use brokkr_store::ports::CoordinationStore;
+    let j = journal(admin);
+    let lease = claim_one(&j, "worker", "2026-12-10T00:00:00Z");
+    let m = manifest("active");
+    let first = started("run-a", &m);
+    admin
+        .create_run_with_events_fenced("run-a", &m, &[first], lease)
+        .unwrap();
+    admin
+        .queue_link_port(
+            lease.entry,
+            lease.worker,
+            lease.generation,
+            "run-a",
+            "linked",
+        )
+        .unwrap();
+    let historical = started("run-old", &m);
+    let done = next(&historical, EventType::RunCompleted, json!({}));
+    admin
+        .import_run_stream("run-old", &m, &[historical, done])
+        .unwrap();
+    lease
 }
 
 #[test]
@@ -364,6 +421,93 @@ fn the_server_verifies_a_chain_before_any_backend_sees_it() {
     assert_eq!(refused, WireError::from(StoreError::Chain(gap)));
 }
 
+fn arrival() -> brokkr_store::Arrival {
+    brokkr_store::Arrival {
+        imported_at: "2026-12-10T00:00:01Z".into(),
+        imported_from: "a.ndjson".into(),
+    }
+}
+
+#[test]
+fn shared_store_http_listing_survives_one_damaged_stream() {
+    let served = Served::split();
+    let client = served.client(Scope::Worker);
+    let journal = journal(&client);
+    for id in ["bad", "good", "other"] {
+        start(&journal, id);
+    }
+    let runs = served.path.parent().unwrap().join("runs");
+    std::fs::write(runs.join("bad/events.ndjson"), b"broken\n").unwrap();
+    let reader = served.client(Scope::Read);
+    assert_eq!(
+        reader
+            .run_ids_after("", std::num::NonZeroU32::new(2).unwrap())
+            .unwrap(),
+        (vec!["bad".into(), "good".into()], 1)
+    );
+    assert_eq!(
+        reader
+            .run_ids_after("good", std::num::NonZeroU32::new(2).unwrap())
+            .unwrap(),
+        (vec!["other".into()], 0)
+    );
+    assert!(matches!(
+        reader.read_stream("bad", 1),
+        Err(StoreError::Damaged {
+            damage: brokkr_store::Damage::Envelope {run_id, seq: 1},
+            ..
+        }) if run_id == "bad"
+    ));
+    assert_eq!(reader.read_stream("good", 1).unwrap().len(), 1);
+}
+
+#[test]
+fn adoption_requires_a_sealed_feature_directly_and_over_http() {
+    let refuses = |journal: &Dyn<'_>| {
+        let log = journal.event_log();
+        for m in [json!({"engine":"0.18.0"}), manifest(""), manifest("  ")] {
+            let first = sealed(
+                "blank",
+                1,
+                ZERO_HASH,
+                EventType::RunStarted,
+                json!({"manifest":m}),
+            );
+            let manifest = m.try_into().unwrap();
+            assert!(matches!(
+                log.adopt_run_stream("blank", &manifest, &[first], &arrival()),
+                Err(StoreError::Import(error)) if matches!(*error, brokkr_store::ImportError::Unattested { field: "feature" })
+            ));
+            assert!(matches!(log.head("blank"), Err(StoreError::RunNotFound(id)) if id == "blank"));
+        }
+    };
+    parity(refuses);
+    super::split_parity(refuses);
+}
+
+#[test]
+fn adoption_refuses_a_manifest_outside_the_attestation() {
+    let refuses = |journal: &Dyn<'_>| {
+        let client = journal.event_log();
+        let mut m = manifest("f");
+        let first = started("run-a", &m);
+        m["bundle_name"] = json!("foreign");
+        let error = client
+            .adopt_run_stream("run-a", &m.try_into().unwrap(), &[first], &arrival())
+            .unwrap_err();
+        assert_eq!(
+            ManifestRefusal::Unattested.to_string(),
+            "adoption manifest must match the verified run/started event"
+        );
+        assert!(
+            matches!(error, StoreError::InvalidManifest { run_id, reason: ManifestRefusal::Unattested } if run_id == "run-a")
+        );
+        assert!(matches!(client.head("run-a"), Err(StoreError::RunNotFound(id)) if id == "run-a"));
+    };
+    parity(refuses);
+    super::split_parity(refuses);
+}
+
 #[test]
 fn the_shipped_log_reads_its_runs_and_refuses_every_write() {
     let m = manifest("f");
@@ -392,11 +536,16 @@ fn the_shipped_log_reads_its_runs_and_refuses_every_write() {
     assert!(
         matches!(shipped.manifest("absent"), Err(StoreError::RunNotFound(run)) if run == "absent")
     );
+    assert_eq!(shipped.arrival("run-s").unwrap(), None);
+    assert!(
+        matches!(shipped.arrival("absent"), Err(StoreError::RunNotFound(id)) if id == "absent")
+    );
     let writes = [
         shipped.create_run("x", &m),
         shipped.create_run_with_events("x", &m, &[]),
         shipped.append_envelopes("run-s", (2, &second.event_hash), &[]),
         shipped.import_run_stream("x", &m, &[]),
+        shipped.adopt_run_stream("x", &m.try_into().unwrap(), &[], &arrival()),
     ];
     for write in writes {
         let err = write.unwrap_err();
@@ -758,6 +907,7 @@ fn a_null_projection_manifest_is_refused_on_owned_sqlite_ports() {
 
 fn server_identity(server: &crate::Server<super::Split>) -> uuid::Uuid {
     let req = crate::server::http::Request {
+        last_event_id: Default::default(),
         path: Op::Log(LogOp::Identity).path(),
         token: Some(super::secret(Scope::Read).into_bytes()),
         body: br#"{"body":{}}"#.to_vec(),
@@ -1158,6 +1308,74 @@ fn raw_post(path: &str, scope: Scope, json_body: &str) -> Vec<u8> {
         json_body.len()
     )
     .into_bytes()
+}
+
+/// Send the original v1 body without optional proof or identity fields,
+/// disconnect before reading the reply, then retry exactly those bytes.
+fn retry_legacy_fence<B: Send + 'static>(server: crate::Server<B>) {
+    use brokkr_store::ports::CoordinationStore;
+    use std::io::Write;
+
+    let (done, finished) = std::sync::mpsc::channel();
+    let served = Served::serving(
+        server,
+        (),
+        Default::default(),
+        Some((
+            1,
+            Box::new(move |server, stream| {
+                server.connection(stream);
+                done.send(()).unwrap();
+            }),
+        )),
+    );
+    let worker = served.client(Scope::Worker);
+    let first = start(&journal(&worker), "legacy");
+    let phase = next(&first, EventType::PhaseEntered, json!({"phase": "once"}));
+    let body = json!({"body": {
+        "run_id": "legacy", "head_seq": 1, "head_hash": first.event_hash,
+        "envelopes": [phase], "fence": {"routes": [["openai", "responses"]], "now": 0}
+    }});
+    let request = raw_post(
+        "/v1/event-log/append-envelopes",
+        Scope::Worker,
+        &body.to_string(),
+    );
+    let mut socket = std::net::TcpStream::connect(served.addr).unwrap();
+    socket.write_all(&request).unwrap();
+    drop(socket);
+    finished
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap();
+    let snapshot = || {
+        assert_eq!(
+            worker.head("legacy").unwrap(),
+            (2, phase.event_hash.clone())
+        );
+        assert_eq!(worker.read_stream("legacy", 2).unwrap().len(), 1);
+        assert!(worker.list_runs().unwrap().is_empty());
+        assert_eq!(worker.pending_cooldown_runs().unwrap(), Vec::new());
+    };
+    snapshot();
+    let reply = served.raw(&request);
+    assert!(reply.starts_with("HTTP/1.1 409 "), "{reply}");
+    let refusal: WireError = serde_json::from_str(reply.split_once("\r\n\r\n").unwrap().1).unwrap();
+    assert!(matches!(
+        refusal.into_store("append-envelopes"),
+        StoreError::HeadMoved {
+            expected_seq: 1,
+            found_seq: 2
+        }
+    ));
+    snapshot();
+}
+
+#[test]
+fn legacy_fenced_retry_after_disconnect_appends_once_on_shared_and_split_stores() {
+    let pg = brokkr_store_pg::test_support::MockPgServer::start();
+    let store = brokkr_store_pg::PgStore::connect(&pg.config()).unwrap();
+    retry_legacy_fence(crate::Server::new(store, super::config()).unwrap());
+    retry_legacy_fence(super::split_server(super::Split::new()));
 }
 
 #[test]

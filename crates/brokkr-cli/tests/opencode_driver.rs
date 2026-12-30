@@ -16,6 +16,8 @@ use serde_json::{json, Value};
 use crate::driver_dispatch::adapter_recording;
 use crate::qoder_driver::write_mode;
 
+mod boxed;
+
 const PIN: &str = "alibaba-token-plan/qwen4-max";
 const EXPORT_SESSION: &str = "ses_d93c3792cffeO5ZPwhi5fL97pq";
 
@@ -377,7 +379,7 @@ case "$1" in
     [ -r "$OPENCODE_MODELS_PATH" ]
     printf 'version\n' >> version-calls
     if [ -f version-config-warn ]; then cat config-warn.stderr >&2; fi
-    if [ -f drift ]; then printf 'opencode v2.5.2\n'; else printf 'opencode v2.5.1\n'; fi
+    if [ -f drift ]; then printf 'opencode v2.5.2\n'; else printf 'opencode v2.6.4\n'; fi
     ;;
 session)
     [ "$2" = export ] && [ "$3" = --standalone ] && [ "$4" = --print-logs ]
@@ -459,7 +461,20 @@ fn resume_root() -> (tempfile::TempDir, std::path::PathBuf) {
     (temp, workspace)
 }
 
-fn kept_home(root: &Path) -> std::path::PathBuf {
+pub(super) fn stamp_offer(context: &mut Value, offer: Option<&Value>) -> Option<String> {
+    offer.map(|launch| {
+        let id = launch["root_session"]["id"].as_str().unwrap();
+        context["originating_harness_version"] = launch["root_session"]["harness_version"].clone();
+        context["owned_target"] = json!({
+            "provider_id": id,
+            "persistence_locator": launch["transcript"]["locator"],
+            "persistence_home": launch["transcript"]["home"],
+        });
+        id.to_string()
+    })
+}
+
+pub(super) fn kept_home(root: &Path) -> std::path::PathBuf {
     let home = root.parent().unwrap().join("engine-user");
     std::fs::create_dir_all(&home).unwrap();
     let keyed = brokkr_hands::hands::Keyed::of(&home, &root.join(".forge"));
@@ -518,7 +533,13 @@ fn resume_attempt_with_argv(
         argv,
         root,
         Some(deadline),
-        &SpawnEnv::InheritWith(BTreeMap::from([("BROKKR_OPENCODE_BIN".into(), binary)])),
+        &SpawnEnv::InheritWith(BTreeMap::from([
+            ("BROKKR_OPENCODE_BIN".into(), binary),
+            (
+                "XDG_DATA_HOME".into(),
+                root.join("operator-xdg").to_string_lossy().into_owned(),
+            ),
+        ])),
     )
     .unwrap();
     let watchdog_deadline_ms = process.deadline_mono_ms().expect("armed watchdog deadline");
@@ -534,22 +555,13 @@ fn resume_attempt_with_argv(
         "declared_root_session_kind": "opencode-session",
         "assessment": {
             "work-site": {
-                "status": "supported", "identity": {"applies_to": "2.5.1"},
+                "status": "supported", "identity": {"applies_to": "2.6.4"},
                 "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
                 "evidence": {"accounting": "resume-warm"}
             }
         }
     });
-    let offered = offer.map(|launch| {
-        let id = launch["root_session"]["id"].as_str().unwrap();
-        context["originating_harness_version"] = launch["root_session"]["harness_version"].clone();
-        context["owned_target"] = json!({
-            "provider_id": id,
-            "persistence_locator": launch["transcript"]["locator"],
-            "persistence_home": launch["transcript"]["home"],
-        });
-        id.to_string()
-    });
+    let offered = stamp_offer(&mut context, offer);
     let result_path = workdir.join("result.json");
     let _ = std::fs::remove_file(&result_path);
     let mut input = json!({
@@ -576,7 +588,7 @@ fn replay(root: &Path) -> Value {
     launch(&report).clone()
 }
 
-fn launch(report: &AttemptReport) -> &Value {
+pub(super) fn launch(report: &AttemptReport) -> &Value {
     report
         .checkpoints
         .iter()
@@ -713,7 +725,7 @@ fn fake_opencode_keeps_cold_root_and_confirms_only_an_appended_rejoin() {
     assert_eq!(
         cold["root_session"],
         json!({
-            "id": id, "kind": "opencode-session", "harness_version": "2.5.1", "persistent": true,
+            "id": id, "kind": "opencode-session", "harness_version": "2.6.4", "persistent": true,
         })
     );
     assert_eq!(cold["transcript"]["locator"], id);
@@ -825,7 +837,7 @@ fn opencode_declines_unqualified_offers_and_runs_cold() {
     std::fs::write(&drift, "").unwrap();
     let report = resume_attempt_at(&root, &root, Some(&cold), |input| {
         input[brokkr_protocol::native_controls::SERVING_INPUTS]["isolation"]["measured_versions"] =
-            json!(["2.5.1"]);
+            json!(["2.6.4"]);
     });
     assert_cold_decline(&root, &cold, &report, "unverified-harness");
     assert_eq!(launch(&report).get("root_session"), None);
@@ -1603,7 +1615,8 @@ fn assert_staged_single_ultra_row(db: &Path) {
     assert_eq!(sessions, 0);
 }
 
-fn refresh_ultra_staged_credential(
+fn update_ultra_staged_database(
+    update: impl FnOnce(&rusqlite::Connection) + Send + 'static,
     ready: PathBuf,
     go: PathBuf,
     db_path_record: PathBuf,
@@ -1621,29 +1634,24 @@ fn refresh_ultra_staged_credential(
         }
         let path = std::fs::read_to_string(db_path_record).unwrap();
         let conn = rusqlite::Connection::open(path.trim()).unwrap();
-        conn.execute(
-            "UPDATE credential SET value = ?1 WHERE id = 'g1'",
-            [ultra_credential_json(
-                ULTRA_REFRESHED_ACCESS_SECRET,
-                1_797_102_567_420_u64,
-            )],
-        )
-        .unwrap();
+        update(&conn);
+        drop(conn);
         std::fs::write(go, b"go").unwrap();
     })
 }
 
-#[test]
-fn boxed_opencode_google_ai_plan_helium_stages_credential_row_and_masks_secrets() {
-    let (_temp, root) = crate::qoder_driver::root();
-    let (workdir, xdg_data, op_db) = ultra_driver_fixture(&root);
+fn run_boxed_ultra(
+    root: &Path,
+    update: impl FnOnce(&rusqlite::Connection) + Send + 'static,
+) -> (AttemptReport, PathBuf) {
+    let (workdir, xdg_data, op_db) = ultra_driver_fixture(root);
     let config_record = root.join("captured-config.json");
     let db_path_record = root.join("captured-db-path");
     let captured_db = root.join("captured-staged.db");
     let ready = root.join("staged-db-ready");
     let go = root.join("staged-db-go");
     ultra_fake_opencode(
-        &root,
+        root,
         &config_record,
         &db_path_record,
         &captured_db,
@@ -1678,10 +1686,59 @@ fn boxed_opencode_google_ai_plan_helium_stages_credential_row_and_masks_secrets(
         ])),
     )
     .unwrap();
-    let updater =
-        refresh_ultra_staged_credential(ready.clone(), go.clone(), db_path_record.clone());
+    let updater = update_ultra_staged_database(update, ready, go, db_path_record.clone());
     let report = boxed_driver.run_attempt("test", "effect", "attempt-boxed", "work", input, |_| {});
     updater.join().unwrap();
+    let staged_db = PathBuf::from(std::fs::read_to_string(&db_path_record).unwrap());
+    assert_ne!(staged_db, op_db);
+    assert!(!staged_db.exists());
+    (report, staged_db)
+}
+
+#[test]
+fn boxed_opencode_refuses_changes_to_either_generation_word() {
+    for pragma in ["user_version", "application_id"] {
+        let (_temp, root) = crate::qoder_driver::root();
+        let (report, staged_db) = run_boxed_ultra(&root, move |conn| {
+            let word: i32 = conn
+                .pragma_query_value(None, pragma, |row| row.get(0))
+                .unwrap();
+            assert_ne!(word, 0, "missing {pragma} stamp");
+            conn.pragma_update(None, pragma, 0).unwrap();
+        });
+        // A spawned turn may already have acted, so a staged refusal sends no result.
+        assert!(
+            matches!(report.outcome, AttemptOutcome::Indeterminate { .. }),
+            "changed {pragma}: {:?}",
+            report.outcome
+        );
+        assert!(
+            report.stderr.contains(&format!(
+                "staged credential file '{}' is unreadable or missing its credential entry",
+                staged_db.display()
+            )),
+            "{}",
+            report.stderr
+        );
+    }
+}
+
+#[test]
+fn boxed_opencode_google_ai_plan_helium_stages_credential_row_and_masks_secrets() {
+    let (_temp, root) = crate::qoder_driver::root();
+    let (report, _) = run_boxed_ultra(&root, |conn| {
+        conn.execute(
+            "UPDATE credential SET value = ?1 WHERE id = 'g1'",
+            [ultra_credential_json(
+                ULTRA_REFRESHED_ACCESS_SECRET,
+                1_797_102_567_420_u64,
+            )],
+        )
+        .unwrap();
+    });
+    let workdir = root.join("work");
+    let config_record = root.join("captured-config.json");
+    let captured_db = root.join("captured-staged.db");
     let AttemptOutcome::Succeeded { result } = report.outcome else {
         panic!(
             "expected Succeeded, got {:?}\nstderr: {}",
@@ -1733,7 +1790,4 @@ fn boxed_opencode_google_ai_plan_helium_stages_credential_row_and_masks_secrets(
         cfg["provider"]["google-ai-plan"]["models"]["gemini-helium"]["limit"],
         json!({ "context": 1_000_000, "output": 65_536 })
     );
-    let staged_db = PathBuf::from(std::fs::read_to_string(&db_path_record).unwrap());
-    assert_ne!(staged_db, op_db);
-    assert!(!staged_db.exists());
 }

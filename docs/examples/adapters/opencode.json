@@ -140,11 +140,11 @@
         "measured_on": {
           "harness": "opencode",
           "binary": "opencode",
-          "version": "2.5.1",
+          "version": "2.6.4",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-10 started no servers; iso-11 started the configured engine server alone; iso-12 was the positive control."
+          "measured": "docs/evidence/adapters/opencode-cli-2-6.md, unboxed-rejoin with private configuration and project discovery disabled. See also the iso-10 and iso-11 controls in docs/evidence/adapters/opencode-cli-2-5.md."
         },
         "native_write": {
           "unmeasured": "docs/evidence/adapters/opencode-cli-2-5.md, The level 1 seat shape for 2.x measures tool permissions. A granted shell command runs with the seat’s authority."
@@ -192,6 +192,30 @@
         },
         "native_write": {
           "measured": "docs/evidence/adapters/opencode-cli-2-5.md, Level 3: l3-cap-perm-star-deny-mcp-allow offered only hands. l3-scripted-native-slip refused shell, write, webfetch and execute."
+        },
+        "store_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
+        },
+        "process_read": {
+          "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure process reads through the box."
+        }
+      },
+      {
+        "invocation": {
+          "resume": "work-site-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "opencode",
+          "binary": "opencode",
+          "version": "2.6.4",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin.starts lists only oc-engine with hostile project configuration planted."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin-requests.summary.json offers only brokkr_workspace on both turns. The title request offers no tools."
         },
         "store_read": {
           "unmeasured": "The Level 3 record uses a sentinel in place of the real box. It does not measure store reads through the box."
@@ -257,8 +281,8 @@
     "work-site": {
       "status": "supported",
       "identity": {
-        "version": "2.5.1",
-        "applies_to": "2.5.1"
+        "version": "2.6.4",
+        "applies_to": "2.6.4"
       },
       "classes": [
         "work"
@@ -268,14 +292,37 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-warm rejoins with -s and resume-other-cwd runs in the stored session directory.",
-        "restrictions": "docs/evidence/adapters/opencode-cli-2-5.md, MCP isolation (SI2): iso-10 and iso-11 with engine HOME and XDG directories, --standalone and project configuration disabled.",
-        "root": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-unknown-id creates a new session. session-export-resumed records the same id and directory with the earlier messages in the persistent OPENCODE_DB store.",
-        "accounting": "docs/evidence/adapters/opencode-cli-2-5.md, Level 2: sessions and resume. resume-warm emits its own step_finish usage, while session-export-resumed keeps the assistant messages for both visits."
+        "interface": "docs/evidence/adapters/opencode-cli-2-6.md, unboxed-rejoin.cmd passes the cold session ID with -s.",
+        "restrictions": "docs/evidence/adapters/opencode-cli-2-6.md, unboxed-cold and unboxed-rejoin run standalone without hands.",
+        "root": "docs/evidence/adapters/opencode-cli-2-6.md, unboxed-rejoin.ndjson repeats the cold ID. The driver also verifies the retained export history.",
+        "accounting": "docs/evidence/adapters/opencode-cli-2-6.md, unboxed-rejoin.ndjson reports step_finish usage for the new turn."
       },
       "limitations": [
-        "Measured on Linux without Brokkr hands. macOS and boxed rejoins are unmeasured.",
-        "The continuity recordings use deepseek/deepseek-flash at low effort. pin-export-qwen4max measures high effort in session and assistant data on a cold turn."
+        "Linux with a local model endpoint and deepseek/deepseek-flash at high effort. macOS was not measured."
+      ]
+    },
+    "work-site-boxed": {
+      "status": "supported",
+      "identity": {
+        "version": "2.6.4",
+        "applies_to": "2.6.4"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin.cmd passes the cold session ID with -s.",
+        "restrictions": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin.starts and the request summary show only engine hands. boxed-rejoin-bad-mcp.stderr reports failure despite exit zero.",
+        "root": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin-export.json retains both turns at the same directory and pin in OPENCODE_DB.",
+        "accounting": "docs/evidence/adapters/opencode-cli-2-6.md, boxed-rejoin.ndjson reports step_finish usage for the new turn."
+      },
+      "limitations": [
+        "Linux with a local model endpoint and deepseek/deepseek-flash at high effort. macOS was not measured.",
+        "The workspace sentinel measures MCP carriage. Real box reach and live Ultra rejoin were not measured."
       ]
     }
   },
@@ -283,7 +330,8 @@
     "transcript": "opencode-session",
     "root_session": "opencode-session",
     "resume_shape": [
-      "work-site"
+      "work-site",
+      "work-site-boxed"
     ]
   }
 }

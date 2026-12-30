@@ -435,6 +435,7 @@ fn the_engines_hands_transport_is_expanded_from_its_typed_inputs() {
         network: true,
         binds: Vec::new(),
         max_cpus: None,
+        egress: None,
     };
     for other in [
         Transport {

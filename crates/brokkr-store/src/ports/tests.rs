@@ -1334,6 +1334,13 @@ fn memory_journal_export_import_round_trip_and_refusals() {
     append_valid_checkpoint_flow(&source, "run-port", "portable");
 
     let exported = source.export_ndjson("run-port").unwrap();
+    assert_eq!(
+        source
+            .event_log()
+            .run_ids_after("", std::num::NonZeroU32::MIN)
+            .unwrap(),
+        (vec!["run-port".to_owned()], 0)
+    );
     assert_eq!(exported.lines().count(), 5);
 
     let dest = Journal::new(
@@ -1342,6 +1349,18 @@ fn memory_journal_export_import_round_trip_and_refusals() {
         MemCoordinationStore::default(),
     )
     .unwrap();
+    let incoming = dest.import_run(
+        &exported,
+        &Default::default(),
+        std::path::Path::new("source.ndjson"),
+    );
+    assert!(
+        matches!(incoming, Err(ImportError::Store(StoreError::Io(error))) if error.kind() == std::io::ErrorKind::Unsupported)
+    );
+    assert_eq!(source.event_log().arrival("run-port").unwrap(), None);
+    assert!(
+        matches!(dest.event_log().arrival("run-port"), Err(StoreError::RunNotFound(id)) if id == "run-port")
+    );
     let with_blank = format!("{exported}\n");
     let count = dest
         .import_ndjson("run-port", &manifest, &with_blank)
@@ -1803,6 +1822,19 @@ impl<E: EventLog> EventLog for InterceptingLog<'_, E> {
 }
 
 #[test]
+fn active_run_scan_refuses_tampered_terminal_stream() {
+    let log = MemEventLog::default();
+    let (start, completed, _) = completed_vs_phase_pair("run", "scan");
+    log.plant_raw_stream("run", sample_manifest("scan"), vec![start, completed]);
+    assert_eq!(log.list_active_run_ids().unwrap(), Vec::<String>::new());
+    log.tamper_payload("run", 1, json!({"summary": "changed"}));
+    assert!(matches!(
+        log.list_active_run_ids(),
+        Err(StoreError::Chain(ChainError::BadHash { seq: 2 }))
+    ));
+}
+
+#[test]
 fn mem_event_log_append_envelopes_batch_is_atomic() {
     let log = MemEventLog::default();
     log.create_run("batch-1", &sample_manifest("batch"))
@@ -1923,7 +1955,7 @@ fn empty_top_level_feature_imports_across_store_and_journal() {
     legacy_store
         .import_run(
             &ndjson,
-            &attested,
+            &serde_json::from_value(attested.clone()).unwrap(),
             std::path::Path::new("run-empty-feat.ndjson"),
         )
         .unwrap();

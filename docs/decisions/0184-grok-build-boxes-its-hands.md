@@ -64,3 +64,14 @@ exits zero with empty stderr while `events.jsonl` records
    mid-turn remain unmeasured. The workspace tool catalog in `grok/rows.rs`
    moves into `grok/tools.rs` and the boxed surface and verification live
    in `grok/boxed.rs`, keeping every module under the production ceiling.
+
+## Addendum — 2026-12-29, boxed rejoin (#1828)
+
+Amend rulings 2, 5 and 6. Decision 0182 covers native and boxed kept
+turns. Every boxed launch, including a cold fallback, keeps the two-tool
+gateway, a fresh per-turn agent and no native hook. Verify the saved event
+prefix before and after rejoin. Require a clean connection and initialization
+in the appended events alone and recheck the exact two tool names each
+turn. A failed warm verification retracts the root.
+
+[Linux evidence](../evidence/adapters/grok-build-1-0.md#level-23-boxed-rejoin-2026-12-29)

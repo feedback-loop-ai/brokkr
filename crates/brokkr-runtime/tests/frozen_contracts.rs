@@ -337,7 +337,10 @@ fn the_v4_realm_schema_accepts_only_its_version_and_five_boundaries() {
     assert!(validator.is_valid(&map));
     for word in brokkr_core::realms::BOUNDARIES {
         map["realms"][0]["boundary"] = json!(word.word());
-        assert!(validator.is_valid(&map));
+        assert_eq!(
+            validator.is_valid(&map),
+            word != brokkr_core::realms::Boundary::MicroVm
+        );
     }
     for invalid in [
         json!("chroot"),
@@ -1663,6 +1666,40 @@ fn the_v15_manifest_schema_adds_only_an_optional_replay_map() {
         json!({"implement": true}),
     ] {
         assert!(!v15.is_valid(&with_replay(refused.clone())), "{refused}");
+    }
+}
+
+/// Decision 0147 ruling 3: approval gates are the sole addition to v15.
+#[test]
+fn the_v16_manifest_schema_adds_only_optional_approval_gates() {
+    use serde_json::json;
+    let [mut carried, v15] = published(["run-manifest.v16", "run-manifest.v15"]);
+    let approvals = carried["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("approvals")
+        .unwrap();
+    for key in ["$id", "title", "description"] {
+        carried[key] = v15[key].clone();
+    }
+    assert_eq!(carried, v15);
+    let validator = jsonschema::draft7::new(&approvals).unwrap();
+    let mut section = json!({
+        "policy_digest": "a".repeat(64),
+        "gates": {"implement": {"action":"gate-clearance","risk_tier":"medium","required_approvals":1}}
+    });
+    assert!(validator.is_valid(&section));
+    for (field, invalid) in [
+        ("/policy_digest", json!("bad")),
+        ("/gates/implement/action", json!("approve")),
+        ("/gates/implement/risk_tier", json!("unknown")),
+        ("/gates/implement/required_approvals", json!(0)),
+        ("/gates", json!({})),
+    ] {
+        let slot = section.pointer_mut(field).unwrap();
+        let original = std::mem::replace(slot, invalid);
+        assert!(!validator.is_valid(&section), "{field}");
+        *section.pointer_mut(field).unwrap() = original;
     }
 }
 

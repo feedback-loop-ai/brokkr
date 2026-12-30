@@ -17,36 +17,6 @@ pub(crate) struct BindingConflict {
     name: String,
 }
 
-/// Measured harness credential and configuration variable names a clean spawn
-/// must never accept from a seat declaration: each would displace the
-/// harness's linked login or provider configuration (decision 0012 layer 3;
-/// decision 0071 ruling 5). Muse Code 1.4.28 measured `META_API_KEY` (which
-/// wins over the linked login), `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and
-/// `OTEL_EXPORTER_OTLP_ENDPOINT`; Grok Build 1.0.106 measured `XAI_API_KEY`;
-/// Mistral Vibe 3.2.7 measured `MISTRAL_API_KEY` beside its staged OIDC tokens.
-const DISPLACING_CONFIG_NAMES: [&str; 6] = [
-    "META_API_KEY",
-    "XAI_API_KEY",
-    "MISTRAL_API_KEY",
-    "CLAUDE_CONFIG_DIR",
-    "CODEX_HOME",
-    "OTEL_EXPORTER_OTLP_ENDPOINT",
-];
-
-/// Measured provider credential prefixes with the same force: Muse Code
-/// 1.4.28's record names `ANTHROPIC_*`, `OPENAI_*` and `OPENROUTER_*` keys and
-/// base URLs.
-const DISPLACING_CONFIG_PREFIXES: [&str; 3] = ["ANTHROPIC_", "OPENAI_", "OPENROUTER_"];
-
-/// Whether declaring `name` would displace a harness credential or
-/// configuration variable measured in its record.
-fn displaces_config(name: &str) -> bool {
-    DISPLACING_CONFIG_NAMES.contains(&name)
-        || DISPLACING_CONFIG_PREFIXES
-            .iter()
-            .any(|prefix| name.starts_with(prefix))
-}
-
 /// Refuse a declared binding that would displace an engine-owned isolation or
 /// harness configuration variable: an `XDG_*` base directory, a name under one
 /// of the harness's configuration `prefixes`, a measured credential or
@@ -116,6 +86,6 @@ fn refuses_config_name(
 ) -> bool {
     name.starts_with("XDG_")
         || prefixes.iter().any(|prefix| name.starts_with(*prefix))
-        || (Some(name) != key && displaces_config(name))
+        || (Some(name) != key && brokkr_core::egress::displaces_harness_config(name))
         || (env.contains_key(name) && Some(name) != key)
 }

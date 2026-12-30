@@ -215,7 +215,10 @@ fn verify_post_sync_enospc_recovery(log: &FsEventLog, run_id: &str, seq: u64, pr
             |_, _| Err(StoreError::Io(io::Error::from_raw_os_error(28))),
         )
         .unwrap_err();
-    assert!(matches!(lag, StoreError::ProjectionLag { run_id: ref r, .. } if r == run_id));
+    assert!(
+        matches!(lag, StoreError::ProjectionLag { run_id: ref r, committed_head: Some(ref head), .. }
+            if r == run_id && head.0 == next.seq && head.1 == next.event_hash)
+    );
     assert!(!lag.is_contention());
 
     assert_eq!(

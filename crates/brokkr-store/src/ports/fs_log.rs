@@ -63,6 +63,7 @@ pub(super) fn take_full_fs_loads() -> usize {
 
 const MANIFEST_FILE: &str = "manifest.json";
 const EVENTS_FILE: &str = "events.ndjson";
+const ARRIVAL_FILE: &str = "arrival.json";
 const RUN_META_FILE: &str = "run_meta.json";
 const CLAIM_LEASE_FILE: &str = "claim_lease";
 const LOCK_FILE: &str = ".lock";
@@ -90,6 +91,20 @@ impl FsEventLog {
 }
 
 impl FsEventLog {
+    fn import_stream(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelopes: &[EventEnvelope],
+        arrival: Option<&crate::Arrival>,
+    ) -> Result<(), StoreError> {
+        self.verify_root()?;
+        validate_import_stream(run_id, manifest, envelopes)?;
+        validate_run_id_segment(run_id)?;
+        create_run_dir_atomic(&self.root, run_id, manifest, None, arrival, envelopes)?;
+        self.verify_root()
+    }
+
     /// Open (creating if absent) a filesystem event log rooted at `root`.
     pub fn open(root: impl AsRef<Path>) -> Result<Self, StoreError> {
         Self::open_at(root.as_ref())
@@ -161,8 +176,14 @@ impl FsEventLog {
     /// names, and post-open root swaps). Callers that quarantine broken runs
     /// individually load each run's manifest, metadata, and stream afterward.
     pub fn list_run_dirs(&self) -> Result<Vec<String>, StoreError> {
-        self.verify_root()?;
         let mut ids = Vec::new();
+        self.visit_dirs(|name| ids.push(name))?;
+        ids.sort();
+        Ok(ids)
+    }
+
+    fn visit_dirs(&self, mut visit: impl FnMut(String)) -> Result<(), StoreError> {
+        self.verify_root()?;
         for entry in fs::read_dir(&self.root)? {
             let entry = entry?;
             let path = entry.path();
@@ -182,11 +203,9 @@ impl FsEventLog {
             if name.starts_with(STAGING_PREFIX) {
                 continue;
             }
-            ids.push(name);
+            visit(name);
         }
-        self.verify_root()?;
-        ids.sort();
-        Ok(ids)
+        self.verify_root()
     }
 
     /// Return the normalized root directory holding per-run subdirectories.
@@ -215,6 +234,19 @@ impl FsEventLog {
         let _ = open_manifest_at(&run_dir_fd, &run_dir)?;
         reject_symlink_child(&run_dir_fd, &run_dir, RUN_META_FILE)?;
         Ok((run_dir, run_dir_fd, lock))
+    }
+
+    fn read_sidecar<T: serde::de::DeserializeOwned>(
+        &self,
+        run_id: &str,
+        name: &str,
+    ) -> Result<Option<T>, StoreError> {
+        let Some((meta_path, raw)) = self.read_optional_sidecar(run_id, name, true)? else {
+            return Ok(None);
+        };
+        serde_json::from_slice(&raw)
+            .map(Some)
+            .map_err(|err| malformed_json_error(&meta_path, &err))
     }
 
     fn read_optional_sidecar(
@@ -259,7 +291,7 @@ impl FsEventLog {
             &self.root,
             run_id,
             |staging| {
-                populate_run_dir(staging, manifest, None, claim_lease, envelopes)?;
+                populate_run_dir(staging, manifest, None, claim_lease, envelopes, None)?;
                 #[cfg(any(test, feature = "test-support"))]
                 self.before_publish.run();
                 Ok(())
@@ -443,10 +475,10 @@ impl FsEventLog {
         let cache_res = persist_marked_members(run_dir_fd, run_dir, &to_persist, basis)
             .and_then(|()| write_tip(run_dir, tip));
         if let Err(err) = cache_res {
-            return Err(StoreError::ProjectionLag {
-                run_id: run_id.to_string(),
-                source: Box::new(err),
-            });
+            return Err(StoreError::projection_lag(
+                envelopes.last().expect("nonempty append batch"),
+                err,
+            ));
         }
         Ok(())
     }
@@ -606,6 +638,18 @@ fn discard_abandoned_tail(raw: &mut Vec<u8>, target: u64, persisted_len: u64) {
     }
 }
 
+fn open_events_at(dir: &File, path: &Path) -> Result<File, StoreError> {
+    match open_regular_at(dir, EVENTS_FILE, path, posix::O_RDONLY) {
+        Err(StoreError::Io(err)) if err.kind() == io::ErrorKind::NotFound => {
+            Err(StoreError::Damaged {
+                journal: path.to_owned(),
+                damage: Damage::MissingEvents,
+            })
+        }
+        result => result,
+    }
+}
+
 fn read_verified_events_with_raw_at(
     run_dir_fd: &File,
     run_dir: &Path,
@@ -615,12 +659,7 @@ fn read_verified_events_with_raw_at(
     #[cfg(test)]
     FULL_FS_LOADS.with(|n| n.set(n.get() + 1));
     let path = run_dir.join(EVENTS_FILE);
-    let mut raw = read_file_bytes(open_regular_at(
-        run_dir_fd,
-        EVENTS_FILE,
-        &path,
-        posix::O_RDONLY,
-    )?)?;
+    let mut raw = read_file_bytes(open_events_at(run_dir_fd, &path)?)?;
     if let Some(target) = abandoned_target {
         let persisted_len = read_tip(run_dir_fd, run_dir)?.map_or(0, |tip| tip.events_len);
         discard_abandoned_tail(&mut raw, target, persisted_len);
@@ -694,17 +733,10 @@ impl EventLog for FsEventLog {
         self.append_envelopes_with(run_id, expected_head, envelopes, || {})
     }
 
-    fn import_run_stream(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        self.verify_root()?;
-        validate_import_stream(run_id, manifest, envelopes)?;
-        validate_run_id_segment(run_id)?;
-        create_run_dir_atomic(&self.root, run_id, manifest, None, None, envelopes)?;
-        self.verify_root()
+    delegate_local_imports!();
+
+    fn arrival(&self, run_id: &str) -> Result<Option<crate::Arrival>, StoreError> {
+        self.read_sidecar(run_id, ARRIVAL_FILE)
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
@@ -770,13 +802,7 @@ impl EventLog for FsEventLog {
     }
 
     fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
-        let Some((meta_path, raw)) = self.read_optional_sidecar(run_id, RUN_META_FILE, true)?
-        else {
-            return Ok(None);
-        };
-        serde_json::from_slice(&raw)
-            .map(Some)
-            .map_err(|err| malformed_json_error(&meta_path, &err))
+        self.read_sidecar(run_id, RUN_META_FILE)
     }
 
     fn run_claim_lease(&self, run_id: &str) -> Result<Option<String>, StoreError> {
@@ -789,6 +815,25 @@ impl EventLog for FsEventLog {
                 format!("claim_lease is not valid UTF-8: {err}"),
             ))
         })
+    }
+
+    fn run_ids_after(
+        &self,
+        after: &str,
+        limit: std::num::NonZeroU32,
+    ) -> Result<(Vec<String>, u64), StoreError> {
+        let mut ids = BTreeSet::new();
+        let mut remaining = 0;
+        self.visit_dirs(|name| {
+            if name.as_str() > after {
+                ids.insert(name);
+                if ids.len() > limit.get() as usize {
+                    ids.pop_last();
+                    remaining += 1;
+                }
+            }
+        })?;
+        Ok((ids.into_iter().collect(), remaining))
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {

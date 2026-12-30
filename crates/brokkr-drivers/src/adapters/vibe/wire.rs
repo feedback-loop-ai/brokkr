@@ -182,24 +182,27 @@ pub(super) struct Usage {
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum RawWarning {
+pub(super) enum Warning {
     Text(String),
-    Record { message: String },
+    Record {
+        message: String,
+        source: Option<String>,
+    },
 }
 
-fn deserialize_warnings<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let items: Option<Vec<RawWarning>> = Option::deserialize(deserializer)?;
-    Ok(items
-        .unwrap_or_default()
-        .into_iter()
-        .map(|item| match item {
-            RawWarning::Text(text) => text,
-            RawWarning::Record { message } => message,
-        })
-        .collect())
+impl Warning {
+    pub(super) fn message(&self) -> &str {
+        match self {
+            Self::Text(text) | Self::Record { message: text, .. } => text,
+        }
+    }
+
+    pub(super) fn unavailable(&self) -> bool {
+        matches!(self, Self::Record { source: Some(source), .. } if source == "integrations_unavailable")
+            || self
+                .message()
+                .contains("MCP server 'brokkr' failed to connect")
+    }
 }
 
 fn deserialize_or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
@@ -220,8 +223,8 @@ pub(super) struct Export {
     pub(super) steps: u64,
     pub(super) stop_reason: Option<String>,
     pub(super) error: Option<ErrorDetail>,
-    #[serde(default, deserialize_with = "deserialize_warnings")]
-    pub(super) warnings: Vec<String>,
+    #[serde(default, deserialize_with = "deserialize_or_default")]
+    pub(super) warnings: Vec<Warning>,
     pub(super) config: Config,
     #[serde(default, deserialize_with = "deserialize_or_default")]
     pub(super) usage: Usage,

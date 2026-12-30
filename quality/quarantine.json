@@ -1,0 +1,194 @@
+[
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::tests::entry::end_to_end_chain_with_dialect_stage_expands_change_sets_has_change_and_passes_verify",
+    "issue": 1623,
+    "context": "host load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-seatbelt-probe",
+    "target": "seatbelt_lifetime_probe",
+    "test": "seatbelt_probe::gate_b_tests::retained_pipe_drains_buffered_padding_before_declaring_writer_alive",
+    "issue": 1595,
+    "context": "Linux under parallel load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-seatbelt-probe",
+    "target": "seatbelt_lifetime_probe",
+    "test": "seatbelt_probe::gate_b_tests::retained_pipe_poll_eof_reprobes_fifo_when_new_writer_reopens",
+    "issue": 1595,
+    "context": "Linux under parallel load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-hands",
+    "target": "lib",
+    "test": "hands::tests::sealed::the_git_directories_a_box_binds_are_those_sealed",
+    "issue": 1438,
+    "context": "CI linked worktrees under concurrent Git maintenance",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-hands",
+    "target": "lib",
+    "test": "hands::tests::store::every_mount_the_box_makes_is_the_store_s_description_in_order",
+    "issue": 1438,
+    "context": "CI linked worktrees under concurrent Git maintenance",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-hands",
+    "target": "lib",
+    "test": "hands::tests::sealed::a_hard_link_where_a_source_stood_absent_refuses_the_next_box",
+    "issue": 1438,
+    "context": "CI linked worktrees under concurrent Git maintenance",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-hands",
+    "target": "lib",
+    "test": "hands::tests::sealed::a_hard_link_toward_protected_evidence_or_coordination_fails_in_the_box",
+    "issue": 1438,
+    "context": "CI linked worktrees under concurrent Git maintenance",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::verdict::observation_tests::a_resumed_engine_decides_on_the_head_the_journal_recorded",
+    "issue": 1319,
+    "context": "parallel verdict drives on Linux",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::verdict::covered_tests::the_reviewed_head_is_the_one_the_stable_head_check_accepted",
+    "issue": 1319,
+    "context": "parallel verdict drives on Linux",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::verdict::span_tests::a_work_then_gate_sequence_stamps_the_gate_steps_span",
+    "issue": 1319,
+    "context": "parallel verdict drives on Linux",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::verdict::tests::a_panels_member_findings_each_carry_their_members_site",
+    "issue": 1319,
+    "context": "parallel verdict drives on Linux",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-drivers",
+    "target": "lib",
+    "test": "probe::tests::evidence::an_admitting_verdict_needs_every_line_of_both_turns_read_and_every_fact_it_rests_on_measured",
+    "issue": 1309,
+    "context": "loaded macOS runner",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::broker::admission::tests::recovery::a_moved_head_end_keeps_its_attempt_reserved",
+    "issue": 1164,
+    "context": "heavy parallel load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-hands",
+    "target": "lib",
+    "test": "hands::session::tests::the_listing_removes_nothing_and_counts_what_the_reaping_would",
+    "issue": 1157,
+    "context": "heavy parallel load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::broker::admission::tests::a_name_that_is_not_utf8_is_an_unknown_participant",
+    "issue": 1124,
+    "context": "admission lock queue on a loaded eight-thread host",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::broker::admission::tests::sealing::a_reseal_whose_undoing_fails_leaves_the_reservation_that_stood_read",
+    "issue": 1124,
+    "context": "admission lock queue on a loaded eight-thread host",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-cli",
+    "target": "lib",
+    "test": "broker::session::readiness::tests::a_frame_not_taken_by_the_deadline_ends_the_box_at_the_deadline",
+    "issue": 1124,
+    "context": "readiness deadline on a loaded eight-thread host",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::sequence::a_dialect_step_writes_no_wait",
+    "issue": 1110,
+    "context": "host load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::sequence::another_refusal_beside_a_rate_limit_gets_no_wait_and_no_probe",
+    "issue": 1110,
+    "context": "host load",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::held_route::an_answers_hold_end_the_table_does_not_write_parks_and_the_hold_stands",
+    "issue": 1110,
+    "context": "parallel verify with a two-second probe deadline",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::held_route::an_answered_probe_opens_its_route_at_once",
+    "issue": 1110,
+    "context": "parallel verify with a two-second probe deadline",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::probe_rows::an_answered_probe_writes_one_start_and_one_answer",
+    "issue": 1110,
+    "context": "parallel verify with a two-second probe deadline",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::held_settlement::a_wall_clock_step_past_the_stored_end_while_the_probe_runs_finds_the_route_still_held",
+    "issue": 1110,
+    "context": "host load while the probe runs across the stored hold end",
+    "reruns": 2
+  },
+  {
+    "package": "brokkr-runtime",
+    "target": "lib",
+    "test": "engine::cooldown::tests::panel::an_inline_members_own_command_is_probed_and_retried",
+    "issue": 1110,
+    "context": "parallel load with stray processes adopted by the shared test engine",
+    "reruns": 2
+  }
+]

@@ -82,6 +82,9 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     ),
 ];
 
+/// Private start input for Vibe's per-attempt launch tree (decision 0177).
+pub const VIBE_STAGE_ROOT: &str = "vibe_stage_root";
+
 /// Private driver input carrying the engine-owned home for this site's kept sessions.
 pub const KEPT_SESSION_HOME: &str = "kept_session_home";
 

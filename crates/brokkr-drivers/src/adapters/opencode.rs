@@ -15,7 +15,7 @@ use super::stderr::StderrEnd;
 use super::step::{Emitted, Step};
 use super::stream_turn::{plain, streamed_lines, Line, Turn};
 use super::{AdapterKind, Invocation, LaunchTerminal};
-use crate::drivers::kept_rejoin::{publish_decline, track_launch, Decline};
+use crate::drivers::kept_rejoin::{checked_decline, track_launch, Decline};
 use crate::drivers::opencode::launch::{LaunchError, Pin, Plan};
 use crate::drivers::{opencode::workspace_tool, LaunchContext};
 use crate::secret;
@@ -106,13 +106,24 @@ pub(crate) enum TurnError {
         after: Option<WarmMismatch>,
     },
     #[error(transparent)]
-    Launch(#[from] LaunchError),
+    Launch(LaunchError),
+    #[error(transparent)]
+    UltraCredential(crate::drivers::opencode::auth::StageError),
     #[error(transparent)]
     StagedRefresh(#[from] crate::drivers::secret_mask::StagedRefreshError),
     #[error(transparent)]
     Spawn(#[from] Unstarted),
     #[error(transparent)]
     Conclude(#[from] ConcludeError),
+}
+
+impl From<LaunchError> for TurnError {
+    fn from(error: LaunchError) -> Self {
+        match error {
+            LaunchError::UltraCredential(error) => Self::UltraCredential(error),
+            other => Self::Launch(other),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -236,6 +247,23 @@ fn decline_diagnostic(decline: &Decline, bindings: &[secret::BoundSecret]) -> St
     )
 }
 
+fn emit_decline(
+    secrets: &crate::drivers::secret_mask::AttemptSecrets,
+    decline: &Decline,
+    emit: &mut dyn FnMut(&Emitted),
+) -> Result<(), TurnError> {
+    // Snapshot the checked row. The live emitter refreshes this same mask.
+    let row = checked_decline(
+        AdapterKind::Opencode,
+        OPENCODE_TRANSCRIPT_KIND,
+        decline,
+        &secrets.current(),
+        TurnError::MaskedAddress,
+    )?;
+    emit(&row);
+    Ok(())
+}
+
 pub(crate) fn invoke(
     mut plan: Plan,
     ctx: &LaunchContext<'_>,
@@ -246,15 +274,8 @@ pub(crate) fn invoke(
     let (outcome, started) = track_launch(emit, |emit| {
         invoke_turn(&mut plan, ctx, observed_version, attempt_deadline, emit)
     });
-    if !started {
-        let checkpoint = publish_decline(
-            AdapterKind::Opencode,
-            OPENCODE_TRANSCRIPT_KIND,
-            plan.decline.as_ref(),
-            &ctx.secrets.current(),
-            &mut *emit,
-            TurnError::MaskedAddress,
-        );
+    if let Some(decline) = plan.decline.as_ref().filter(|_| !started) {
+        let checkpoint = emit_decline(&ctx.secrets, decline, emit);
         // A masked checkpoint must not replace the typed config refusal.
         if !matches!(outcome, Err(TurnError::ConfigWarning)) {
             checkpoint?;
@@ -340,7 +361,7 @@ fn run_turn(
         ctx.prompt,
         &plan.directory,
         &plan.env,
-        &ctx.secrets.current(),
+        &ctx.secrets.verified_bindings()?,
         super::spawn::Hints::Apply,
         None,
     )?;

@@ -97,7 +97,9 @@ pub(super) fn claims(cli: Cli, boundary: Option<Boundary>) -> Claims {
                 MACOS
             }
         }
-        Some(Boundary::Seatbelt | Boundary::Container | Boundary::Open) => UNBOXED,
+        Some(Boundary::MicroVm | Boundary::Seatbelt | Boundary::Container | Boundary::Open) => {
+            UNBOXED
+        }
     }
 }
 

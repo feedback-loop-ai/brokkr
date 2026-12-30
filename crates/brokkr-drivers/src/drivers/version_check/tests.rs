@@ -1003,7 +1003,7 @@ fn relative_override_probes_seat_workdir_binary_not_driver_cwd_for_every_harness
         (AdapterKind::Dsh, "dsh", "0.2.1-rc.2", "1.0.0"),
         (AdapterKind::Agy, "agy", "1.5.20", "2.0.0"),
         (AdapterKind::Qoder, "qoder", "1.1.92", "2.0.0"),
-        (AdapterKind::Opencode, "opencode", "2.5.1", "1.19.6"),
+        (AdapterKind::Opencode, "opencode", "2.6.4", "1.19.6"),
         (AdapterKind::Pi, "pi", "1.9.0", "2.0.0"),
     ];
 
@@ -1153,7 +1153,7 @@ fn environment_probe_cases(op_dsh_home: &Path) -> [EnvProbeCase; 8] {
         case(
             AdapterKind::Opencode,
             "opencode",
-            "2.5.1",
+            "2.6.4",
             "1.19.6",
             concat!(
                 r#"[ -n "${OPENCODE_CONFIG_CONTENT:-}" ] && "#,
@@ -1256,7 +1256,7 @@ fn opencode_and_pi_pre_spawn_refusals_spawn_no_version_probe_child() {
     let v_log = dir.path().join("refusal.v");
     let marker = dir.path().join("refusal.ran");
     let bin = version_counting_stub(dir.path(), "refused", Some("2.0.0"), &v_log, &marker, "");
-    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["2.5.1"]);
+    let (seat, input) = harness_seat_and_input(AdapterKind::Opencode, workdir, &["2.6.4"]);
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     let bindings = [binding("OPENCODE_CONFIG_CONTENT", "replacement")];
     let collision = LaunchContext {
@@ -1508,7 +1508,7 @@ fn clean_version_probe_target_observed_reads_version_and_handles_missing_binary(
         root,
         "opencode-clean",
         "#!/bin/sh
-printf 'opencode v2.5.1\n'
+printf 'opencode v2.6.4\n'
 ",
     );
     let env = BTreeMap::new();
@@ -1519,7 +1519,7 @@ printf 'opencode v2.5.1\n'
         args: &["--standalone"],
         attempt_deadline: None,
     };
-    assert_eq!(target.observed(&[]).as_deref(), Some("2.5.1"));
+    assert_eq!(target.observed(&[]).as_deref(), Some("2.6.4"));
 
     let missing = root.join("missing-opencode").display().to_string();
     let missing_target = VersionProbeTarget::Clean {

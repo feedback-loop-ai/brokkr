@@ -1,0 +1,7 @@
+start vibe-engine cwd=/lab/vibe/ws
+list vibe-engine
+exit vibe-engine
+start vibe-engine cwd=/lab/vibe/ws
+call vibe-engine workspace {"note": "turn1"}
+list vibe-engine
+exit vibe-engine

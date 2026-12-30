@@ -31,15 +31,120 @@ pub(crate) fn exported() -> &'static str {
 }
 
 fn record_kept_target(root: &std::path::Path, cold: &Plan, input: &mut Value) {
-    std::fs::write(&cold.env["OPENCODE_DB"], "").unwrap();
+    std::fs::write(&cold.env["OPENCODE_DB"], "data").unwrap();
     let mut export: Value = serde_json::from_str(exported()).unwrap();
     export["info"]["location"]["directory"] = json!(root);
     cold.store
         .publish(&serde_json::to_vec(&export).unwrap())
         .unwrap();
+    offer_session(cold, input);
+}
+
+fn offer_session(cold: &Plan, input: &mut Value) {
     input["resume_context"]["owned_target"] = json!({
         "provider_id": SESSION, "persistence_locator": SESSION, "persistence_home": cold.store.home
     });
+}
+
+fn boxed_kept_input(root: &std::path::Path) -> Value {
+    use crate::native_controls::SERVING_INPUTS;
+    let mut boxed = invocation::kept_rejoin_input(root);
+    let hands = boxed_input(root);
+    for field in ["hands", "boundary", "artifact_root", SERVING_INPUTS] {
+        boxed[field] = hands[field].clone();
+    }
+    let isolation = &mut boxed[SERVING_INPUTS]["isolation"];
+    isolation["replacement"] = json!("measured");
+    isolation["resume"] = json!({"work-site-boxed":"measured"});
+    let assessment = &mut boxed["resume_context"]["assessment"];
+    let mut shape = assessment["work-site"].take();
+    shape["hands"] = json!("boxed");
+    shape["boundaries"] = json!(["namespace"]);
+    *assessment = json!({"work-site-boxed":shape});
+    boxed
+}
+
+fn kept_plan(root: &Path, input: &Value, session: Option<&str>) -> Plan {
+    plan_in(
+        root,
+        root.to_str().unwrap(),
+        &["-m", QWEN, "--variant", "high"],
+        input,
+        session,
+    )
+    .unwrap()
+}
+
+#[test]
+fn opencode_rejoin_requires_the_sealed_boundary_to_match_the_standing() {
+    use crate::native_controls::SERVING_INPUTS;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    for (mut input, boundary) in [
+        (boxed_kept_input(&root), "container"),
+        (invocation::kept_rejoin_input(&root), "open"),
+    ] {
+        let cold = kept_plan(&root, &input, None);
+        record_kept_target(&root, &cold, &mut input);
+        drop(cold);
+        let warm = kept_plan(&root, &input, Some(SESSION));
+        assert_eq!(warm.offered.as_deref(), Some(SESSION));
+        drop(warm);
+
+        input[SERVING_INPUTS]["dialect"]["stands"]["kind"] = json!(boundary);
+        let replacement = kept_plan(&root, &input, Some(SESSION));
+        assert!(!replacement.qualify, "{boundary}");
+        assert!(matches!(replacement.decline, Some(Decline::Restrictions)));
+        assert_eq!(replacement.offered, None);
+    }
+}
+
+#[test]
+fn boxed_hands_cannot_qualify_against_native_standing() {
+    use crate::native_controls::SERVING_INPUTS;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let mut input = invocation::kept_rejoin_input(&root);
+    let boxed = boxed_input(&root);
+    for field in ["artifact_root", SERVING_INPUTS] {
+        input[field] = boxed[field].clone();
+    }
+    input[SERVING_INPUTS]["isolation"]["replacement"] = json!("measured");
+    input[SERVING_INPUTS]["isolation"]["resume"] = json!({"work-site":"measured"});
+    let plan = kept_plan(&root, &input, Some(SESSION));
+    assert!(plan.boxed);
+    assert!(!plan.qualify);
+    assert!(matches!(
+        plan.decline,
+        Some(crate::drivers::kept_rejoin::Decline::Restrictions)
+    ));
+}
+
+#[test]
+fn opencode_rejects_cross_standing_offers_in_both_directions() {
+    use crate::native_controls::SERVING_INPUTS;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let native = invocation::kept_rejoin_input(&root);
+    let mut boxed = boxed_kept_input(&root);
+    for (from, to) in [(&native, &boxed), (&boxed, &native)] {
+        let first = kept_plan(&root, from, None);
+        let mut offer = to.clone();
+        record_kept_target(&root, &first, &mut offer);
+        let home = first.store.home.clone();
+        drop(first);
+        let replacement = kept_plan(&root, &offer, Some(SESSION));
+        assert!(replacement.qualify);
+        assert!(matches!(
+            replacement.decline,
+            Some(crate::drivers::kept_rejoin::Decline::InstanceChanged(_))
+        ));
+        assert_eq!(replacement.offered, None);
+        assert_ne!(replacement.store.home, home);
+        assert_ne!(replacement.session, SESSION);
+    }
+    boxed[SERVING_INPUTS]["isolation"]["resume"] = json!({"work-site":"measured"});
+    assert!(!kept_plan(&root, &boxed, None).qualify);
 }
 
 #[test]
@@ -708,7 +813,7 @@ fn refusal_diagnostic_names_the_journaled_token_for_every_decline() {
             .strip_prefix("opencode rejoin declined: ")
             .unwrap();
         let mut rows = Vec::new();
-        publish_decline(
+        crate::drivers::kept_rejoin::publish_decline(
             AdapterKind::Opencode,
             OPENCODE_TRANSCRIPT_KIND,
             Some(&decline),

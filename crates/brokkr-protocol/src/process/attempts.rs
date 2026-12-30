@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::{Deref, DerefMut};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Once, OnceLock, PoisonError, RwLock, RwLockWriteGuard};
 use std::time::{Duration, Instant};
 
 #[cfg(target_os = "linux")]
@@ -28,7 +28,11 @@ use super::spawned::{self, Spawned};
 use super::table::{self, Entry, Identity, TableError};
 use super::tree::{self, Bounds, GroupRefusal, Host, Unsettled};
 use super::usage::Meter;
+use crate::adapter_data::{AdapterKind, VIBE_STAGE_ROOT};
 use crate::AttemptUsage;
+
+mod stage;
+use stage::Stage;
 
 /// How often every live attempt's tree is walked: the engine's own subtree
 /// on Linux, the full table on macOS. On Linux the walk only says whether
@@ -48,6 +52,9 @@ enum Runs {
 
 struct Live {
     runs: Runs,
+    /// Created by this engine before start. Never accept a cleanup path
+    /// from a driver, the site input or the workspace.
+    stage: Option<Arc<Stage>>,
     group: Pid,
     /// Is the leader unreaped, so its pid still names this group? Cleared
     /// by `close`, before the reap, under the lock the stop handler takes.
@@ -239,6 +246,37 @@ impl Attempt {
         live().over(self.key, host)
     }
 
+    /// Bind the stage before writing start. A handled stop holds this same
+    /// lock through exit, so it cannot miss a published credential.
+    pub(super) fn bind_stage(
+        &self,
+        adapter: Option<AdapterKind>,
+        input: &mut serde_json::Value,
+    ) -> std::io::Result<()> {
+        if adapter != Some(AdapterKind::Vibe) {
+            return Ok(());
+        }
+        let fields = input
+            .as_object_mut()
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        let mut registry = live();
+        let stage = Stage::create()?;
+        fields.insert(VIBE_STAGE_ROOT.into(), stage.path().into());
+        registry
+            .attempts
+            .get_mut(&self.key)
+            .expect("a registered attempt")
+            .stage = Some(Arc::new(stage));
+        Ok(())
+    }
+
+    pub(super) fn remove_stage(&self) -> Result<(), Unsettled> {
+        // Release the registry during the walk. A concurrent engine stop
+        // joins the same removal before exiting.
+        let stage = live().attempts[&self.key].stage.clone();
+        stage.as_deref().map_or(Ok(()), Stage::remove)
+    }
+
     /// The deadline's kill, for the watchdog: read the table, then kill
     /// the group and every identity the attempt `key` owns.
     pub(super) fn kill(key: u64, host: Host) -> Result<(), Unsettled> {
@@ -336,6 +374,7 @@ fn fork(
         ended: None,
         meter: Meter::new(),
         spawned: Instant::now(),
+        stage: None,
     };
     Ok((child, live))
 }
@@ -1051,7 +1090,19 @@ fn stop(registry: &mut Registry, host: Host) -> Result<(), Unsettled> {
         .attempts
         .values()
         .try_for_each(|live| live.unwatched(missing.clone()));
-    killed.and(read.map(drop)).and(gone).and(unwatched)
+    // process::exit skips Drop. Attempt every removal even if a sibling's
+    // cleanup or the settlement proof failed.
+    let removed = registry
+        .attempts
+        .values()
+        .filter_map(|live| live.stage.as_deref())
+        .map(Stage::remove)
+        .fold(Ok(()), Result::and);
+    killed
+        .and(read.map(drop))
+        .and(gone)
+        .and(unwatched)
+        .and(removed)
 }
 
 fn unproven(reason: Unsettled) -> i32 {

@@ -11,6 +11,7 @@ use super::stage::{self, Credential};
 use super::VibeDriver;
 use crate::adapter_data::AdapterKind;
 use crate::adapters::tests::binding;
+use crate::adapters::vibe::oidc_tests::TestCoordinator;
 use crate::drivers::secret_mask::{AttemptSecrets, StagedRead};
 use crate::drivers::tests::helpers::{kept_session_input, launch_ctx, strings};
 use crate::drivers::{DriverError, HarnessDriver, SeatArgv};
@@ -48,7 +49,8 @@ fn plan(root: &Path, args: &[&str], input: &serde_json::Value) -> Result<Plan, D
     let seat = SeatArgv::parse_for(AdapterKind::Vibe, &strings(args));
     let work = root.join("work");
     let workdir = work.to_str().unwrap();
-    let ctx = launch_ctx("vibe", &seat, workdir, input);
+    let mut ctx = launch_ctx("vibe", &seat, workdir, input);
+    ctx.services.vibe = Some(std::rc::Rc::new(TestCoordinator::default()));
     VibeDriver.plan_launch(&ctx, false)
 }
 
@@ -121,10 +123,19 @@ fn oidc_apply_home(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
     (source, home)
 }
 
+fn apply(
+    home: &Path,
+    source: &Path,
+    masks: &AttemptSecrets,
+) -> Result<(Vec<u8>, std::collections::HashSet<String>), stage::Error> {
+    stage::apply(home, None, || {
+        stage::read_credentials(source, home, &|key, bytes| masks.add_mask_only(key, bytes))
+    })
+}
+
 fn apply_error(home: &Path, source: PathBuf) -> String {
-    stage::apply(home, &Credential::Oidc { source }, None)
-        .err()
-        .unwrap()
+    apply(home, &source, &AttemptSecrets::new(Vec::new()))
+        .unwrap_err()
         .to_string()
 }
 
@@ -164,11 +175,11 @@ fn models_cover_aliases_ids_and_per_model_efforts() {
     let unknown = Pin::read(Some("no-such-model"), Some("low")).unwrap_err();
     assert!(matches!(
         unknown,
-        models::Error::Model { measured: "3.2.7" }
+        models::Error::Model { measured: "3.2.9" }
     ));
     assert_eq!(
         unknown.to_string(),
-        "vibe model is outside the measured 3.2.7 catalogue"
+        "vibe model is outside the measured 3.2.9 catalogue"
     );
     let models::Error::Effort { model, allowed } =
         Pin::read(Some("mistral-large-4-0"), Some("max")).unwrap_err()
@@ -262,14 +273,8 @@ fn staging_copies_only_the_measured_files_and_writes_strict_config() {
     let home = dir.path().join("home");
     fs::create_dir(&home).unwrap();
     fs::set_permissions(&home, fs::Permissions::from_mode(0o700)).unwrap();
-    let watched = stage::apply(
-        &home,
-        &Credential::Oidc {
-            source: source.clone(),
-        },
-        None,
-    )
-    .unwrap();
+    let masks = AttemptSecrets::new(Vec::new());
+    let (host, refresh) = apply(&home, &source, &masks).unwrap();
     let mut names: Vec<String> = fs::read_dir(&home)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -281,7 +286,6 @@ fn staging_copies_only_the_measured_files_and_writes_strict_config() {
             "auth_mechanism.json",
             "config.toml",
             "model_catalog_cache.json",
-            "oidc_tokens.json"
         ]
     );
     for name in names {
@@ -305,24 +309,17 @@ fn staging_copies_only_the_measured_files_and_writes_strict_config() {
     ] {
         assert!(config.lines().any(|row| row == line), "{line}");
     }
-    let watched = watched.unwrap();
+    assert_eq!(host, fs::read(source.join(stage::OIDC_FILE)).unwrap());
     assert_eq!(
-        watched.secrets,
-        vec![
-            ("VIBE_OIDC_TOKEN", b"REFRESH-SECRET".to_vec()),
-            ("VIBE_OIDC_TOKEN", b"ACCESS-SECRET".to_vec()),
-            ("VIBE_OIDC_TOKEN", b"A".to_vec()),
-            ("VIBE_OIDC_TOKEN", b"B".to_vec()),
-        ]
+        refresh,
+        std::collections::HashSet::from(["REFRESH-SECRET".to_owned()])
     );
-    assert_eq!(
-        watched.digest,
-        crate::drivers::secret_mask::sha256(
-            fs::read(source.join("oidc_tokens.json"))
-                .unwrap()
-                .as_slice()
-        )
-    );
+    for token in ["REFRESH-SECRET", "ACCESS-SECRET", "A", "B"] {
+        assert_eq!(
+            crate::secret::mask_projected(token, &masks.current()),
+            "[secret:VIBE_OIDC_TOKEN]"
+        );
+    }
     assert!(matches!(
         stage::read_oidc_secrets(b"{not json"),
         StagedRead::Unparseable
@@ -335,6 +332,17 @@ fn staging_copies_only_the_measured_files_and_writes_strict_config() {
 
 #[test]
 fn oidc_staging_refuses_empty_and_duplicate_members_and_masks_both() {
+    assert!(matches!(
+        stage::checked_seat(
+            vec![0; stage::CREDENTIAL_LIMIT as usize + 1],
+            &std::collections::HashSet::new()
+        ),
+        Err(stage::Error::CredentialTooLarge {
+            file: stage::OIDC_FILE,
+            limit: stage::CREDENTIAL_LIMIT
+        })
+    ));
+
     let dir = tempfile::tempdir().unwrap();
     let (source, home) = oidc_apply_home(&dir);
     let oidc = source.join("oidc_tokens.json");
@@ -448,6 +456,7 @@ fn oidc_credential_shapes_require_a_nonempty_token_entry() {
     for body in [
         r#"{"access_token":"","token_type":"Bearer"}"#,
         r#"{"note":"signed out"}"#,
+        r#"{"refresh_token":"only-refresh"}"#,
         r#"["A",{"x":"B"}]"#,
     ] {
         assert_oidc_empty(&home, &source, &oidc, body);
@@ -501,6 +510,8 @@ fn oidc_watched_refresh_masks_both_duplicate_values_and_latches() {
         "{}",
         r#"{"access_token":"","token_type":"Bearer"}"#,
         r#"{"note":"signed out"}"#,
+        r#"{"refresh_token":"only-refresh"}"#,
+        r#"{"access_token":"a","tenant":[{"refresh_token":"nested"}]}"#,
     ] {
         let fresh = watch_oidc_file(&dir, &empty, r#"{"access_token":"OLD"}"#);
         fs::write(&empty, body).unwrap();
@@ -632,7 +643,7 @@ fn staging_refuses_symlinks_and_clears_stale_files() {
     let source = dir.path().join("valid");
     fs::create_dir(&source).unwrap();
     fs::write(source.join("oidc_tokens.json"), br#"{"access_token":"t"}"#).unwrap();
-    stage::apply(&home, &Credential::Oidc { source }, None).unwrap();
+    apply(&home, &source, &AttemptSecrets::new(Vec::new())).unwrap();
     assert!(!home.join("model_catalog_cache.json").exists());
 }
 
@@ -694,7 +705,7 @@ fn launch_plan_stages_private_env_argv_and_cleans_readonly_home_on_drop() {
     assert_eq!(plan.directory, workdir);
     let argv = &plan.argv;
     assert!(argv.windows(2).any(|pair| pair == ["--workdir", work_text]));
-    assert!(argv.iter().any(|part| part == "--trust"));
+    assert!(!argv.iter().any(|part| part == "--trust"));
     assert!(argv
         .windows(2)
         .any(|pair| pair == ["--model", "mistral-large-4-0"]));
@@ -762,7 +773,7 @@ fn launch_plan_refuses_bad_flags_models_efforts_and_authored_options() {
         (&[][..], "vibe seat needs a model pin"),
         (
             &["--model", "no-such", "--thinking", "low"][..],
-            "outside the measured 3.2.7 catalogue",
+            "outside the measured 3.2.9 catalogue",
         ),
         (
             &["--model", "mistral-large-4-0", "--thinking", "max"][..],
@@ -786,7 +797,7 @@ fn pin_refusal_masks_the_operator_key_before_validating_arguments() {
     for (args, expected) in [
         (
             &["--model", "vibe-api-key-secret", "--thinking", "low"][..],
-            "vibe model is outside the measured 3.2.7 catalogue",
+            "vibe model is outside the measured 3.2.9 catalogue",
         ),
         (
             &[
@@ -821,7 +832,7 @@ fn pin_refusal_masks_oidc_tokens_before_validating_arguments() {
     for (args, expected) in [
         (
             &["--model", TOKEN, "--thinking", "low"][..],
-            "vibe model is outside the measured 3.2.7 catalogue",
+            "vibe model is outside the measured 3.2.9 catalogue",
         ),
         (
             &["--model", "mistral-large-4-0", "--thinking", TOKEN][..],
@@ -990,6 +1001,7 @@ pub(crate) fn boxed_input(root: &Path) -> serde_json::Value {
             cold: SealedAssessment::Measured,
             replacement: SealedAssessment::Measured,
             servers: SealedServers::Hands,
+            resume: [("vibe-work-site-boxed".into(), SealedAssessment::Measured)].into(),
             ..Default::default()
         },
         ..Default::default()
@@ -1002,7 +1014,7 @@ pub(crate) fn boxed_input(root: &Path) -> serde_json::Value {
 }
 
 #[test]
-fn boxed_plan_generates_workspace_mcp_config_and_refuses_rejoin() {
+fn boxed_plan_generates_workspace_mcp_config_and_declines_undeclared_rejoin() {
     let fixture = env_fixture(Some("vibe-api-key-secret"), true);
     let plan = plan(
         &fixture.root,
@@ -1028,9 +1040,11 @@ fn boxed_plan_generates_workspace_mcp_config_and_refuses_rejoin() {
     let work = fixture.root.join("work");
     let mut ctx = launch_ctx("vibe", &seat, work.to_str().unwrap(), &fixture.input);
     ctx.session = Some("32786eb8-d649-4c35-9110-c8c87a1cdb7d");
+    let replacement = VibeDriver.plan_launch(&ctx, false).unwrap();
+    assert!(replacement.boxed);
     assert!(matches!(
-        VibeDriver.plan_launch(&ctx, false),
-        Err(DriverError::MaskedVibe(ref words)) if words == "vibe cannot rejoin with boxed hands"
+        replacement.decline,
+        Some(crate::drivers::kept_rejoin::Decline::Unsupported)
     ));
 }
 
@@ -1076,7 +1090,7 @@ fn pre_spawn_refuses_seat_bindings_that_displace_vibe_configuration() {
     assert_eq!(VibeDriver.driver_name(), "vibe-cli");
     assert_eq!(VibeDriver.provider_name(), "vibe");
     assert!(VibeDriver.supports_resume());
-    assert_eq!(super::VERSION, "3.2.7");
+    assert_eq!(super::VERSION, "3.2.9");
 }
 
 #[test]
@@ -1086,6 +1100,9 @@ fn session_identity_round_trips_and_refuses_unreadable_markers() {
     let identity = Identity {
         session_id: "32786eb8-d649-4c35-9110-c8c87a1cdb7d".into(),
         workdir: "/work".into(),
+        model: PIN_ARGS[1].into(),
+        thinking: PIN_ARGS[3].into(),
+        boxed: false,
         turn_ids: vec!["turn-1".into()],
     };
     session::write(home, &identity).unwrap();
@@ -1100,28 +1117,18 @@ fn session_identity_round_trips_and_refuses_unreadable_markers() {
     );
     fs::write(home.join(session::IDENTITY_FILE), "not json").unwrap();
     assert!(session::read(home).is_err());
-    for body in [
-        format!(
-            r#"{{"session_id":"{}","workdir":"/work"}}"#,
-            identity.session_id
-        ),
-        format!(
-            r#"{{"session_id":"{}","workdir":"/work","turn_ids":[]}}"#,
-            identity.session_id
-        ),
-        format!(
-            r#"{{"session_id":"{}","workdir":"/work","turn_ids":[""]}}"#,
-            identity.session_id
-        ),
-        format!(
-            r#"{{"session_id":"{}","workdir":"/work","turn_ids":["turn-1",""]}}"#,
-            identity.session_id
-        ),
-    ] {
-        fs::write(home.join(session::IDENTITY_FILE), body).unwrap();
-        assert!(
-            session::read(home).is_err(),
-            "missing or empty turn_ids must fail closed"
+    for turns in [vec![], vec!["".into()], vec!["turn-1".into(), "".into()]] {
+        session::write(
+            home,
+            &Identity {
+                turn_ids: turns,
+                ..identity.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            session::read(home).unwrap_err().to_string(),
+            "vibe identity records no turn"
         );
     }
     fs::write(home.join(session::IDENTITY_FILE), vec![b'x'; 64 * 1024 + 1]).unwrap();
@@ -1239,6 +1246,19 @@ fn kept_vibe_plan() -> (EnvFixture, Plan) {
 }
 
 #[test]
+fn launch_plan_refuses_a_non_string_stage_root() {
+    let mut fixture = env_fixture(Some("vibe-api-key-secret"), false);
+    fixture.input[brokkr_protocol::adapter_data::VIBE_STAGE_ROOT] = json!(false);
+    let seat = seat();
+    let work = fixture.root.join("work");
+    let ctx = launch_ctx("vibe", &seat, work.to_str().unwrap(), &fixture.input);
+    assert!(matches!(
+        Plan::build(&ctx, false),
+        Err(super::launch::Error::Stage(error)) if error.kind() == std::io::ErrorKind::InvalidInput
+    ));
+}
+
+#[test]
 fn launch_plan_accepts_an_empty_operator_home_with_the_api_key() {
     let mut env = EnvGuard::lock();
     env.set("HOME", "");
@@ -1305,7 +1325,7 @@ fn rejoin_setup() -> RejoinSetup {
         "persistence_locator": session,
         "persistence_home": store,
     });
-    rejoin["resume_context"]["originating_harness_version"] = json!("3.2.7");
+    rejoin["resume_context"]["originating_harness_version"] = json!("3.2.9");
     RejoinSetup {
         fixture,
         session,
@@ -1441,16 +1461,9 @@ fn rejoin_plan_declines_on_malformed_identity_markers() {
         unreadable.decline.as_ref().map(|decline| decline.token()),
         Some("instance-changed")
     );
-    // The matching session and workdir isolate the missing turn_ids check.
-    fs::write(
-        &identity,
-        serde_json::to_vec(&json!({
-            "session_id": &saved_identity.session_id,
-            "workdir": &saved_identity.workdir,
-        }))
-        .unwrap(),
-    )
-    .unwrap();
+    let mut missing = json!(saved_identity);
+    missing.as_object_mut().unwrap().remove("turn_ids");
+    fs::write(&identity, missing.to_string()).unwrap();
     let missing_turns = setup.attempt(Some(&setup.session), &setup.rejoin).unwrap();
     assert_eq!(
         missing_turns
@@ -1459,28 +1472,21 @@ fn rejoin_plan_declines_on_malformed_identity_markers() {
             .map(|decline| decline.token()),
         Some("instance-changed")
     );
-    let write_identity = |session: &str, workdir: &str, turns: serde_json::Value| {
-        fs::write(
-            &identity,
-            serde_json::to_vec(&json!({
-                "session_id": session,
-                "workdir": workdir,
-                "turn_ids": turns,
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+    let write_identity = |session: &str, workdir: &str, turns: Vec<String>| {
+        let marker = Identity {
+            session_id: session.into(),
+            workdir: workdir.into(),
+            turn_ids: turns,
+            ..saved_identity.clone()
+        };
+        session::write(&setup.store, &marker).unwrap();
     };
-    write_identity(
-        &saved_identity.session_id,
-        &saved_identity.workdir,
-        json!(["turn-1"]),
-    );
+    fs::write(&identity, &saved).unwrap();
     assert_rejoin_offered(&setup);
     write_identity(
         &saved_identity.session_id,
         &saved_identity.workdir,
-        json!([""]),
+        vec![String::new()],
     );
     let empty_turn = setup.attempt(Some(&setup.session), &setup.rejoin).unwrap();
     assert_eq!(
@@ -1490,7 +1496,7 @@ fn rejoin_plan_declines_on_malformed_identity_markers() {
     write_identity(
         "11111111-1111-4111-8111-111111111111",
         &saved_identity.workdir,
-        json!(["turn-1"]),
+        saved_identity.turn_ids.clone(),
     );
     let wrong_identity = setup.attempt(Some(&setup.session), &setup.rejoin).unwrap();
     assert_eq!(
@@ -1500,7 +1506,11 @@ fn rejoin_plan_declines_on_malformed_identity_markers() {
             .map(|decline| decline.token()),
         Some("instance-changed")
     );
-    write_identity(&saved_identity.session_id, "/other", json!(["turn-1"]));
+    write_identity(
+        &saved_identity.session_id,
+        "/other",
+        saved_identity.turn_ids.clone(),
+    );
     let wrong_workdir = setup.attempt(Some(&setup.session), &setup.rejoin).unwrap();
     assert_eq!(
         wrong_workdir
@@ -1518,15 +1528,13 @@ fn rejoin_invalidates_a_compact_marker_at_the_exact_bound_then_plans_cold() {
     let identity_path = setup.store.join(session::IDENTITY_FILE);
     let stored = session::read(&setup.store).unwrap();
     let base = Identity {
-        session_id: stored.session_id.clone(),
-        workdir: stored.workdir.clone(),
         turn_ids: vec![String::new()],
+        ..stored.clone()
     };
     let base_len = serde_json::to_vec(&base).unwrap().len();
     let identity = Identity {
-        session_id: stored.session_id,
-        workdir: stored.workdir,
         turn_ids: vec!["t".repeat(64 * 1024 - base_len)],
+        ..stored
     };
     let bytes = serde_json::to_vec(&identity).unwrap();
     assert_eq!(bytes.len(), 64 * 1024);
@@ -1554,7 +1562,7 @@ fn rejoin_invalidates_a_compact_marker_at_the_exact_bound_then_plans_cold() {
 
 #[test]
 fn boxed_oidc_plan_stages_and_watches_the_credential() {
-    let fixture = env_fixture(None, true);
+    let mut fixture = env_fixture(None, true);
     let vibe = fixture.operator.join(".vibe");
     fs::create_dir_all(&vibe).unwrap();
     fs::write(
@@ -1562,16 +1570,48 @@ fn boxed_oidc_plan_stages_and_watches_the_credential() {
         r#"{"access_token":"token-value"}"#,
     )
     .unwrap();
-    let plan = plan(
+    fixture.input[SERVING_INPUTS]["isolation"]["measured_versions"] = json!([super::VERSION]);
+    let marker = fixture.root.join("probed");
+    let bin = crate::drivers::tests::helpers::executable(
         &fixture.root,
-        &["--model", "mistral-large-4-0", "--thinking", "low"],
-        &fixture.input,
-    )
-    .unwrap();
+        "fake-vibe",
+        &format!(
+            "#!/bin/sh\n[ \"$1\" = --version ] && : > '{}'\n",
+            marker.display()
+        ),
+    );
+    let seat = seat();
+    let work = fixture.root.join("work");
+    let mut ctx = launch_ctx(&bin, &seat, work.to_str().unwrap(), &fixture.input);
+    assert!(matches!(
+        Plan::build(&ctx, false),
+        Err(super::launch::Error::Credential(
+            stage::Error::MissingService
+        ))
+    ));
+    assert_eq!(
+        stage::Error::MissingService.to_string(),
+        "vibe OIDC turn coordinator is unavailable"
+    );
+    ctx.services.vibe = Some(std::rc::Rc::new(TestCoordinator::default()));
+    let plan = VibeDriver.plan_launch(&ctx, false).unwrap();
     assert!(plan.boxed);
     assert!(plan.env.contains_key("VIBE_HOME"));
     assert!(!plan.env.contains_key("MISTRAL_API_KEY"));
-    assert!(plan.vibe_home.join("oidc_tokens.json").is_file());
+    let path = plan.vibe_home.join("oidc_tokens.json");
+    assert!(path.is_file());
+    fs::remove_file(&path).unwrap();
+
+    let result = crate::drivers::tests::helpers::run_with(false, |run| {
+        crate::drivers::invoke_planned(&VibeDriver, plan, &ctx, run)
+    });
+    assert!(!marker.exists(), "Vibe probed without its staged OIDC file");
+    let error = crate::drivers::secret_mask::StagedRefreshError::Unreadable {
+        path,
+        kind: std::io::ErrorKind::NotFound,
+    };
+    assert!(matches!(result, Err(DriverError::MaskedVibe(text))
+        if text == super::TurnError::Staged(error).to_string()));
 }
 
 #[test]
@@ -1611,9 +1651,8 @@ fn record_turn_id_invalidates_a_near_cap_marker_on_the_next_observed_turn() {
     let stored = session::read(&plan.vibe_home).unwrap();
     let filler = "t".repeat(24);
     let base = serde_json::to_vec(&Identity {
-        session_id: stored.session_id.clone(),
-        workdir: stored.workdir.clone(),
         turn_ids: vec![filler.clone()],
+        ..stored.clone()
     })
     .unwrap()
     .len();
@@ -1623,9 +1662,8 @@ fn record_turn_id_invalidates_a_near_cap_marker_on_the_next_observed_turn() {
     session::write(
         &plan.vibe_home,
         &Identity {
-            session_id: stored.session_id,
-            workdir: stored.workdir,
             turn_ids: plan.seen_turns.clone(),
+            ..stored
         },
     )
     .unwrap();
@@ -1825,8 +1863,13 @@ fn vibe_envelope_oidc_stages_watches_and_masks_inner_and_outer_leaves() {
     assert!(!staged.env.contains_key("MISTRAL_API_KEY"));
     assert!(staged.vibe_home.join("oidc_tokens.json").is_file());
 
-    let StagedRead::Valid(found) = stage::read_oidc_secrets(body.as_bytes()) else {
-        panic!("real Vibe 3.2.7 envelope must validate");
+    let projected = vibe_envelope(&inner.replace(r#""refresh_token":"ref-tok","#, ""));
+    assert!(matches!(
+        stage::read_oidc_secrets(projected.as_bytes()),
+        StagedRead::Valid(_)
+    ));
+    let StagedRead::Invalid { secrets: found } = stage::read_oidc_secrets(body.as_bytes()) else {
+        panic!("host refresh tokens must be refused in a child file");
     };
     assert!(found.iter().any(|(_, bytes)| bytes == inner.as_bytes()));
     let secrets = AttemptSecrets::new(Vec::new());
@@ -1850,11 +1893,14 @@ fn vibe_envelope_oidc_stages_watches_and_masks_inner_and_outer_leaves() {
 
     let dir = tempfile::tempdir().unwrap();
     let watched = dir.path().join("watched.json");
-    let live = watch_oidc_file(&dir, &watched, &body);
+    let live = watch_oidc_file(&dir, &watched, &projected);
     let rotated = vibe_envelope(r#"{"refresh_token":"rot-ref","tenant":{"id":"rot-ten"}}"#);
     fs::write(&watched, &rotated).unwrap();
     live.refresh();
-    assert!(live.violation().is_none());
+    assert!(matches!(
+        live.violation(),
+        Some(crate::drivers::secret_mask::StagedRefreshError::InvalidContent { .. })
+    ));
     let live_bindings = live.current();
     assert_eq!(
         crate::secret::mask_projected("rot-ref rot-ten", &live_bindings),
@@ -1871,11 +1917,13 @@ fn vibe_envelope_oidc_rejects_inner_duplicates_and_keeps_masks() {
         vibe_envelope(r#"{"access_token":"DUP1","access_token":"DUP2","tenant":{"id":"DUPORG"}}"#);
     let nested_dup = vibe_envelope(r#"{"access_token":"NACC","tenant":{"id":"NT1","id":"NT2"}}"#);
     let outer_dup_entries = r#"{"entries":{"k":"{\"access_token\":\"EA\"}"},"entries":{"k":"{\"access_token\":\"EB\"}"}}"#;
+    let malformed_first = r#"{"entries":null,"entries":{"cli-oidc:v1:tokens":"{\"access_token\":\"later-access\",\"refresh_token\":\"later-refresh\"}"}}"#;
     let dup_map_key = r#"{"version":1,"entries":{"cli-oidc:v1:tokens":"{\"access_token\":\"MA\"}","cli-oidc:v1:tokens":"{\"access_token\":\"MB\"}"}}"#;
     for (idx, (body, expected)) in [
         (inner_dup.as_str(), vec!["DUP1", "DUP2", "DUPORG"]),
         (nested_dup.as_str(), vec!["NACC", "NT1", "NT2"]),
         (outer_dup_entries, vec!["EA", "EB"]),
+        (malformed_first, vec!["later-access", "later-refresh"]),
         (dup_map_key, vec!["MA", "MB"]),
     ]
     .into_iter()
@@ -1888,11 +1936,10 @@ fn vibe_envelope_oidc_rejects_inner_duplicates_and_keeps_masks() {
             "{idx}"
         );
         let preview = preview_in(&dir, &format!("dup-{idx}"), body);
-        assert_eq!(
-            preview.error.unwrap().to_string(),
-            "vibe credential file 'oidc_tokens.json' contains a duplicate JSON member",
-            "{idx}"
-        );
+        assert!(matches!(
+            preview.error,
+            Some(stage::Error::CredentialDuplicate(stage::OIDC_FILE))
+        ));
         let StagedRead::Invalid { secrets } = stage::read_oidc_secrets(body.as_bytes()) else {
             panic!("duplicate envelope member must invalidate ({idx})");
         };
@@ -1908,8 +1955,13 @@ fn vibe_envelope_oidc_rejects_inner_duplicates_and_keeps_masks() {
                 "case {idx} leaked {needle}"
             );
         }
-        assert_eq!(preview.secrets.len(), secrets.len());
+        assert_eq!(preview.secrets, secrets);
     }
+    let (_, refresh) = stage::inspect_oidc(malformed_first.as_bytes());
+    assert_eq!(
+        refresh,
+        std::collections::HashSet::from(["later-refresh".into()])
+    );
 
     let watched = dir.path().join("watched-dup.json");
     let valid = vibe_envelope(r#"{"access_token":"OLDTOK"}"#);
@@ -1954,4 +2006,14 @@ fn vibe_envelope_oidc_fails_closed_on_invalid_or_empty_entries() {
             "{body}"
         );
     }
+}
+
+#[test]
+fn api_key_preview_needs_no_writable_oidc_lock() {
+    let (fixture, oidc) = incidental_oidc(r#"{"access_token":"incidental"}"#);
+    let lock = oidc.with_file_name(".oidc_tokens.json.refresh.lock");
+    assert!(default_plan(&fixture).is_ok());
+    assert!(!lock.exists());
+    std::os::unix::fs::symlink(&oidc, &lock).unwrap();
+    assert!(default_plan(&fixture).is_ok());
 }

@@ -1738,6 +1738,17 @@ fn serve_mock_pg() -> (
     (mock_pg, cfg, owner, server)
 }
 
+/// Run the same listing checks through a real read-only HTTP client.
+pub(crate) fn with_pg_reader(
+    check: impl FnOnce(&brokkr_store_pg::test_support::MockPgServer, &dyn Fn(&[&str]) -> Output),
+) {
+    let (mock, _, _owner, server) = serve_mock_pg();
+    let ws = PortWs::new(ok_script());
+    provision(&ws, READER);
+    let url = server.url("http");
+    check(&mock, &|args| ws.cli(&[args, &["--store", &url]].concat()));
+}
+
 /// High 6 (`CreateRunWithEventsFenced` co-guarded against dispatch session loss
 /// after proof verification) and High 7 (proofless `DispatchHold` refused after
 /// PG dispatch guard loss), proved end-to-end against `MockPgServer`.
@@ -1940,3 +1951,4 @@ fn pg_http_rebuild_refuses_when_run_lock_dies_after_verify() {
 }
 
 mod pg_fence;
+mod read_surfaces;

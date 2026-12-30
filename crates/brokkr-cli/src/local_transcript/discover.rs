@@ -112,6 +112,7 @@ fn reaped_discovery(reference: &ValidReference) -> Option<Discovery> {
         TranscriptKind::AgyConversation => brokkr_runtime::reap_sessions::KeptKind::AgyConversation,
         TranscriptKind::ClaudeSession
         | TranscriptKind::CodexThread
+        | TranscriptKind::MuseSession
         | TranscriptKind::PiSession
         | TranscriptKind::OpencodeSession
         | TranscriptKind::QoderSession
@@ -157,8 +158,10 @@ pub(crate) fn discover(reference: &ValidReference) -> Discovery {
         Ok(path) => path,
         Err(error) => return root_error(reference, &error),
     };
-    if reference.kind == TranscriptKind::PiSession
-        && canonical != std::path::Path::new(&reference.home)
+    if matches!(
+        reference.kind,
+        TranscriptKind::PiSession | TranscriptKind::MuseSession
+    ) && canonical != std::path::Path::new(&reference.home)
     {
         return Discovery::Refused(Unavailable::UnsafePath, None);
     }
@@ -196,7 +199,9 @@ fn dispatch_kind(root: &safe_fs::Dir, home: &str, reference: &ValidReference, lo
             brokkr_core::seat::OPENCODE_TRANSCRIPT_FILE,
             lookup,
         ),
-        TranscriptKind::QoderSession => discover_qoder(root, home, reference, lookup),
+        TranscriptKind::MuseSession | TranscriptKind::QoderSession => {
+            discover_retained(root, home, reference, lookup)
+        }
         TranscriptKind::GrokSession => discover_grok(root, home, reference, lookup),
         TranscriptKind::None => {}
     }
@@ -605,11 +610,11 @@ pub(crate) fn source_size(reference: &ValidReference) -> Option<u64> {
     }
 }
 
-/// Locate a kept Qoder transcript at `<home>/<locator>`, or under
+/// Locate a kept Muse or Qoder transcript at `<home>/<locator>`, or a Qoder file under
 /// `<home>/projects/*/<uuid>.jsonl` when a long cwd slug was shortened to its
 /// basename to fit `seat-record.v9`'s 80-char locator cap. Every component is
 /// opened from the held root without following a symbolic link.
-fn discover_qoder(
+fn discover_retained(
     root: &safe_fs::Dir,
     home: &str,
     reference: &ValidReference,
@@ -625,7 +630,7 @@ fn discover_qoder(
         return;
     }
     let split = components.len() - 1;
-    descend_qoder(
+    descend_retained(
         root,
         &components[..split],
         components[split],
@@ -634,7 +639,7 @@ fn discover_qoder(
     );
 }
 
-fn descend_qoder(
+fn descend_retained(
     parent: &safe_fs::Dir,
     dirs: &[&str],
     file: &str,
@@ -650,7 +655,7 @@ fn descend_qoder(
             let Some(dir) = child_dir(parent, name, lookup) else {
                 return;
             };
-            descend_qoder(&dir, rest, file, join_path(&path, name), lookup);
+            descend_retained(&dir, rest, file, join_path(&path, name), lookup);
         }
     }
 }

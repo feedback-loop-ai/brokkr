@@ -459,6 +459,20 @@ fn rejoins_declared_root(
     rejoin: &ResumeAssessment,
     kept_standings: impl FnOnce(AdapterKind) -> &'static [((&'static str, &'static str), &'static str)],
 ) -> bool {
+    let policy = driver.map_or(
+        DeclaredRootRejoin::AnyCoveringShape,
+        AdapterKind::declared_root_rejoin,
+    );
+    rejoins_declared_root_by(policy, driver, standing, rejoin, kept_standings)
+}
+
+fn rejoins_declared_root_by(
+    policy: DeclaredRootRejoin,
+    driver: Option<AdapterKind>,
+    standing: Standing,
+    rejoin: &ResumeAssessment,
+    kept_standings: impl FnOnce(AdapterKind) -> &'static [((&'static str, &'static str), &'static str)],
+) -> bool {
     let covers = |shape: &ResumeShape| {
         shape.covers(
             brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS,
@@ -466,10 +480,6 @@ fn rejoins_declared_root(
             standing.hands,
         )
     };
-    let policy = driver.map_or(
-        DeclaredRootRejoin::AnyCoveringShape,
-        AdapterKind::declared_root_rejoin,
-    );
     match policy {
         DeclaredRootRejoin::Closed => false,
         DeclaredRootRejoin::KeptStandingOnly => driver.is_some_and(|driver| {

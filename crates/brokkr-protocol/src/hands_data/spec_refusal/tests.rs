@@ -111,12 +111,14 @@ fn an_admitted_spec_reads_as_its_exact_hands() {
                 mask: Vec::new(),
             }],
             max_cpus: None,
+            egress: None,
         },
     );
     let capped = HandsSpec {
         network: false,
         binds: Vec::new(),
         max_cpus: Some(4),
+        egress: None,
     };
     admitted(spec(json!({"max_cpus": 4})), capped.clone());
     assert_eq!(HandsSpec::parse(&capped.to_value()), Ok(capped));
@@ -149,7 +151,7 @@ fn every_spec_refusal_reads_as_it_always_has() {
             SpecRefusal::UnknownKey {
                 key: "artifacts".to_string(),
             },
-            "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus",
+            "hands has unknown key 'artifacts'; known: kind, network, binds, max_cpus, egress",
         ),
         (SpecRefusal::Kind, "hands.kind must be \"workspace\""),
         (
@@ -171,5 +173,38 @@ fn every_spec_refusal_reads_as_it_always_has() {
         ),
     ] {
         assert_eq!(refusal.to_string(), text);
+    }
+}
+
+#[test]
+fn egress_refuses_network_and_invalid_nested_policy() {
+    for egress in [
+        json!([[{"host":"svc.test"}]]),
+        json!({"rules":[["svc.test"]]}),
+        json!({"rules":[{"host":"svc.test","credential":["X-Key",null,"TOKEN"]}]}),
+    ] {
+        assert!(matches!(
+            HandsSpec::parse(&spec(json!({"egress":egress}))),
+            Err(SpecRefusal::Egress { .. })
+        ));
+    }
+    let networked = spec(json!({"network":true, "egress":{"rules":[]}}));
+    let refusal = HandsSpec::parse(&networked).unwrap_err();
+    assert_eq!(refusal, SpecRefusal::EgressNetwork);
+    assert_eq!(
+        refusal.to_string(),
+        "hands.egress requires hands.network=false"
+    );
+    let parse = |rule| HandsSpec::parse(&spec(json!({"egress":{"rules":[rule]}})));
+    let invalid = parse(json!({"host":"*.test"})).unwrap_err();
+    assert_eq!(
+        invalid.to_string(),
+        "invalid hands.egress: egress rule host must not contain wildcards"
+    );
+    for rule in [
+        json!({"host":"svc.test","porst":[80]}),
+        json!({"host":"svc.test","credential":{"secret_name":"TOKEN","header_name":"X-Key","extra":0}}),
+    ] {
+        assert!(matches!(parse(rule), Err(SpecRefusal::Egress { .. })));
     }
 }

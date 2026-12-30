@@ -551,9 +551,11 @@ fn store_inspect_args(
     crate::cli_args::InspectArgs {
         run: run.into(),
         read: crate::cli_args::ReadViewArgs {
-            journal: crate::cli_args::JournalArgs { realms, db },
-            store,
-            secrets_file: None,
+            target: crate::TargetArgs {
+                journal: crate::cli_args::JournalArgs { realms, db },
+                store,
+                secrets_file: None,
+            },
             json,
         },
         phase: None,
@@ -637,9 +639,11 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
         tmp.path(),
         crate::cli_args::RunsArgs {
             read: crate::cli_args::ReadViewArgs {
-                journal: crate::cli_args::JournalArgs::default(),
-                store: Some("mysql://bad".into()),
-                secrets_file: None,
+                target: crate::TargetArgs {
+                    journal: crate::cli_args::JournalArgs::default(),
+                    store: Some("mysql://bad".into()),
+                    secrets_file: None,
+                },
                 json: true,
             },
             limit: None,

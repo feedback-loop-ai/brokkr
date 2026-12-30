@@ -3916,7 +3916,7 @@ fn every_panel_spawn_rechecks_its_layer_and_journals_a_moved_member_failure() {
 fn emitted_boundary_entries_validate_and_plain_started_payloads_keep_their_shape() {
     let (_dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../../contracts/effect-boundary.v1.schema.json"
+        "../../../../contracts/effect-boundary.v2.schema.json"
     ))
     .unwrap();
     let validator = jsonschema::draft7::new(&schema).unwrap();

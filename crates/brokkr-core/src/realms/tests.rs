@@ -123,26 +123,29 @@ fn text_that_is_not_json_is_refused_naming_the_file() {
 
 #[test]
 fn a_map_that_calls_itself_another_version_is_refused_by_name() {
-    let refusal = with(|map| map["schema"] = json!("forge.realms/v10")).unusable();
-    assert_eq!(refusal, Unusable::UnknownSchema("forge.realms/v10".into()));
+    let refusal = with(|map| map["schema"] = json!("forge.realms/v11")).unusable();
+    assert_eq!(refusal, Unusable::UnknownSchema("forge.realms/v11".into()));
     let text = refusal.to_string();
     for label in SCHEMAS {
         assert!(text.contains(label), "{label}: {text}");
     }
 }
 
-/// Decision 0046 ruling 1: the five words parse and display themselves;
-/// a sixth is refused with the five and the sentence that a new
+/// Decision 0046 ruling 1: the six words parse and display themselves;
+/// a seventh is refused with the six and the sentence that a new
 /// boundary is a new decision; the record's sentinel is read as an
 /// absence and never as a boundary; and the type offers no default — a
 /// reader of evidence that carries no word holds `None`.
 #[test]
 fn the_boundary_vocabulary_is_closed_and_lives_in_one_type() {
-    for (boundary, word) in
-        BOUNDARIES
-            .into_iter()
-            .zip(["namespace", "seatbelt", "container", "harness", "open"])
-    {
+    for (boundary, word) in BOUNDARIES.into_iter().zip([
+        "namespace",
+        "seatbelt",
+        "container",
+        "microvm",
+        "harness",
+        "open",
+    ]) {
         assert_eq!(boundary.word(), word);
         assert_eq!(boundary.to_string(), word);
         assert_eq!(word.parse::<Boundary>(), Ok(boundary));
@@ -161,7 +164,7 @@ fn the_boundary_vocabulary_is_closed_and_lives_in_one_type() {
     // The one place this refusal's rendered words are pinned.
     assert_eq!(
         refusal.to_string(),
-        "'chroot' is not a boundary; the vocabulary is namespace, seatbelt, container, harness \
+        "'chroot' is not a boundary; the vocabulary is namespace, seatbelt, container, microvm, harness \
          and open, and a new boundary is a new decision (decision 0046 ruling 1)"
     );
     assert_eq!(Boundary::recorded(None), NOT_APPLICABLE);
@@ -189,14 +192,15 @@ fn a_v4_map_declares_the_boundary_and_older_labels_refuse_it() {
         }
         realm
     };
-    let five: Vec<Value> = BOUNDARIES
-        .iter()
+    let legacy = BOUNDARIES.into_iter().filter(|b| *b != Boundary::MicroVm);
+    let five: Vec<Value> = legacy
+        .clone()
         .map(|boundary| realm(boundary.word(), Some(boundary.word())))
         .chain([realm("plain", None)])
         .collect();
     let map = json!({"schema": SCHEMA_V4, "realms": five, "journal": "forge.db"});
     let (map, _) = RealmMap::parse("realms.json", &map.to_string()).unwrap();
-    for (realm, boundary) in map.realms.iter().zip(BOUNDARIES) {
+    for (realm, boundary) in map.realms.iter().zip(legacy) {
         assert_eq!(realm.boundary, Some(boundary));
         assert_eq!(realm.boundary(), boundary);
     }
@@ -218,6 +222,34 @@ fn a_v4_map_declares_the_boundary_and_older_labels_refuse_it() {
         }
     );
 
+    let mut vm =
+        json!({"schema": SCHEMA_V9, "realms": [realm("app", Some("microvm"))], "journal":"db"});
+    let vm_refusal = refusal(&vm.to_string()).unusable();
+    assert_eq!(
+        vm_refusal,
+        Unusable::Unversioned {
+            realm: "app".into(),
+            word: Word::MicroVm,
+            schema: SCHEMA_V9.into(),
+        }
+    );
+    assert_eq!(Word::MicroVm.field(), "boundary: microvm");
+    assert_eq!(Word::MicroVm.introduced(), SCHEMA_V10);
+    assert_eq!(
+        vm_refusal.to_string(),
+        format!(
+            "realm 'app' names its boundary: microvm, which is {SCHEMA_V10} vocabulary in a map \
+             calling itself {SCHEMA_V9}"
+        )
+    );
+    vm["schema"] = json!(SCHEMA_V10);
+    let (parsed, _) = RealmMap::parse("map", &vm.to_string()).unwrap();
+    assert_eq!(parsed.realms[0].boundary(), Boundary::MicroVm);
+    vm["realms"][0]["boundary"] = Value::Null;
+    assert_eq!(
+        refusal(&vm.to_string()).unreadable(),
+        "boundary must be a word"
+    );
     let unknown = json!({"schema": SCHEMA_V4, "realms": [realm("app", Some("chroot"))], "journal": "forge.db"});
     assert_eq!(
         refusal(&unknown.to_string()).unusable(),
@@ -1294,7 +1326,7 @@ fn world_refusals() -> Vec<Refused> {
                 error: chroot(),
             },
             "realm 'brokkr' declares boundary 'chroot' is not a boundary; the vocabulary is \
-             namespace, seatbelt, container, harness and open, and a new boundary is a new \
+             namespace, seatbelt, container, microvm, harness and open, and a new boundary is a new \
              decision (decision 0046 ruling 1)",
         ),
         (
@@ -1307,15 +1339,15 @@ fn world_refusals() -> Vec<Refused> {
                 error: chroot(),
             },
             "realm '?' declares boundary 'chroot' is not a boundary; the vocabulary is \
-             namespace, seatbelt, container, harness and open, and a new boundary is a new \
+             namespace, seatbelt, container, microvm, harness and open, and a new boundary is a new \
              decision (decision 0046 ruling 1)",
         ),
         (
-            with(|m| m["schema"] = json!("forge.realms/v10")),
-            Unusable::UnknownSchema("forge.realms/v10".into()),
-            "it calls itself 'forge.realms/v10'; this build reads forge.realms/v1, forge.realms/v2, \
+            with(|m| m["schema"] = json!("forge.realms/v11")),
+            Unusable::UnknownSchema("forge.realms/v11".into()),
+            "it calls itself 'forge.realms/v11'; this build reads forge.realms/v1, forge.realms/v2, \
              forge.realms/v3, forge.realms/v4, forge.realms/v5, forge.realms/v6, forge.realms/v7, \
-             forge.realms/v8 and forge.realms/v9",
+             forge.realms/v8, forge.realms/v9 and forge.realms/v10",
         ),
         (
             labelled(SCHEMA_V5, |m| m["realms"][0]["capabilities"] = json!({})),

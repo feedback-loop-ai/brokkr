@@ -1,0 +1,1169 @@
+{
+  "InitializeParams": {
+    "description": "`initialize` request params (SS1.4.1).",
+    "properties": {
+      "capabilities": {
+        "$ref": "#/$defs/ClientCapabilities",
+        "description": "Capability posture; absent means all defaults."
+      },
+      "clientInfo": {
+        "$ref": "#/$defs/ClientInfo",
+        "description": "Client identification."
+      }
+    },
+    "required": [
+      "clientInfo"
+    ],
+    "type": "object"
+  },
+  "InitializeResult": {
+    "description": "The `initialize` result (SS1.4.1).",
+    "properties": {
+      "experimentalApi": {
+        "description": "Echo of the effective negotiated experimental setting.",
+        "type": "boolean"
+      },
+      "grantedCapabilities": {
+        "description": "Subset of the requested capabilities, plus policy-implicit grants.\nFixed for the connection lifetime (INV-009).",
+        "items": {
+          "$ref": "#/$defs/CapabilityName"
+        },
+        "type": "array"
+      },
+      "launchContext": {
+        "$ref": "#/$defs/LaunchContext",
+        "description": "The launcher context this serve process started with (ADR 86936\nD1). **Experimental**: present exactly when `grantedCapabilities`\nlists `launchContext`, absent otherwise.",
+        "x-msp-descriptor": "InitializeResult.launchContext",
+        "x-msp-stability": "experimental"
+      },
+      "maxLimits": {
+        "$ref": "#/$defs/SessionLimits",
+        "description": "The host's posture ceiling as a five-axis limits object (tdd SS1.10;\nADR 39851-ss1-10 D1; ADR 59770 D4): what a connection may choose.\n**Experimental, same-user socket only** (`InitializeResult.maxLimits`;\nstripped for unopted callers per SS1.5.1); absent means the host has\nno limits regime, so there is nothing to narrow and no read method\nto serve. Absent is never fabricated.",
+        "x-msp-descriptor": "InitializeResult.maxLimits",
+        "x-msp-stability": "experimental"
+      },
+      "museHome": {
+        "description": "Absolute path of the muse home directory.",
+        "type": "string"
+      },
+      "platformFamily": {
+        "$ref": "#/$defs/PlatformFamily",
+        "description": "Server runtime platform family."
+      },
+      "platformOs": {
+        "$ref": "#/$defs/PlatformOs",
+        "description": "Server operating system."
+      },
+      "sandboxAvailability": {
+        "$ref": "#/$defs/SandboxAvailability",
+        "description": "Whether this host can enforce the sandbox. Optional so adding it stays\nbackward compatible; a v1 host always sends it, and a client reads\nabsent as unknown \u2014 the host predates the field, so the client falls\nback to its own probe rather than inventing an answer."
+      },
+      "sandboxUnavailableReason": {
+        "$ref": "#/$defs/SandboxUnavailableReason",
+        "description": "Why enforcement is impossible. Sent only when `sandbox_availability`\nis `unavailable`; a client MUST NOT infer a reason when none is\nsent."
+      },
+      "schema": {
+        "$ref": "#/$defs/SchemaInfo",
+        "description": "Envelope schema version and stable-surface fingerprint."
+      },
+      "serverInfo": {
+        "$ref": "#/$defs/ServerInfo",
+        "description": "Server identification."
+      },
+      "sessionDurability": {
+        "$ref": "#/$defs/SessionDurability",
+        "description": "Whether this host persists its sessions. Optional so adding it stays\nbackward compatible; a v1 host always sends it, and a client reads\nabsent as `durable` because no server that omits it has the ephemeral\nprofile."
+      },
+      "skillProvider": {
+        "$ref": "#/$defs/SkillProviderCapability",
+        "description": "The effective Skill Provider capability (CO-SP, #85664).\n**Experimental**: present exactly when the host's `skill_provider`\ngate is open, the connection negotiated `experimentalApi`, and the\nclient declared version 1; absent otherwise.",
+        "x-msp-descriptor": "InitializeResult.skillProvider",
+        "x-msp-stability": "experimental"
+      },
+      "userAgent": {
+        "description": "Exact user-agent string presented to upstream model providers.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "experimentalApi",
+      "grantedCapabilities",
+      "museHome",
+      "platformFamily",
+      "platformOs",
+      "schema",
+      "serverInfo",
+      "userAgent"
+    ],
+    "type": "object"
+  },
+  "ClientCapabilities": {
+    "description": "The client's requested capability posture (SS1.4.1). Every member\ndefaults; an absent `capabilities` object means all defaults.",
+    "properties": {
+      "experimentalApi": {
+        "description": "Opt into experimental methods, fields, and variants (default `false`).",
+        "type": "boolean"
+      },
+      "optOutNotificationMethods": {
+        "description": "Exact notification method names the client declines; no wildcards;\nunknown names accepted and ignored; the protected set (SS1.7) cannot\nbe opted out.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "requestedCapabilities": {
+        "description": "Names from the capability registry. Unknown entries are not an error\nand simply do not appear in `grantedCapabilities` \u2014 which is why this\nis a list of free strings rather than of registry names.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "skillProvider": {
+        "$ref": "#/$defs/SkillProviderCapability",
+        "description": "The client offers a skill catalog for the sessions it drives (CO-SP,\n#85664). **Experimental**: honoured only with `experimentalApi` and\nthe host's `skill_provider` gate open; the result echoes the effective\nvalue.",
+        "x-msp-descriptor": "ClientCapabilities.skillProvider",
+        "x-msp-stability": "experimental"
+      },
+      "userInputDialogs": {
+        "description": "Whether this client can render a `userInput/request` dialog and answer\nit (SS5.10). **Absent means capable** (D-047): a client that predates\nthe member keeps today's contract, so no existing client changes its\nhandshake. `false` makes the host withhold `userInput/request` toward\nthis client \u2014 the D-027 additive-optional-field + withheld-method\nconvention.\n\nDeliberately NOT a `requestedCapabilities` name: that registry records\noperations a host GRANTS (SS1.4.4), and whether a client can draw a\ndialog is a fact about the client, never a privilege the host hands\nout.",
+        "type": "boolean"
+      }
+    },
+    "type": "object"
+  },
+  "ClientInfo": {
+    "description": "Client identification inside `initialize` params (SS1.4.1). Diagnostics\nand telemetry attribution only; never an authority claim (SS1.10).",
+    "properties": {
+      "name": {
+        "description": "Machine identifier, `[a-z0-9_]+` (SS1.4.1).",
+        "pattern": "^[a-z0-9_]+$",
+        "type": "string"
+      },
+      "title": {
+        "description": "Human display name.",
+        "type": "string"
+      },
+      "version": {
+        "description": "Client version string.",
+        "type": "string"
+      }
+    },
+    "required": [
+      "name",
+      "version"
+    ],
+    "type": "object"
+  },
+  "CapabilityName": {
+    "description": "A grantable capability name. Open: the experimental-only `rawLog` entry\njoins the stable domain as an additive open-enum extension when it graduates\n\u2014 closed would make that a retype.",
+    "oneOf": [
+      {
+        "enum": [
+          "userShell",
+          "sessionMcp",
+          "sessionListStream",
+          "feedback",
+          "computerUseSetup",
+          "computerUseHostSetup",
+          "sessionRename"
+        ],
+        "type": "string",
+        "x-msp-openness": "open"
+      },
+      {
+        "const": "peerMessaging",
+        "description": "Cross-session peer messaging and admission (#45445, ADR 45445 D10):\nthe one gate for `peer/*` and `admission/*` \u2014 granted at\n`initialize` iff the host serves the plane (unix platform with\nregistry access over a spawner-is-client or same-user transport),\nrefused on beyond-same-user transports. Experimental-tier only\n(owner ruling on PR #50979): the per-variant stability strips it\nfrom the stable render, like `rawLog` below.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.peerMessaging",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "rawLog",
+        "description": "The raw-log altitude: the SS6 `log/*` record methods and\n`projection/*`; the `log/physical*` export has its own\n`rawLogPhysical` grant (ADR 58371 D3). Experimental-tier only: granted\nsolely on connections that opted into `experimentalApi`; a v1 host\nnever grants it as a stable surface. The per-variant stability strips\nit from the stable render, so the stable bundle names it only in\nreserved tables.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.rawLog",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "rawLogPhysical",
+        "description": "The physical export (ADR 58371 D3): `log/physicalSubscribe`,\n`log/physicalFiles`, `log/physicalUnsubscribe`. Experimental-tier\nonly and independent of `rawLog`: either can be withheld alone.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.rawLogPhysical",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "journal",
+        "description": "The experimental `journal/*` surface: lets a client act as the\ndurable store for the host's session journal. Experimental tier\nonly, behind `experimentalApi`; not granted by default.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.journal",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "daemonVacate",
+        "description": "The socket daemon's vacate contract, revision 1 (ADR 69813 D5 item 3;\nspec 59770 amendment #69912): a client that requests it re-resumes\nits sessions on the canonical socket after `vacated`, and a granted\nconnection counts as one that follows a vacate. Experimental-tier\nonly, because the contract's own words are (ADR 59770 D9); only the\nsocket daemon acts on it. A later revision of the contract takes a\nnew name.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.daemonVacate",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "launchContext",
+        "description": "The serve process's launcher context in `InitializeResult`\n(`launchContext`; ADR 86936 D1): a client that requests it is told\nthe invocation id and context the launcher started this process\nwith. Experimental-tier only (ADR 86936 D2); gates no method.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.launchContext",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "runningHooks",
+        "description": "The hook runs in flight on a session (ADR 106458 D1): a connection\nthat holds it and is attached to the session's view is sent\n`session/runningHooksChanged`. Experimental-tier only; granted only\nby the hosts its contract names (spec 13929 amendment #106458,\nFR-106458-2), never by one composed for an embedded TUI; gates no\nmethod.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.runningHooks",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "pluginReplyCalls",
+        "description": "The calls of a TUI plugin's `reply` view tools (ADR 126176 D1): a\nconnection that holds it and is attached to the view of the call's\nsession or of its root session is sent `plugin/replyCallStarted` and\n`plugin/replyCallEnded`. Experimental-tier only; granted only by a host\nof a Meta-internal build with the `tui_plugins` gate on (spec 13929\namendment #126176, FR-126176-2), never by one composed for an embedded\nTUI; gates no method.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.pluginReplyCalls",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "computerUseLiveView",
+        "description": "The Computer Use live view: the\ngate for `computerUse/preview/subscribe` and `/unsubscribe`, and the\none grant that receives `computerUse/activity` and\n`computerUse/preview/frame`. Experimental-tier only; granted only to\nthe stdio connection of a `muse serve` process (the client that\nspawned it) on a host that offers computer use, never on a socket, to\na bridged peer or to the terminal app's own connection.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.computerUseLiveView",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "skillProvider",
+        "description": "The Skill Provider (ADR 85664 D1): named only as `-32010`'s\n`data.capability` when a connection without the effective\n`initialize` member `skillProvider` sends `skillProvider/updated`.\nNever granted through `requestedCapabilities`: the client declares it\nin `capabilities.skillProvider` instead, so it is in no grantable list.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.skillProvider",
+        "x-msp-stability": "experimental"
+      },
+      {
+        "const": "sessionMcpCallPolicy",
+        "description": "The session MCP call policy (ADR 122761 D1): a host that grants it\napplies the `config.mcpServers.<name>` members `toolTimeoutSec`,\n`automaticYield`, `automaticYieldAfterSec` and `tools`, and a client\nsends them only when it holds the grant. Experimental-tier only:\ngranted to an `experimentalApi` connection by a host that composes\nsession MCP servers.",
+        "type": "string",
+        "x-msp-descriptor": "CapabilityName.sessionMcpCallPolicy",
+        "x-msp-stability": "experimental"
+      }
+    ],
+    "x-msp-openness": "open"
+  },
+  "SessionConfig": {
+    "description": "The open configuration extension object shared by `session/start` and\n`session/resume` (ADR 32760 D1).\n\nUnknown keys are ignored on the wire, never rejected: the live decoder\ntolerates them, and no exported bundle carries `additionalProperties:\nfalse`. The Rust typed model's `deny_unknown_fields` is internal and never\nexported \u2014 the closedness export applies nowhere, and the `x-msp-closed`\nopt-in mechanism stays inert. Recognized `mcpServers` values are typed and\nvalidated before they leave the wire boundary.",
+    "properties": {
+      "admitSessionMcpServers": {
+        "description": "Experimental: per-session admission of this session's\n`config.mcpServers` roster. Spelled `true` admits exactly that\nroster; spelled `false` is withheld, spelled. Omitted keeps\ntoday's withheld behaviour. Explicit `null` and any non-boolean\nfail the decode. Until the admission gate and its enforcing\npieces land, the doors refuse every spelled value\nunconditionally, so no host can believe a roster was admitted.",
+        "type": "boolean",
+        "x-msp-descriptor": "SessionConfig.admitSessionMcpServers",
+        "x-msp-stability": "experimental"
+      },
+      "allowedBuiltInTools": {
+        "description": "Experimental (owner decision: build tools and MCP first, design kt-2n1z):\nthe per-session built-in tool restriction on `session/start` and\n`session/resume`: omitted = no restriction, `[]` = no built-in\ntools, a non-empty list = exactly those tools. Names are exact,\ncase-sensitive built-in names; order is insignificant. This\ndecoder checks the SHAPE only. Until the last enforcing piece\nlands, a host refuses any spelled member (P5, kt-kqr8).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "SessionConfig.allowedBuiltInTools",
+        "x-msp-stability": "experimental"
+      },
+      "developerPrompt": {
+        "description": "Developer instructions for this session only (ADR 32029 D38, stable\nfrom switch piece F2), on `session/start` and `session/resume`. The\ntext is trimmed. A nonblank value replaces the settings-derived\ndeveloper instructions; an omitted member is no override and keeps\nthe full developer context. Explicit `null` and blank text are the\nexplicit clear (the Rust value is an empty string): no override, and\non a host that serves developer instructions they also turn off the\nsession's suppressible developer context (the agent catalog and the\nmemory snapshot). Any other type fails the decode. A host that does\nnot serve developer instructions ignores a valid member.",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "maxToolOutputBytes": {
+        "description": "Experimental (#76374): this session's tool-output byte budget, as\n`muse exec --max-tool-output-bytes` sets it for a headless run. `0`\nmeans no limit; a positive value must be at least 9. The budget\napplies only on a host whose default-off `tool_output_budget` gate\nserves it (ADR 76374 D2): there, each model-visible tool result, from\nworkspace and MCP tools alike, is bounded at this many bytes from the\nruntime's construction. Other hosts accept a valid value and ignore it.",
+        "type": "integer",
+        "x-msp-descriptor": "SessionConfig.maxToolOutputBytes",
+        "x-msp-stability": "experimental"
+      },
+      "mcpServers": {
+        "additionalProperties": {
+          "$ref": "#/$defs/SessionMcpServerConfig"
+        },
+        "description": "Native MCP servers added only to this session runtime.",
+        "type": "object"
+      },
+      "modelEndpointTransportOverride": {
+        "$ref": "#/$defs/SessionModelEndpointTransportOverride",
+        "description": "Experimental (spec 70824 FR-021): the model endpoint transport\nthis session's model consumers resolve against at load.",
+        "x-msp-descriptor": "SessionConfig.modelEndpointTransportOverride",
+        "x-msp-stability": "experimental"
+      },
+      "settingsOverrides": {
+        "$ref": "#/$defs/SessionSettingsOverrides",
+        "description": "Experimental (spec 70824 FR-020): a flat settings patch composing\nfor this session's loads only. Secret-shaped keys fail the decode.",
+        "x-msp-descriptor": "SessionConfig.settingsOverrides",
+        "x-msp-stability": "experimental"
+      }
+    },
+    "type": "object"
+  },
+  "SessionMcpServerConfig": {
+    "description": "One native MCP server supplied at session construction (ADR 32760 D1).\n\n**Closed union** (#33295 owner ruling A1, extending D-033/D-050 to\n`oneOf`): a validator MUST reject an undeclared `transport` arm \u2014 the\nserver fails `session/start` decode on an unknown transport, and a future\ntransport arrives as an explicit schema addition.",
+    "oneOf": [
+      {
+        "properties": {
+          "args": {
+            "description": "Ordered child arguments.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "automaticYield": {
+            "description": "Experimental (ADR 122761 D1): as on `streamableHttp`.",
+            "type": "boolean",
+            "x-msp-descriptor": "SessionMcpServerConfig.automaticYield",
+            "x-msp-stability": "experimental"
+          },
+          "automaticYieldAfterSec": {
+            "description": "Experimental (ADR 122761 D1): as on `streamableHttp`.",
+            "type": "number",
+            "x-msp-descriptor": "SessionMcpServerConfig.automaticYieldAfterSec",
+            "x-msp-stability": "experimental"
+          },
+          "command": {
+            "description": "Executable name or path. Configuration diagnostics never echo it.",
+            "type": "string"
+          },
+          "env": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Explicit child environment additions.",
+            "type": "object"
+          },
+          "framing": {
+            "$ref": "#/$defs/SessionMcpStdioFraming",
+            "description": "Stdio framing mode; defaults to automatic detection."
+          },
+          "mode": {
+            "$ref": "#/$defs/SessionMcpServerMode",
+            "description": "Required/optional startup posture; defaults to required."
+          },
+          "toolTimeoutSec": {
+            "description": "Experimental (ADR 122761 D1): as on `streamableHttp`. A released\nstdio call still holds its pipe and keeps this budget.",
+            "type": "number",
+            "x-msp-descriptor": "SessionMcpServerConfig.toolTimeoutSec",
+            "x-msp-stability": "experimental"
+          },
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SessionMcpCallPolicy"
+            },
+            "description": "Experimental (ADR 122761 D1): as on `streamableHttp`.",
+            "type": "object",
+            "x-msp-descriptor": "SessionMcpServerConfig.tools",
+            "x-msp-stability": "experimental"
+          },
+          "transport": {
+            "const": "stdio",
+            "type": "string"
+          }
+        },
+        "required": [
+          "command",
+          "transport"
+        ],
+        "type": "object"
+      },
+      {
+        "properties": {
+          "automaticYield": {
+            "description": "Experimental (ADR 122761 D1): `false` never yields this server's\ncalls automatically, `true` yields them at\n`automaticYieldAfterSec`. Unset keeps ADR 46982 D19's default.\nEffective only inside the hosted serve scope.",
+            "type": "boolean",
+            "x-msp-descriptor": "SessionMcpServerConfig.automaticYield",
+            "x-msp-stability": "experimental"
+          },
+          "automaticYieldAfterSec": {
+            "description": "Experimental (ADR 122761 D1): seconds after which a call with\nautomatic yield on yields; below the effective `toolTimeoutSec`.\nUnset resolves to 240; ignored, with a warning, while automatic\nyield is off.",
+            "type": "number",
+            "x-msp-descriptor": "SessionMcpServerConfig.automaticYieldAfterSec",
+            "x-msp-stability": "experimental"
+          },
+          "headers": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "description": "Explicit request headers.",
+            "type": "object"
+          },
+          "mode": {
+            "$ref": "#/$defs/SessionMcpServerMode",
+            "description": "Required/optional startup posture; defaults to required."
+          },
+          "toolTimeoutSec": {
+            "description": "Experimental (ADR 122761 D1), on both arms: this server's per-op\nbudget for a call, in seconds (> 0, at most 86400; fractions\nallowed). A `tools.<name>` entry overrides it. Unset resolves to\n300.",
+            "type": "number",
+            "x-msp-descriptor": "SessionMcpServerConfig.toolTimeoutSec",
+            "x-msp-stability": "experimental"
+          },
+          "tools": {
+            "additionalProperties": {
+              "$ref": "#/$defs/SessionMcpCallPolicy"
+            },
+            "description": "Experimental (ADR 122761 D1): per-tool overrides keyed by the\nserver's tool name; each member a tool spells wins over the\nserver's.",
+            "type": "object",
+            "x-msp-descriptor": "SessionMcpServerConfig.tools",
+            "x-msp-stability": "experimental"
+          },
+          "transport": {
+            "const": "streamableHttp",
+            "type": "string"
+          },
+          "url": {
+            "description": "HTTP(S) endpoint. Configuration diagnostics never echo it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport",
+          "url"
+        ],
+        "type": "object"
+      }
+    ],
+    "x-msp-openness": "closed"
+  },
+  "SessionMcpServerMode": {
+    "description": "Startup failure posture for a session MCP server.",
+    "enum": [
+      "required",
+      "optional"
+    ],
+    "type": "string",
+    "x-msp-openness": "closed"
+  },
+  "SessionMcpStdioFraming": {
+    "description": "Stdio framing choices exposed by session MCP configuration.",
+    "enum": [
+      "auto",
+      "contentLength",
+      "lineDelimitedJson"
+    ],
+    "type": "string",
+    "x-msp-openness": "closed"
+  },
+  "SessionStartParams": {
+    "description": "`session/start` params (tdd SS2.5.1).",
+    "properties": {
+      "approvalMode": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ApprovalMode"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "The session's starting approval mode; server default when omitted or\nexplicit `null` \u2014 both spellings select the default (#23468).\nSelect, never create \u2014 the value names a mode the host's configuration\nalready defines (tdd SS2.5.1, SS5.12). This is the only surface that\ndeclares a non-interactive run's policy (tdd SS5.11, D-008)."
+      },
+      "approvalRules": {
+        "description": "The session's client-supplied shell prefix allow-rules (tdd SS5.16,\nADR 47712 D2): `{argvPrefix}` objects in the\n`ShellPrefixSuggestion.argv_prefix` shape. Omitted means no client\nrules. Explicit `null` is invalid params (the D-049 null-tolerant set\nis closed and excludes this member); an empty array is an explicit\nempty set. Until the served-handler slice, a host refuses any spelled\n`approvalRules` on `session/start`/`fork`/`resume` with `-32602`;\nclients omit it\n(`crates/session-server/src/session/approval_rules_unserved.rs::refuse_if_spelled`).\n**Experimental** (`session/start.approvalRules`).",
+        "items": {
+          "$ref": "#/$defs/ClientApprovalRule"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/start.approvalRules",
+        "x-msp-stability": "experimental"
+      },
+      "clear": {
+        "description": "Marks this start as a `/clear` (spec 207 amendment 93195, FR-93195-1,\nADR 93195 D1): `true` starts the new session as a clear, so its\n`SessionStart` hooks get source `clear` instead of `startup`. `false`\nand omitted are the same plain start (source `startup`). It neither\nneeds nor implies `previousSessionId`. Explicit `null` is invalid params.",
+        "type": "boolean"
+      },
+      "commandId": {
+        "description": "The SS2.5 idempotency handle (UUIDv7). Required; the server never\nmints one.",
+        "type": "string"
+      },
+      "config": {
+        "$ref": "#/$defs/SessionConfig",
+        "description": "Reserved for future per-session overrides; only its `mcpServers` member\nis admitted."
+      },
+      "defaultNode": {
+        "description": "Retired (ADR 127854 D1): a host refuses any value, `null` included,\nas invalid params (`-32602`) and leaves no session.\n**Experimental** (`session/start.defaultNode`).",
+        "type": "string",
+        "x-msp-descriptor": "session/start.defaultNode",
+        "x-msp-stability": "experimental"
+      },
+      "limits": {
+        "$ref": "#/$defs/SessionLimitsChoice",
+        "description": "The SS1.10 per-session restriction (tdd SS1.10; ADR 39851-ss1-10 D2\nQ1; ADR 59770 D4): the axes this session chooses, each at or below\nthe host ceiling. **Experimental, socket-only** (`session/start.limits`;\nunopted callers are refused `-32602`, as are opted callers on hosts\nwith no limits regime). Absent means the default on every axis \u2014\nthe daemon default for trust (untrusted, except trusted under\n`--trust-workspace --listen`, ADR 59770 D4a), the daemon's own\nposture for the sandbox axes (the ceiling, unless\n`--allow-session-posture` widens the ceiling above it). A choice\nwider than the ceiling on any axis refuses the\nstart `-32028 limitsAboveMax` naming every too-wide axis and the\nceiling kind (`error.data.ceilingKind`: the daemon default or managed\npolicy). An equal or\ntighter choice is what the session runs and reports, with two\nexceptions refused `-32602`: on a daemon whose default sandbox is\noff, a start naming `sandboxEnabled: true` without `sandboxNetwork`,\nor a network restriction (`restricted` or `proxy-only`) without\nnaming `sandboxEnabled`, until #63513 settles how a session turns the\nsandbox on there, and a network restriction beside an explicit\n`sandboxEnabled: false`, which never turns it on and stays refused\nwhile #76053 is open: drop the restriction, since a sandbox-off\nsession has no network to restrict\n(`data.reason: \"tighterSandboxUnserved\"` for all three); and under\n`--trust-workspace --listen` without `--allow-session-posture`, an\nexplicit `workspaceTrusted: false`, naming the axis. Elsewhere a\nnetwork restriction beside `sandboxEnabled: false` restricts nothing:\nwith the sandbox off the network is not sandboxed (`sandboxNetwork`\nreports `enabled`).",
+        "x-msp-descriptor": "session/start.limits",
+        "x-msp-stability": "experimental"
+      },
+      "modelId": {
+        "description": "Initial model; server default when omitted.",
+        "type": "string"
+      },
+      "nodes": {
+        "description": "Retired (ADR 127854 D1): a host refuses any value, `null` included,\nas invalid params (`-32602`) and leaves no session.\n**Experimental** (`session/start.nodes`). Omitted means the session\nruns on the host's own machine.",
+        "items": {
+          "$ref": "#/$defs/SessionStartNode"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/start.nodes",
+        "x-msp-stability": "experimental"
+      },
+      "permissionProfile": {
+        "description": "The new session's initial permission profile (amendment 42624\nFR-42624-1, ADR 42197 D2): a profile id the host catalog already\nadmits \u2014 the rows `permissionProfile/list` serves without\n`sessionId`. Select, never create. Omitted means today's behavior: the\nhost's configured default under native admission, unchanged. An id\nthe catalog does not carry, or one it serves unavailable, refuses the\nstart `commandRejected` (-32030; `permission_profile_unknown` /\n`permission_profile_unavailable`) before any durable byte, and an\nephemeral host refuses any id (`permission_profile_ephemeral_fixed`).\n`session/fork` does not admit the member; `session/resume` admits it\nas the launch pick (FR-42624-1, #50054). Explicit `null` is invalid\nparams: the set of members that tolerate `null` is\nclosed and excludes this one, exactly as it excludes `workspaceRoots`.",
+        "type": "string"
+      },
+      "previousSessionId": {
+        "description": "The `/new` predecessor link (spec 207 amendment 50054, FR-50054-1):\nthe outgoing session this start succeeds. Any syntactically valid\nsession UUID; there is no existence check, so a link to a session that\nis gone still commits. Omitted means a true root. Explicit `null` is\ninvalid params.",
+        "type": "string"
+      },
+      "providerId": {
+        "description": "Initial provider routing; server default when omitted or explicit\n`null` \u2014 both spellings select the default (#23468).",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "recoveryMode": {
+        "$ref": "#/$defs/RecoveryMode",
+        "description": "Recovery choice for this construction; omission keeps legacy behavior.\nExplicit null is invalid."
+      },
+      "sessionId": {
+        "description": "Exact identity for this new root session. When omitted the server\nmints a UUIDv7. This field never selects an existing session: a\nretained or reserved id is rejected `commandRejected` with reason\n`session_id_conflict` (tdd SS2.5.1).",
+        "type": "string"
+      },
+      "spawnedBy": {
+        "$ref": "#/$defs/SessionSpawnedBy",
+        "description": "The session that opens this one (spec 42713 FR-69621-8, ADR 69621 D7),\nin the `Session.spawnedBy` shape: a spawner that starts a worker\nsession over MSP names its own session here. The host writes it once\ninto the new session's creation record, as a worker process records\nits environment hand-over, and `session/list` / `session/read` serve it\nback as `Session.spawnedBy`; `session/resume` never takes it.\n**Additive-optional** and **provenance only** (INV-005). A value the\nhost cannot use (a `parentSessionId` that is not a session id, a\nmalformed member) records nothing and never refuses the start; an\nunusable `project` or `thread` is dropped on its own. Hosts that\npredate the member ignore it."
+      },
+      "switchPolicy": {
+        "$ref": "#/$defs/SwitchPolicy",
+        "description": "What happens to the `previousSessionId` predecessor's unfinished\nbackground work (spec 207 amendment 70648, FR-70648-1, ADR 68412\nD3). **Experimental** (`session/start.switchPolicy`; unopted\ncallers are refused `-32602`). `kill` cancels the predecessor's\nunfinished work once the new start is durable, as the gate-off\n`/new` does; `keep` ends its persistent monitors only. A policy\nwithout the link is invalid params, and so is explicit `null`\n(the D-049 null-tolerant set is closed and excludes this member).\nOmitted means no policy: the start records `keep`, exactly as\ntoday.",
+        "x-msp-descriptor": "session/start.switchPolicy",
+        "x-msp-stability": "experimental"
+      },
+      "workspaceRoot": {
+        "description": "Absolute path, folded into the first metadata record.",
+        "type": "string"
+      },
+      "workspaceRoots": {
+        "description": "The session's initial runtime workspace-root set: ordered absolute\ncanonical existing directory paths; the first root is the CWD and\nplays the primary-root role; every root receives the ADR 11237\n`:workspace_roots` rules; extra roots grant no Project Trust. When\n`workspaceRoot` is also present the two must name the same folder,\ncompared on canonical forms (the raw `workspaceRoot` is\ncanonicalized first; ADR 37313 D9), or the request is invalid\nparams, and so is explicit `null` (the D-049 null-tolerant set is\nclosed and excludes this member). Omitted preserves single-root\nbehavior (tdd SS2.5.1, ADR 37313, #37313).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      },
+      "worktree": {
+        "$ref": "#/$defs/WorktreeStartRequest",
+        "description": "Ask for a created worktree or attach an existing one. **Experimental**\n(`session/start.worktree`; unopted callers are refused `-32602`). Absent\nmeans no worktree \u2014 the start proceeds exactly as today.",
+        "x-msp-descriptor": "session/start.worktree",
+        "x-msp-stability": "experimental"
+      }
+    },
+    "required": [
+      "commandId"
+    ],
+    "type": "object"
+  },
+  "SessionStartResult": {
+    "description": "`session/start` result (tdd SS2.5.1).",
+    "properties": {
+      "admittedSessionMcpServers": {
+        "description": "The session MCP servers this start admitted. **Experimental**\n(`session/start.admittedSessionMcpServers`). Present iff the\nrequest spelled `config.admitSessionMcpServers` and the admission\ngate is open; the value is the effective admitted set \u2014 names\njoined and not withheld, `[]` when applied-to-empty. Absent means\nnot requested or a pre-feature host. Never filled before the last\nenforcing piece lands, so no host can read \"applied\" early.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/start.admittedSessionMcpServers",
+        "x-msp-stability": "experimental"
+      },
+      "appliedBuiltInTools": {
+        "description": "The built-in tool set this start runs with, when the request\nspelled `config.allowedBuiltInTools` and the host serves the\nrestriction (design kt-2n1z N3): the post-intersection set, `[]`\nwhen applied-to-empty. Absent = not requested or a pre-feature\nhost; an absent echo on a spelled input means unapplied. Declared\nhere (P5, kt-kqr8), never filled until the last enforcing piece\n(P8). **Experimental** (`session/start.appliedBuiltInTools`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/start.appliedBuiltInTools",
+        "x-msp-stability": "experimental"
+      },
+      "nodeRoster": {
+        "$ref": "#/$defs/SessionStartNodeRoster",
+        "description": "Retired (ADR 127854 D1): never present; a start that names nodes is\nrefused as invalid params and leaves no session.\n**Experimental** (`session/start.nodeRoster`).",
+        "x-msp-descriptor": "session/start.nodeRoster",
+        "x-msp-stability": "experimental"
+      },
+      "session": {
+        "$ref": "#/$defs/Session",
+        "description": "The new session."
+      },
+      "viewCursor": {
+        "description": "The session view head after the start fold; the connection is\nsubscribed and receives every view event after this cursor. A\ndeduplicated retry returns this same result (tdd SS2.5.1).",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "What the host did not apply (ADR 94800 D5). **Experimental**\n(`session/start.warnings`). Absent when there is nothing to warn\nabout, never an empty array.",
+        "items": {
+          "$ref": "#/$defs/SessionLoadWarning"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/start.warnings",
+        "x-msp-stability": "experimental"
+      }
+    },
+    "required": [
+      "session",
+      "viewCursor"
+    ],
+    "type": "object"
+  },
+  "SessionResumeParams": {
+    "description": "`session/resume` params (tdd SS2.5.2).",
+    "properties": {
+      "approvalRules": {
+        "description": "Client-supplied shell prefix allow-rules override (tdd SS5.16,\nADR 47712 D3, ruled): omitted reinstalls the session's rules from\nthe audit fact, present replaces with that set (an explicit empty\narray clears). Explicit `null` is invalid params. Until the\nserved-handler slice, a host refuses any spelled `approvalRules` on\n`session/start`/`fork`/`resume` with `-32602`; clients omit it\n(`crates/session-server/src/session/approval_rules_unserved.rs::refuse_if_spelled`).\n**Experimental**\n(`session/resume.approvalRules`).",
+        "items": {
+          "$ref": "#/$defs/ClientApprovalRule"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.approvalRules",
+        "x-msp-stability": "experimental"
+      },
+      "autoRecover": {
+        "description": "This resume's auto-recover choice (amendment 26387/68619, owner\ndecision G-37): omitted or `true` follows the host's\n`resume_auto_recover` gate, which stays the master switch; `false`\nholds a crash resume under ADR 58330 D8 and reports `autoRecovery`\n`refused` with reason `optedOut`. Decided for this resume only: it is\nnot saved. Only the resume that loads the session reads it; an attach\nignores it. Explicit `null` is invalid params. **Experimental**\n(`session/resume.autoRecover`).",
+        "type": "boolean",
+        "x-msp-descriptor": "session/resume.autoRecover",
+        "x-msp-stability": "experimental"
+      },
+      "commandId": {
+        "description": "The SS2.5 idempotency handle (UUIDv7). A resume that loads a session\nwrites a durable `SessionResumed` record.",
+        "type": "string"
+      },
+      "config": {
+        "$ref": "#/$defs/SessionConfig",
+        "description": "The same open construction-time extension object as `session/start`."
+      },
+      "continuePausedSource": {
+        "anyOf": [
+          {
+            "$ref": "#/$defs/ContinuePausedSource"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "description": "D7's optional actor-bound explicit continuation object: the explicit\nuser Resume action supplies it for a loaded paused source; absent or\nnull keeps current resume behavior and does not release this\nfeature's loaded-source hold. Nullable (D7's null-tolerant set).\nStandalone DTO (T-50280-074): the real effect is T-50280-084's.",
+        "x-msp-descriptor": "session/resume.continuePausedSource",
+        "x-msp-stability": "experimental"
+      },
+      "cursor": {
+        "description": "A view cursor previously observed by this client \u2014 or an observed\n`summarizedThrough` compaction anchor. When it names an event the server\nstill holds, the server returns only the suffix and `history.mode` is\n`none`. A cursor the server minted that names no event yet, such as the\nempty start cursor of a session that had no events, is treated as no\ncursor: the server serves what a resume without a cursor would. A cursor\nolder than the earliest event the server still holds gets a snapshot, or\n`-32040` `viewTruncated` when none fits. A cursor this session's view\nnever minted is refused with `-32011` `notFound`, reason\n`missingAnchor`, and a compaction anchor naming a boundary the server\nhas pruned is refused with `-32042` `boundaryPruned`. Omitted and\nexplicit `null` both mean \"no cursor\".",
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "excludeItems": {
+        "description": "Return only session metadata and live resume state; page history\nseparately with `view/page`. Default `false` (tdd SS2.5.2).",
+        "type": "boolean"
+      },
+      "history": {
+        "$ref": "#/$defs/HistoryPreference",
+        "description": "History mode preference, default `auto`. A PREFERENCE, not a budget\noverride: when the requested mode does not fit the history budget the\nserver downgrades it and `history.mode` reports what was actually\nserved (tdd SS2.5.2). Ignored when `cursor` or `excludeItems` makes it\nmoot."
+      },
+      "limits": {
+        "$ref": "#/$defs/SessionLimitsChoice",
+        "description": "The SS1.10 trust ask for the session this resume loads (ADR 73001\nD6): `session/start.limits`'s shape, of which a resume names only\n`workspaceTrusted`. Naming another axis is invalid params: a resumed\nsession keeps its stored sandbox, write and shell limits. The ask\ntakes the place of the session's stored trust choice, made or not, for\nthat load only: the host saves no trust choice, so a later load reads\nthe stored one again; the host's ceiling bounds it as it bounds a\nstored one (`tightenedAxes` names a clamp). Only the resume that loads\nthe session reads it; an attach ignores it.\n**Experimental, served only by the per-run host a TUI run starts**\n(`session/resume.limits`; unopted callers are refused `-32602`, as are\nopted callers on every other host, where a session resumes with its\nsaved trust choice, a fork or side-chat child included (ADR 69811 D2\n(c) as amended by #83669)). Explicit `null` is invalid params.",
+        "x-msp-descriptor": "session/resume.limits",
+        "x-msp-stability": "experimental"
+      },
+      "missingInputAssets": {
+        "$ref": "#/$defs/MissingInputAssets",
+        "description": "What a cold load does with a retained input image whose file is\nmissing or corrupt (tdd SS2.5.2, ADR 78319 D1). Omitted means `fail`;\nexplicit `null` is invalid params. Only the resume that loads the\nsession reads it; an attach ignores it. **Experimental**\n(`session/resume.missingInputAssets`).",
+        "x-msp-descriptor": "session/resume.missingInputAssets",
+        "x-msp-stability": "experimental"
+      },
+      "modelId": {
+        "description": "The explicit MSP model override (T-51858-304; INV-51858-11 rank 1):\na model string the caller supplies at resume time. When present it\nwins over the retained binding's recorded origin \u2014 over a stamped\nlabel and over a stamped pin \u2014 and it recovers an\notherwise-unresolved label binding by sending the override as the\nwire model instead of the unresolved refusal. Omitted preserves\narm (2): the retained binding resolves by recorded origin exactly\nas without this member. Explicit `null` is invalid params (the\nsame closed null-tolerant set as at start). The override changes\nthe model within the retained provider; it never names a provider.\nA resume that loads the session records it as a resume `--model`\nrecords (ADR 24046 D7): nothing when it already is the session's\nmodel, else one durable selection with the provider's profile for\nthat model. A resume that attaches to a loaded session switches\nthe model live. A model the host refuses, a blank one included,\nleaves the session on its recorded model, which `session.modelId`\nreports; a connection that opted into `experimentalApi` also gets\nthe reason in `modelIdRefusal`.",
+        "type": "string"
+      },
+      "permissionProfile": {
+        "description": "The launch permission-profile pick (amendment 42624 FR-42624-1,\n#50054): a profile id the host catalog already admits. Select, never\ncreate. Omitted restores retained authority only, with no override.\nThe host restores first, then applies the pick in the same pre-marker\nstep; over a declared lost record the restore is the never-wider reset,\ncommitted before the pick, and where the reset cannot commit the pick\nis committed alone as that reset (spec 11237 FR-57059-4). A pick that\nfails admission refuses the\nresume `commandRejected` (-32030; `permission_profile_unknown` /\n`permission_profile_unavailable`) before any durable byte. Explicit\n`null` is invalid params (the same closed null-tolerant set as at\nstart).",
+        "type": "string"
+      },
+      "recoveryMode": {
+        "$ref": "#/$defs/RecoveryMode",
+        "description": "Cold-resume replacement choice; omission preserves the retained choice.\nA warm attach rejects a different or unestablished choice as invalidParams.\nExplicit null is invalid."
+      },
+      "sessionId": {
+        "description": "The session to load.",
+        "type": "string"
+      },
+      "workspaceRoot": {
+        "description": "Relocate the resumed session to this folder (#95860, ADR 37313 D11).\nSame rules as `session/start.workspaceRoot`: absolute, existing, and\nwhen `workspaceRoots` is also present it names the same folder as\n`workspaceRoots[0]` (canonical forms). The session's durable identity\ndoes not change; Project Trust is evaluated for the relocated folder.\nOmitted: the recorded root, as today. **Experimental**\n(`session/resume.workspaceRoot`).",
+        "type": "string",
+        "x-msp-descriptor": "session/resume.workspaceRoot",
+        "x-msp-stability": "experimental"
+      },
+      "workspaceRoots": {
+        "description": "The resumed session's runtime workspace-root set (#95860, ADR 37313\nD11), with `session/start.workspaceRoots`'s rules (the first root is\nthe working directory; explicit `null` is invalid params). Present,\nit relocates the session and later resumes keep it; omitted, the\nlatest recorded set (ADR 37313 D4). **Experimental**\n(`session/resume.workspaceRoots`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.workspaceRoots",
+        "x-msp-stability": "experimental"
+      },
+      "worktree": {
+        "$ref": "#/$defs/WorktreeStartRequest",
+        "description": "The `session/start.worktree` ask on a resume (ADR 95570 D1): a resume\nthat loads a session whose log records no worktree creates or attaches\nit as a start does and runs the session there. A session whose log\nrecords a worktree keeps reattaching it, and an attach ignores the\nmember. **Experimental** (`session/resume.worktree`; unopted callers\nare refused `-32602`). Absent means no worktree ask.",
+        "x-msp-descriptor": "session/resume.worktree",
+        "x-msp-stability": "experimental"
+      }
+    },
+    "required": [
+      "commandId",
+      "sessionId"
+    ],
+    "type": "object"
+  },
+  "SessionResumeResult": {
+    "description": "`session/resume` result (tdd SS2.5.2).",
+    "properties": {
+      "abnormalEnd": {
+        "$ref": "#/$defs/AbnormalEnd",
+        "description": "The previous run's abnormal end this resume's own load adopted (tdd\nSS2.5.2, ADR 68419 D1). **Experimental** (`session/resume.abnormalEnd`;\nstripped for unopted connections); absence asserts nothing (an attach\nto a loaded session, a clean prior end, or an older host). Clients may\nshow a one-time notice from it.",
+        "x-msp-descriptor": "session/resume.abnormalEnd",
+        "x-msp-stability": "experimental"
+      },
+      "admittedSessionMcpServers": {
+        "description": "The session MCP servers this resume admitted, on the start echo's\ndiscipline. **Experimental**\n(`session/resume.admittedSessionMcpServers`). Present iff the\nrequest spelled `config.admitSessionMcpServers` and the admission\ngate is open; the value is the effective admitted set \u2014 names\njoined and not withheld, `[]` when applied-to-empty. Absent means\nnot requested or a pre-feature host. Never filled before the last\nenforcing piece lands, so no host can read \"applied\" early.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.admittedSessionMcpServers",
+        "x-msp-stability": "experimental"
+      },
+      "appliedBuiltInTools": {
+        "description": "The built-in tool set this resume runs with, when the request\nspelled `config.allowedBuiltInTools` and the host serves the\nrestriction (design kt-2n1z N3): the post-intersection set, `[]`\nwhen applied-to-empty. Absent = not requested or a pre-feature\nhost; an absent echo on a spelled input means unapplied. Declared\nhere (P5, kt-kqr8), never filled until the last enforcing piece\n(P8). **Experimental** (`session/resume.appliedBuiltInTools`).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.appliedBuiltInTools",
+        "x-msp-stability": "experimental"
+      },
+      "autoRecovery": {
+        "$ref": "#/$defs/AutoRecovery",
+        "description": "The auto-recover outcome of this resume's own load (amendment\n26387/68619, G-23). **Experimental** (`session/resume.autoRecovery`;\nstripped for unopted connections); absent unless the load ran with\nthe `resume_auto_recover` gate on (whatever the session's\n`recoveryMode`, G-37), so a gate-off host's result is unchanged.",
+        "x-msp-descriptor": "session/resume.autoRecovery",
+        "x-msp-stability": "experimental"
+      },
+      "blockedPrompt": {
+        "$ref": "#/$defs/BlockedPrompt",
+        "description": "The recallable blocked prompt's refill text (ADR 50074 D2).\n**Additive-optional**; absence means no blocked prompt to recall\n(an unblocked session, or a pre-feature host). Data only, never\na rendered row: clients seed cold recall from it (C-p refills\n`text`) and MUST NOT display it as history."
+      },
+      "cronQuarantine": {
+        "$ref": "#/$defs/CronQuarantine",
+        "description": "The cron quarantine this resume's own load adopted (tdd SS2.5.2,\nADR 72647 D1). **Experimental** (`session/resume.cronQuarantine`;\nstripped for unopted connections); absence asserts nothing (an attach\nto a loaded session, a healthy or missing store, or an older host).\nClients show the gate-off warning row once from it.",
+        "x-msp-descriptor": "session/resume.cronQuarantine",
+        "x-msp-stability": "experimental"
+      },
+      "history": {
+        "$ref": "#/$defs/SessionHistory",
+        "description": "The served history."
+      },
+      "lastTurn": {
+        "$ref": "#/$defs/LastTurn",
+        "description": "How the last folded turn ended (tdd SS2.5.2, ADR 36635 D2).\n**Additive-optional**; absence is a non-assertion."
+      },
+      "missingPredecessor": {
+        "$ref": "#/$defs/MissingPredecessor",
+        "description": "The declared predecessor whose retained log this resume's own load\nfound missing (tdd SS2.5.2, ADR 77295 D1). **Experimental**\n(`session/resume.missingPredecessor`; stripped for unopted\nconnections); absence asserts nothing (an attach to a loaded session,\na root session, a present predecessor, or an older host). Clients show\nthe gate-off missing-predecessor notice once from it.",
+        "x-msp-descriptor": "session/resume.missingPredecessor",
+        "x-msp-stability": "experimental"
+      },
+      "modelIdRefusal": {
+        "$ref": "#/$defs/ModelIdRefusal",
+        "description": "The `modelId` this resume carried and the host refused (ADR 24046\nD7): the session opened on its recorded model, which `session`\nreports. **Experimental** (`session/resume.modelIdRefusal`; stripped\nfor unopted connections); absent when the resume carried no\n`modelId` or the host recorded or kept it. Clients show the model\nkept and the reason once from it.",
+        "x-msp-descriptor": "session/resume.modelIdRefusal",
+        "x-msp-stability": "experimental"
+      },
+      "pendingRequests": {
+        "description": "The late-joiner pointer set; empty when nothing is pending.",
+        "items": {
+          "$ref": "#/$defs/PendingRequestPointer"
+        },
+        "type": "array"
+      },
+      "prunedSubagents": {
+        "description": "One short record per child session the checkpoint boundary pruned\n(tdd SS2.5.2, ADR 71910 D8). **Additive-optional**, like\n`queuedInputs` on the read: absent-when-empty, never stripped.",
+        "items": {
+          "$ref": "#/$defs/ResumedPrunedSubagent"
+        },
+        "type": "array"
+      },
+      "restartReceipts": {
+        "description": "The manual-compaction restart receipts this resume's own load\nscanned (tdd SS2.5.2, ADR 71350-B2 D1). **Experimental**\n(`session/resume.restartReceipts`); absence asserts nothing (an\nattach to a loaded session, no unserved restart arm, or an older\nhost). Absent when the scan found none \u2014 never an empty array. Each\nentry mirrors the runtime `ManualCompactionReceipt`; clients\napply them through the shared receipt path.",
+        "items": {
+          "$ref": "#/$defs/RestartReceipt"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.restartReceipts",
+        "x-msp-stability": "experimental"
+      },
+      "session": {
+        "$ref": "#/$defs/Session",
+        "description": "The loaded session."
+      },
+      "tightenedAxes": {
+        "description": "The SS1.10 axes this resume tightened (tdd SS1.10 Q3; ADR 39851-ss1-10\nD2 Q3; ADR 59770 D4): when the stored choice exceeds the restarted\nhost's narrower ceiling, the resume clamps to fit, carries the\ntightened `currentLimits` on the session, and names each tightened\naxis here. **Experimental, same-user socket only**\n(`session/resume.tightenedAxes`; stripped per-connection for unopted\ncallers). Absent when nothing tightened \u2014 never an empty array.",
+        "items": {
+          "type": "string"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.tightenedAxes",
+        "x-msp-stability": "experimental"
+      },
+      "unavailableInputAssets": {
+        "description": "The retained input images this resume's own `report` load replaced\nwith a marker (tdd SS2.5.2, ADR 78319 D1), one entry per distinct\ndigest (a provisional owner ruling) at its first occurrence: runs in\nthe log position of their accepted User Intent record (a run with\nnone at its first run record), then images by position in the run.\n**Experimental** (`session/resume.unavailableInputAssets`; stripped\nfor unopted connections); absent when nothing was replaced, never an\nempty array.",
+        "items": {
+          "$ref": "#/$defs/UnavailableInputAsset"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.unavailableInputAssets",
+        "x-msp-stability": "experimental"
+      },
+      "viewCursor": {
+        "description": "The session view head; the connection is subscribed after it. A\nstill-loaded session a prior `view/unsubscribe` detached is\nRE-ATTACHED by this resume (spec 208 FR-002a, #28920): live delivery\nresumes from this head. Explicit-cursor re-attach with `(after, head]`\nengine replay stays `view/subscribe` (SS4.7.1).",
+        "type": "string"
+      },
+      "warnings": {
+        "description": "What the host did not apply (ADR 94800 D5). **Experimental**\n(`session/resume.warnings`). Absent when there is nothing to warn\nabout, never an empty array.",
+        "items": {
+          "$ref": "#/$defs/SessionLoadWarning"
+        },
+        "type": "array",
+        "x-msp-descriptor": "session/resume.warnings",
+        "x-msp-stability": "experimental"
+      }
+    },
+    "required": [
+      "history",
+      "pendingRequests",
+      "session",
+      "viewCursor"
+    ],
+    "type": "object"
+  },
+  "TurnStartParams": {
+    "description": "`turn/start` params (tdd SS3.2).\n\n`turn/start.providerRequestOptions` is deliberately absent: **RULED\n(#22785 E3, owner, 2026-08-26) to stay off the published schema.** The\nschema is the contract, and a free-form-object node kind is revisited only\nif the experimental field graduates.",
+    "properties": {
+      "commandId": {
+        "description": "The SS3.1.1 idempotency handle (UUIDv7). The fresh turn's `turnId`\nderives from it (tdd SS3.1.4).",
+        "type": "string"
+      },
+      "displayText": {
+        "description": "Presentation form of the prompt for transcripts. Durable; carried on\nthe resulting user-message view item. Never model-visible (tdd SS3.2).",
+        "type": "string"
+      },
+      "ifBusy": {
+        "$ref": "#/$defs/IfBusy",
+        "description": "Disposition when a turn is already running; default `queue`."
+      },
+      "input": {
+        "description": "Ordered content parts; required and non-empty.",
+        "items": {
+          "$ref": "#/$defs/TurnInputPart"
+        },
+        "type": "array"
+      },
+      "reasoningEffort": {
+        "$ref": "#/$defs/ReasoningEffort",
+        "description": "Reasoning tier sampled at submission for this turn."
+      },
+      "sessionId": {
+        "description": "The target session.",
+        "type": "string"
+      },
+      "tokenBudget": {
+        "description": "This turn's token budget in tokens: an integer floor of 1, riding to\nworkflow-launch admission and inert when no workflow launches. Omitted\nmeans no budget; 0 or a non-integer is invalid params, as is explicit\n`null`. No wire upper bound beyond the integer type. Experimental: only\nthe name and shape are settled, not v1 membership, so the member ships\noff the stable bundle until it graduates.",
+        "minimum": 1,
+        "type": "integer",
+        "x-msp-descriptor": "turn/start.tokenBudget",
+        "x-msp-stability": "experimental"
+      },
+      "userShell": {
+        "$ref": "#/$defs/TurnUserShell",
+        "description": "A queued `!` shell action riding this turn (tdd SS3.2, ADR 50034):\nthe `!cmd` typed while a turn runs, executed at the next\nmodel-call boundary before any later steer. Exclusive with `text`\nand `skill` input; `input` may be empty only when this member is\npresent. Capability-gated on `userShell`: a carrying turn on a\nconnection without the grant fails `-32010 capabilityRequired`.\nExplicit `null` is invalid params (the null-tolerant set is\nclosed). A v1 stable member."
+      },
+      "workspaceRoots": {
+        "description": "A sticky REPLACEMENT of the session's runtime workspace-root set,\nbinding at this turn's launch and persisting for subsequent turns\nuntil replaced again \u2014 unlike `reasoningEffort`, which is\nthis-turn-only. Same shape and validation as\n`session/start.workspaceRoots`; invalid params on an explicit\n`ifBusy: \"steer\"` submit and so is explicit `null` (the D-049\nnull-tolerant set is closed); omitted means \"unchanged\", never\n\"reset\" (tdd SS3.2, ADR 37313 D3, #37313).",
+        "items": {
+          "type": "string"
+        },
+        "type": "array"
+      }
+    },
+    "required": [
+      "commandId",
+      "input",
+      "sessionId"
+    ],
+    "type": "object"
+  },
+  "TurnStartResult": {
+    "description": "`turn/start` result (tdd SS3.2).",
+    "properties": {
+      "commandId": {
+        "description": "Echoes the client's id.",
+        "type": "string"
+      },
+      "disposition": {
+        "$ref": "#/$defs/TurnStartDisposition",
+        "description": "What happened to the input."
+      },
+      "queuedAtUs": {
+        "description": "`queued` and `steered` (#72279, #80837): the queued input\nrecord's `recorded_at` in Unix microseconds \u2014 the host clock the\nclient's optimistic row must sort by, so the row lands where the\nhost's queue holds it. Present on a fresh queued or steered\nadmission via the enqueue arm (both append an inbox record);\nabsent on `started`, on hosts that predate the member, on\npost-restart recovery replays (D2 exception), on the replace and\npark arms' Queued acks, and on unopted connections (stripped per\nSS1.5.1). A client that sees no member falls back to its wall\nclock (today's behavior).",
+        "type": "integer",
+        "x-msp-descriptor": "turn/start.queuedAtUs",
+        "x-msp-stability": "experimental"
+      },
+      "startedNewTurn": {
+        "description": "`true` iff `disposition` is `started`; retained as the boolean\nshorthand \u2014 `disposition` is authoritative (tdd SS3.2).",
+        "type": "boolean"
+      },
+      "status": {
+        "$ref": "#/$defs/CommandStatus",
+        "description": "Admission status."
+      },
+      "turnId": {
+        "description": "The turn that will carry (or absorbed) this input. Authoritative:\nalways take it from the ack rather than deriving it (tdd SS3.2).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "commandId",
+      "disposition",
+      "startedNewTurn",
+      "status",
+      "turnId"
+    ],
+    "type": "object"
+  },
+  "TurnInputPart": {
+    "dependentRequired": {
+      "height": [
+        "width"
+      ],
+      "width": [
+        "height"
+      ]
+    },
+    "description": "One ordered content part of a turn submission (tdd SS3.2). File mentions\nare text, not a part type: write `@relative/path` in a text part. A\nstructured `mention` part is reserved and currently rejected, and an\nunknown part type is `invalidParams` (tdd SS3.1.2, SS3.2) \u2014 which is what\ncloses [`TurnInputPartType`].\n\nModelled as a discriminated flat object rather than a Rust `enum`, the\nconvention [`crate::view::approval::ApprovalSubject`] already established\nfor a wire union in this crate: the v1 schema model names no\nobject-variant union shape and fails closed on one. The serialized JSON is\nthe same either way; what a flat object cannot express is \"`mediaType` is\nrequired exactly when `type` is `image`\".",
+    "properties": {
+      "arguments": {
+        "description": "Free-text skill arguments, optional on a `skill` part \u2014 the wire twin\nof what the TUI accepts after the shortcut token (tdd SS3.22.3).",
+        "type": "string"
+      },
+      "base64Data": {
+        "description": "Base64 payload, required on an `image` part. Invalid base64 or an\nempty payload is rejected with invalid params.",
+        "type": "string"
+      },
+      "clientRef": {
+        "$ref": "#/$defs/ClientRef",
+        "description": "The client's own name for this image, optional on an `image` part\n(tdd SS3.2, ADR 78319 D2): `{ \"name\" }`, 1 to 256 bytes of UTF-8 with\nno character restriction; an empty or longer name is invalid params.\nOther part types ignore it. Returned verbatim in\n`session/resume.unavailableInputAssets` and the lost-image marker\nonce the host records it. **Experimental** (`TurnInputPart.clientRef`).",
+        "x-msp-descriptor": "TurnInputPart.clientRef",
+        "x-msp-stability": "experimental"
+      },
+      "height": {
+        "description": "Pixel height; must be provided together with `width` or not at all\n(tdd SS3.2, #22785 E6c).",
+        "type": "integer"
+      },
+      "mediaType": {
+        "description": "Media type, required on an `image` part.",
+        "type": "string"
+      },
+      "selector": {
+        "description": "The skill to invoke, required on a `skill` part (tdd SS3.2, SS3.22.3;\nADR 32471 D4): a bare or plugin-qualified shortcut token from\n`skill/list`. The HOST resolves and expands; an unknown selector is\nthe typed `-32032 skillNotFound` request error.",
+        "type": "string"
+      },
+      "source": {
+        "$ref": "#/$defs/SkillInvocationSource",
+        "description": "The picked copy's source, optional on a `skill` part: one of the catalog\nrows' `source` values. When present the host resolves the exact\n`(selector, source)` row; when absent it resolves the selector, bare or\nplugin-qualified, against the session's skill catalog, as the TUI\nshortcut does. Closed: an unknown value is `invalidParams`, never a\nfall-through."
+      },
+      "sourcePath": {
+        "description": "The path, on the host's machine, of the local file the client read\nthis image or video from, optional on an `image` or `video` part (ADR\n100251 D1): an absolute path of 1 to 4096 bytes of UTF-8; an empty,\nrelative, longer or explicit `null` value is invalid params. Label\nmetadata only: the model sees it in the part's wrapper, and the host\nnever opens it. Text and skill parts ignore it. A client sends it only\nfor a file it read at that path on the host's machine.\n**Experimental** (`TurnInputPart.sourcePath`).",
+        "type": "string",
+        "x-msp-descriptor": "TurnInputPart.sourcePath",
+        "x-msp-stability": "experimental"
+      },
+      "text": {
+        "description": "User prompt text, on a `text` part. Multiple text parts are joined in\norder into the turn's prompt.",
+        "type": "string"
+      },
+      "type": {
+        "$ref": "#/$defs/TurnInputPartType",
+        "description": "The part type."
+      },
+      "uploadId": {
+        "description": "The upload receipt, required on a `video` part (tdd SS3.2, SS3.33;\nADR 45443 D5): the client-minted id `media/upload` echoed.",
+        "type": "string"
+      },
+      "width": {
+        "description": "Pixel width; must be provided together with `height` or not at all.\nPublished as a `dependentRequired` pair.",
+        "type": "integer"
+      }
+    },
+    "required": [
+      "type"
+    ],
+    "type": "object"
+  },
+  "TurnInputPartType": {
+    "description": "The `type` discriminator of a turn input part (tdd SS3.2). Closed: an\nunknown part type is `invalidParams` (tdd SS3.1.2).",
+    "enum": [
+      "text",
+      "image",
+      "skill",
+      "video"
+    ],
+    "type": "string",
+    "x-msp-openness": "closed"
+  },
+  "ApprovalMode": {
+    "description": "The approval enforcement modes (tdd SS5.12, camelCased\n`ApprovalBackendMode`). **Closed** by design (D-006, select-never-create):\na client selects a preconfigured mode and can never construct one;\nwidening this enum is a deliberate, gate-visible protocol change.",
+    "enum": [
+      "allowAll",
+      "promptUnmatched",
+      "onRequest",
+      "denyUnmatched"
+    ],
+    "type": "string",
+    "x-msp-openness": "closed"
+  },
+  "TurnCompletedParams": {
+    "description": "`turn/completed` params (tdd SS4.5.1): the run's durable terminal record\nlanded.",
+    "properties": {
+      "byClient": {
+        "$ref": "#/$defs/ClientInfo",
+        "description": "The client whose wire stop was the first one accepted for this turn,\nwhen a wire stop ended it and its client was recorded (ADR 73001 D4).\nAbsent otherwise, including on older logs.",
+        "x-msp-descriptor": "turn/completed.byClient",
+        "x-msp-stability": "experimental"
+      },
+      "durationMs": {
+        "description": "Turn duration; absent means unmeasured, never fabricated.",
+        "type": "integer"
+      },
+      "error": {
+        "$ref": "#/$defs/TurnError",
+        "description": "Present when `terminal` is `\"failed\"`, except on a synthesized\nhost-death terminal, which carries `reason` instead (tdd SS4.5.1,\nADR 36635 D2): mid-turn failures reach the client here \u2014 never as a\nJSON-RPC error."
+      },
+      "reason": {
+        "description": "The runtime's free-text terminal reason, verbatim. Display and\ndiagnostics only; never branch on it.",
+        "type": "string"
+      },
+      "sessionId": {
+        "description": "The owning session.",
+        "type": "string"
+      },
+      "sourceRange": {
+        "$ref": "#/$defs/SourceRange",
+        "description": "The durable records this event folded from."
+      },
+      "terminal": {
+        "$ref": "#/$defs/TurnTerminal",
+        "description": "The turn terminal (open enum)."
+      },
+      "timeToFirstTokenMs": {
+        "description": "Time to first token, when measured.",
+        "type": "integer"
+      },
+      "turnId": {
+        "description": "The terminated turn.",
+        "type": "string"
+      },
+      "usage": {
+        "$ref": "#/$defs/TokenUsage",
+        "description": "The turn's aggregate token usage, summed across the turn's model\ncompletions (same shape as `session/tokenUsage.usage`)."
+      },
+      "viewCursor": {
+        "description": "Opaque, strictly monotonic view cursor (tdd SS4.1).",
+        "type": "string"
+      }
+    },
+    "required": [
+      "sessionId",
+      "sourceRange",
+      "terminal",
+      "turnId",
+      "viewCursor"
+    ],
+    "type": "object"
+  },
+  "TurnError": {
+    "description": "The settled turn-failure object (tdd SS4.5.1): `{kind, message,\nretryable}`.",
+    "properties": {
+      "kind": {
+        "$ref": "#/$defs/TurnErrorKind",
+        "description": "The failure class (open camelCase enum grounded in the runtime's\nterminal failure classification)."
+      },
+      "message": {
+        "description": "Human-readable failure text.",
+        "type": "string"
+      },
+      "quota": {
+        "$ref": "#/$defs/QuotaDetail",
+        "description": "Typed quota-exhaustion detail (ADR 50047 D2/D3): present iff the\nstopping failure was the quota class. Clients branch on presence,\nnever by parsing `message`."
+      },
+      "requestDenied": {
+        "description": "`true` when the provider refused this request. Present only on the\nlive `turn/completed`: replayed, snapshot-served and `workflow/resume`\nterminals omit it, so absence does not mean the request was not\ndenied. Never `false`. (ADR 39289 D2/D3)",
+        "type": "boolean"
+      },
+      "retryable": {
+        "description": "The server's judgment that resubmitting the same input may succeed.",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "kind",
+      "message",
+      "retryable"
+    ],
+    "type": "object"
+  },
+  "TurnErrorKind": {
+    "description": "Turn failure classes (tdd SS4.5.1, `TerminalErrorKind` plus the\nmodel-task failure class). Open.",
+    "enum": [
+      "stepLimit",
+      "configError",
+      "projectionError",
+      "logError",
+      "workflowLaunchError",
+      "environmentError",
+      "modelError",
+      "launchError",
+      "authRequired",
+      "mcpLinkError",
+      "reasoningReplayRefused",
+      "contextOverflow"
+    ],
+    "type": "string",
+    "x-msp-openness": "open"
+  },
+  "ReasoningEffort": {
+    "description": "The reasoning-effort tier sampled at submission (tdd SS3.2, SS3.3). The\n**same closed tier vocabulary** on both the fresh-turn and steer lanes,\nspelled identically; invalid tiers are invalid params. `none` is a tier of\nthe vocabulary (ask for no reasoning), not a way to say \"unset\".",
+    "enum": [
+      "none",
+      "minimal",
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max",
+      "ultra"
+    ],
+    "type": "string",
+    "x-msp-openness": "closed"
+  }
+}

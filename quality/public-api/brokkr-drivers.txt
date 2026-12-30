@@ -101,6 +101,7 @@ pub fn brokkr_drivers::adapters::lanetally_command(&str, &[alloc::string::String
 pub fn brokkr_drivers::adapters::render_prompt(&serde_json::value::Value, brokkr_protocol::adapter_data::kind::AdapterKind) -> core::result::Result<alloc::string::String, brokkr_drivers::adapters::StartRefusal>
 pub fn brokkr_drivers::adapters::resume_enabled(&serde_json::value::Value, &str) -> bool
 pub fn brokkr_drivers::adapters::serve(brokkr_protocol::adapter_data::kind::AdapterKind, alloc::vec::Vec<alloc::string::String>, fn() -> core::io::error::Result<()>) -> core::io::error::Result<()>
+pub fn brokkr_drivers::adapters::serve_with_services(brokkr_protocol::adapter_data::kind::AdapterKind, alloc::vec::Vec<alloc::string::String>, fn() -> core::io::error::Result<()>, brokkr_drivers::services::DriverServices) -> core::io::error::Result<()>
 pub mod brokkr_drivers::dsh_sandbox
 pub use brokkr_drivers::dsh_sandbox::GitScope
 pub use brokkr_drivers::dsh_sandbox::KeptStore
@@ -238,5 +239,110 @@ pub fn brokkr_drivers::probe::Report::drift_lines(&self) -> alloc::vec::Vec<allo
 pub fn brokkr_drivers::probe::Report::parse(&str) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
 pub fn brokkr_drivers::probe::Report::with_drift_from(self, &brokkr_drivers::probe::Report) -> brokkr_drivers::probe::Report
 pub fn brokkr_drivers::probe::run(&brokkr_drivers::probe::ProbeInput<'_>) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
+pub mod brokkr_drivers::services
+pub use brokkr_drivers::services::OPENCODE_ULTRA_ROUTE
+pub mod brokkr_drivers::services::vibe
+pub enum brokkr_drivers::services::vibe::Error
+pub brokkr_drivers::services::vibe::Error::Credential
+pub brokkr_drivers::services::vibe::Error::CredentialDuplicate(&'static str)
+pub brokkr_drivers::services::vibe::Error::CredentialEmpty(&'static str)
+pub brokkr_drivers::services::vibe::Error::CredentialFile(&'static str)
+pub brokkr_drivers::services::vibe::Error::CredentialMalformed(&'static str)
+pub brokkr_drivers::services::vibe::Error::CredentialTooLarge
+pub brokkr_drivers::services::vibe::Error::CredentialTooLarge::file: &'static str
+pub brokkr_drivers::services::vibe::Error::CredentialTooLarge::limit: u64
+pub brokkr_drivers::services::vibe::Error::Io(core::io::error::Error)
+pub brokkr_drivers::services::vibe::Error::MissingService
+pub brokkr_drivers::services::vibe::Error::OidcUnboxed
+pub brokkr_drivers::services::vibe::Error::StagedEntry(&'static str)
+pub struct brokkr_drivers::services::vibe::OidcPreview
+pub brokkr_drivers::services::vibe::OidcPreview::error: core::option::Option<brokkr_drivers::services::vibe::Error>
+pub brokkr_drivers::services::vibe::OidcPreview::secrets: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>
+pub struct brokkr_drivers::services::vibe::SeatDocument
+pub brokkr_drivers::services::vibe::SeatDocument::bytes: alloc::vec::Vec<u8>
+pub brokkr_drivers::services::vibe::SeatDocument::secrets: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>
+pub const brokkr_drivers::services::vibe::CLI_OIDC_KEY: &str
+pub const brokkr_drivers::services::vibe::CREDENTIAL_LIMIT: u64
+pub const brokkr_drivers::services::vibe::MAX_STAGED_REFRESH_BYTES: usize
+pub const brokkr_drivers::services::vibe::OIDC_FILE: &str
+pub const brokkr_drivers::services::vibe::SECRET_NAME: &str
+pub fn brokkr_drivers::services::vibe::checked_seat(alloc::vec::Vec<u8>, &std::collections::hash::set::HashSet<alloc::string::String>) -> core::result::Result<brokkr_drivers::services::vibe::SeatDocument, brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::vibe::existing(&std::path::Path) -> core::result::Result<core::option::Option<std::fs::Metadata>, brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::vibe::inspect_oidc(&[u8]) -> (brokkr_drivers::services::vibe::OidcPreview, std::collections::hash::set::HashSet<alloc::string::String>)
+pub fn brokkr_drivers::services::vibe::preview_oidc(&std::path::Path) -> brokkr_drivers::services::vibe::OidcPreview
+pub fn brokkr_drivers::services::vibe::read_bounded(&std::path::Path, &'static str) -> core::result::Result<alloc::vec::Vec<u8>, brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::vibe::read_bounded_regular(&std::path::Path, usize) -> core::result::Result<alloc::vec::Vec<u8>, brokkr_drivers::services::StagedRefreshError>
+pub fn brokkr_drivers::services::vibe::read_credentials(&std::path::Path, &std::path::Path, &dyn core::ops::function::Fn(&str, alloc::vec::Vec<u8>)) -> core::result::Result<(alloc::vec::Vec<u8>, std::collections::hash::set::HashSet<alloc::string::String>), brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::vibe::read_oidc_secrets(&[u8]) -> brokkr_drivers::services::StagedRead
+pub fn brokkr_drivers::services::vibe::sha256(&[u8]) -> [u8; 32]
+pub enum brokkr_drivers::services::CredentialCheck
+pub brokkr_drivers::services::CredentialCheck::Invalid
+pub brokkr_drivers::services::CredentialCheck::Invalid::error: brokkr_drivers::services::StageError
+pub brokkr_drivers::services::CredentialCheck::Invalid::secrets: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>
+pub brokkr_drivers::services::CredentialCheck::Unparseable
+pub brokkr_drivers::services::CredentialCheck::Valid(alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>)
+pub enum brokkr_drivers::services::OpenCodeDatabase
+pub brokkr_drivers::services::OpenCodeDatabase::Cold
+pub brokkr_drivers::services::OpenCodeDatabase::Warm
+pub enum brokkr_drivers::services::SecretWalkError
+pub brokkr_drivers::services::SecretWalkError::DuplicateMember
+pub brokkr_drivers::services::SecretWalkError::DuplicateMember::owner: &'static str
+pub brokkr_drivers::services::SecretWalkError::DuplicateMember::route: &'static str
+pub brokkr_drivers::services::SecretWalkError::NonStringSecret
+pub brokkr_drivers::services::SecretWalkError::NonStringSecret::field: alloc::string::String
+pub brokkr_drivers::services::SecretWalkError::NonStringSecret::owner: &'static str
+pub brokkr_drivers::services::SecretWalkError::NonStringSecret::route: &'static str
+pub brokkr_drivers::services::SecretWalkError::ShortSecret
+pub brokkr_drivers::services::SecretWalkError::ShortSecret::field: alloc::string::String
+pub brokkr_drivers::services::SecretWalkError::ShortSecret::owner: &'static str
+pub brokkr_drivers::services::SecretWalkError::ShortSecret::route: &'static str
+pub enum brokkr_drivers::services::StageError
+pub brokkr_drivers::services::StageError::DuplicateCredential
+pub brokkr_drivers::services::StageError::MissingService
+pub brokkr_drivers::services::StageError::SignIn
+pub brokkr_drivers::services::StageError::Walk(brokkr_drivers::services::SecretWalkError)
+pub brokkr_drivers::services::StageError::Write(alloc::string::String)
+pub enum brokkr_drivers::services::StagedRead
+pub brokkr_drivers::services::StagedRead::Invalid
+pub brokkr_drivers::services::StagedRead::Invalid::secrets: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>
+pub brokkr_drivers::services::StagedRead::Unparseable
+pub brokkr_drivers::services::StagedRead::Valid(alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>)
+pub enum brokkr_drivers::services::StagedRefreshError
+pub brokkr_drivers::services::StagedRefreshError::HoldLimitExceeded
+pub brokkr_drivers::services::StagedRefreshError::HoldLimitExceeded::limit: usize
+pub brokkr_drivers::services::StagedRefreshError::HoldLimitExceeded::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::InvalidContent
+pub brokkr_drivers::services::StagedRefreshError::InvalidContent::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::NotRegularFile
+pub brokkr_drivers::services::StagedRefreshError::NotRegularFile::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::Oversize
+pub brokkr_drivers::services::StagedRefreshError::Oversize::limit: usize
+pub brokkr_drivers::services::StagedRefreshError::Oversize::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::Reverted
+pub brokkr_drivers::services::StagedRefreshError::Reverted::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::Symlink
+pub brokkr_drivers::services::StagedRefreshError::Symlink::path: std::path::PathBuf
+pub brokkr_drivers::services::StagedRefreshError::Unreadable
+pub brokkr_drivers::services::StagedRefreshError::Unreadable::kind: core::io::error::ErrorKind
+pub brokkr_drivers::services::StagedRefreshError::Unreadable::path: std::path::PathBuf
+pub struct brokkr_drivers::services::DriverServices
+pub brokkr_drivers::services::DriverServices::opencode: core::option::Option<alloc::rc::Rc<dyn brokkr_drivers::services::OpenCodeSeatState>>
+pub brokkr_drivers::services::DriverServices::vibe: core::option::Option<alloc::rc::Rc<dyn brokkr_drivers::services::VibeTurnCoordinator>>
+pub struct brokkr_drivers::services::StagedUpdate
+pub brokkr_drivers::services::StagedUpdate::secrets: alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>
+pub brokkr_drivers::services::StagedUpdate::violation: core::option::Option<brokkr_drivers::services::StagedRefreshError>
+pub trait brokkr_drivers::services::OpenCodeSeatState
+pub fn brokkr_drivers::services::OpenCodeSeatState::complete(&self, &std::path::Path) -> brokkr_drivers::services::StagedRead
+pub fn brokkr_drivers::services::OpenCodeSeatState::prepare(&self, &std::path::Path, &std::path::Path, brokkr_drivers::services::OpenCodeDatabase, &dyn core::ops::function::Fn() -> core::io::error::Result<std::path::PathBuf>) -> core::result::Result<alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>, brokkr_drivers::services::StageError>
+pub trait brokkr_drivers::services::VibeTurn
+pub fn brokkr_drivers::services::VibeTurn::coordinate(&mut self)
+pub fn brokkr_drivers::services::VibeTurn::finalize(alloc::boxed::Box<Self>)
+pub fn brokkr_drivers::services::VibeTurn::verifier(&self) -> alloc::boxed::Box<dyn core::ops::function::Fn() -> brokkr_drivers::services::StagedUpdate>
+pub trait brokkr_drivers::services::VibeTurnCoordinator
+pub fn brokkr_drivers::services::VibeTurnCoordinator::prepare(&self, &std::path::Path, &std::path::Path, &dyn core::ops::function::Fn(&str, alloc::vec::Vec<u8>)) -> core::result::Result<alloc::boxed::Box<dyn brokkr_drivers::services::VibeTurn>, brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::VibeTurnCoordinator::preview(&self, &std::path::Path) -> core::result::Result<brokkr_drivers::services::vibe::OidcPreview, brokkr_drivers::services::vibe::Error>
+pub fn brokkr_drivers::services::check_credential_json(&str) -> brokkr_drivers::services::CredentialCheck
+pub fn brokkr_drivers::services::opencode_database_files_regular(&std::path::Path) -> bool
+pub fn brokkr_drivers::services::push_label(core::option::Option<alloc::string::String>, &mut alloc::vec::Vec<(&'static str, alloc::vec::Vec<u8>)>)
 pub fn brokkr_drivers::qoder_auth_bindings(&std::path::Path) -> core::result::Result<alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, core::io::error::Error>
 pub fn brokkr_drivers::serve_grok_gate(brokkr_protocol::adapter_data::kind::AdapterKind, &[alloc::string::String]) -> core::option::Option<core::io::error::Result<()>>

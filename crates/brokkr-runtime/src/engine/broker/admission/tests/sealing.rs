@@ -295,7 +295,11 @@ fn a_late_unresolved_mark_keeps_the_reservation_that_stood() {
         let unresolved = Cleanup::Unresolved {
             reason: Unsettled::Stdout,
         };
-        witnessed_by(&mut engine.held, &unresolved, deadline_for(&refused, 400));
+        witnessed_by(
+            &mut engine.attempt.held,
+            &unresolved,
+            deadline_for(&refused, 400),
+        );
         kept(&at, &before, how);
         settled_a1(&mut engine, &run);
         engine.settle("a1", Ok(())).unwrap();
@@ -498,7 +502,7 @@ fn a_reseal_whose_last_sync_fails_reports_itself_committed() {
     let unresolved = Cleanup::Unresolved {
         reason: Unsettled::Stdout,
     };
-    witnessed_by(&mut engine.held, &unresolved, unhurried());
+    witnessed_by(&mut engine.attempt.held, &unresolved, unhurried());
     let marked = reserved(&host.reservation(&work, &run));
     assert_eq!(
         marked.attempts["a1"].cleanup,
@@ -506,7 +510,11 @@ fn a_reseal_whose_last_sync_fails_reports_itself_committed() {
         "marked"
     );
     assert!(
-        engine.held.as_ref().is_some_and(|held| held.unsynced),
+        engine
+            .attempt
+            .held
+            .as_ref()
+            .is_some_and(|held| held.unsynced),
         "marked: held unsynced"
     );
     // Such a lease fails its run as it settles beside evidence, under the
@@ -616,7 +624,7 @@ fn settlement_publishes_what_its_attempt_retained_before_its_release() {
         if unresolved {
             let reason = Unsettled::Stdout;
             witnessed_by(
-                &mut engine.held,
+                &mut engine.attempt.held,
                 &Cleanup::Unresolved { reason },
                 unhurried(),
             );
@@ -950,9 +958,9 @@ fn recovery_never_writes_back_a_reservation_removed_at_its_seal() {
 fn a_re_adoption_never_writes_back_a_reservation_removed_at_its_seal() {
     let host = Host::new();
     let (_dir, mut engine, work, run) = leasing(&host, Protects::Nothing);
-    let held = engine.held.clone().unwrap();
+    let held = engine.attempt.held.clone().unwrap();
     spawning(&held, "work", None).unwrap();
-    ended(&mut engine.held, "work", &Cleanup::Settled);
+    ended(&mut engine.attempt.held, "work", &Cleanup::Settled);
     let at = host.reservation(&work, &run);
     let repo = canonical::sha256_bytes(work.as_os_str().as_bytes());
     LATE.set(Some(Late::Remove));

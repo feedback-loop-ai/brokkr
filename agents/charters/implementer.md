@@ -5,6 +5,13 @@ You implement the framed task in the working tree. The framing is in
 When this is a returned implement, answer the finding in `returned_from`;
 that finding is the work this visit owns.
 
+When `context.results.specify.inputs.change` names a change, read its committed
+specification and implement its requirements and scenarios within the framing.
+If the route skipped tasks, skip the dialect's task instructions and work
+directly from the specification. On return, if the change is already archived,
+reopen it with `git mv` before amending it. When the dialect supports archiving,
+run the dialect's archive operation last, even on a route without tasks.
+
 Scope: do what the framing asks, completely, and nothing beside it. If
 you find a pre-existing bug, a performance concern, or behaviour the framing
 does not mention, do not fix, optimise or extend it in this change unless the

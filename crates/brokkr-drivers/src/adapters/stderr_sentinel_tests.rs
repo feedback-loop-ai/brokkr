@@ -109,7 +109,7 @@ fn stage_vibe(child: &mut Command, dir: &Path, shim: &Path) -> Vec<String> {
     let script = format!(
         r#"#!/bin/sh
 set -eu
-if [ "$1" = --version ]; then printf 'vibe 3.2.7\n'; exit 0; fi
+if [ "$1" = --version ]; then printf 'vibe 3.2.9\n'; exit 0; fi
 model=; sid=; out=
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -124,7 +124,7 @@ set +e
 status=$?
 outcome=finished
 [ "$status" = 0 ] || outcome=turn_limit
-printf '{{"schema_version":1,"vibe_version":"3.2.7","session_id":"%s","outcome":"%s","steps":1,"stop_reason":null,"error":null,"warnings":[],"config":{{"active_model":"%s"}},"usage":{{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0,"total_tokens":2}},"cost_usd":0.0}}' "$sid" "$outcome" "$model" > "$out/export.json"
+printf '{{"schema_version":1,"vibe_version":"3.2.9","session_id":"%s","outcome":"%s","steps":1,"stop_reason":null,"error":null,"warnings":[],"config":{{"active_model":"%s"}},"usage":{{"input_tokens":1,"output_tokens":1,"cached_input_tokens":0,"total_tokens":2}},"cost_usd":0.0}}' "$sid" "$outcome" "$model" > "$out/export.json"
 exit "$status"
 "#,
         shim.display()

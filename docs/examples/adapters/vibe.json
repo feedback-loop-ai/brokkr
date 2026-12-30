@@ -6,10 +6,10 @@
     "names": [
       "MISTRAL_API_KEY"
     ],
-    "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions and Credential staging: vibe 3.2.7 accepts MISTRAL_API_KEY or the operator's ~/.vibe OIDC token files. The driver stages the OIDC files into a private VIBE_HOME and refuses seat secret bindings that would displace them."
+    "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin and Credential and config staging. The driver accepts MISTRAL_API_KEY or boxed OIDC with host-only refresh."
   },
   "binary": "vibe",
-  "hint": "Set MISTRAL_API_KEY or sign in to Mistral Vibe on the host. The driver copies only auth_mechanism.json, oidc_tokens.json and model_catalog_cache.json into a fresh VIBE_HOME with mode 0600, writes strict isolation defaults, and refuses an OIDC seat without boxed hands. Set BROKKR_VIBE_BIN to pin the executable. Level 1 and unboxed level 2 require MISTRAL_API_KEY; level 3 uses boxed hands and is cold only. docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3.",
+  "hint": "Set MISTRAL_API_KEY or sign in to Vibe for boxed hands. Brokkr stages only an access credential for OIDC and keeps refresh on the host. Pin the executable with BROKKR_VIBE_BIN. Linux work seats can rejoin with or without boxed hands on Vibe 3.2.9. See docs/evidence/adapters/mistral-vibe-3-2.md.",
   "driver": [
     "{brokkr}",
     "driver",
@@ -41,7 +41,7 @@
   ],
   "effort_flag": "--thinking",
   "tool_permissions": {
-    "unsupported": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver admits no authored shell-grant flag for vibe 3.2.7. An unboxed seat's own tools run with the seat's authority and a boxed seat carries only the engine workspace hands server."
+    "unsupported": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver admits no authored shell-grant flag for vibe 3.2.9. An unboxed seat's own tools run with the seat's authority and a boxed seat carries only the engine workspace hands server."
   },
   "mcp": {
     "carriage": {
@@ -54,14 +54,14 @@
         "measured_on": {
           "harness": "vibe",
           "binary": "vibe",
-          "version": "3.2.7",
+          "version": "3.2.9",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver generates enable_telemetry, enable_auto_update, enable_update_checks, enable_otel, enable_subagents, enable_connectors and enable_background_processes false in a fresh VIBE_HOME and copies no user config, skills or MCP servers."
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. The driver omits --trust, writes strict defaults and copies no user configuration."
         },
         "native_write": {
-          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat's native tools run with the seat's authority; the driver passes --trust and --auto-approve."
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. Unboxed tools run with the seat's authority under --auto-approve."
         },
         "store_read": {
           "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: an unboxed seat can read its private VIBE_HOME, so OIDC-backed seats require boxed hands and only MISTRAL_API_KEY seats run unboxed."
@@ -76,7 +76,7 @@
         "measured_on": {
           "harness": "vibe",
           "binary": "vibe",
-          "version": "3.2.7",
+          "version": "3.2.9",
           "host": "linux"
         },
         "ambient": {
@@ -100,11 +100,11 @@
         "measured_on": {
           "harness": "vibe",
           "binary": "vibe",
-          "version": "3.2.7",
+          "version": "3.2.9",
           "host": "linux"
         },
         "ambient": {
-          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: the driver keeps its private VIBE_HOME in the site's keyed seat directory and reopens it with --resume on the exact engine-chosen UUID; user configuration is never staged."
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. The driver uses --resume in the private home without --trust or new-session flags."
         },
         "native_write": {
           "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Levels 1 to 3: the unboxed seat's native tools run with the seat's authority."
@@ -122,7 +122,7 @@
         "measured_on": {
           "harness": "vibe",
           "binary": "vibe",
-          "version": "3.2.7",
+          "version": "3.2.9",
           "host": "linux"
         },
         "ambient": {
@@ -144,7 +144,7 @@
         "measured_on": {
           "harness": "vibe",
           "binary": "vibe",
-          "version": "3.2.7",
+          "version": "3.2.9",
           "host": "linux"
         },
         "ambient": {
@@ -159,6 +159,30 @@
         "process_read": {
           "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 3: the run_typescript sandbox exposed no process or require; process reach through the real box is unmeasured."
         }
+      },
+      {
+        "invocation": {
+          "resume": "vibe-work-site-boxed"
+        },
+        "hands": "boxed",
+        "measured_on": {
+          "harness": "vibe",
+          "binary": "vibe",
+          "version": "3.2.9",
+          "host": "linux"
+        },
+        "ambient": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. With no --trust the hostile server never started. The rewritten config selected the second turn's workspace server."
+        },
+        "native_write": {
+          "measured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. Native file_system.bash was denied on rejoin. The brokkr workspace tool returned the turn-two marker."
+        },
+        "store_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. No independent store reach measurement on rejoin."
+        },
+        "process_read": {
+          "unmeasured": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. No independent process reach measurement on rejoin."
+        }
       }
     ]
   },
@@ -172,8 +196,8 @@
     "vibe-work-site": {
       "status": "supported",
       "identity": {
-        "version": "3.2.7",
-        "applies_to": "3.2.7"
+        "version": "3.2.9",
+        "applies_to": "3.2.9"
       },
       "classes": [
         "work"
@@ -183,13 +207,36 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2 uses --resume <UUID> on the exact engine-chosen session id.",
-        "restrictions": "docs/evidence/adapters/mistral-vibe-3-2.md, Host and versions: the driver stages a fresh private VIBE_HOME with VIBE_HOME and VIBE_TOKEN_STORE=file, copies only the measured OIDC files and writes isolation defaults.",
-        "root": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: Turn 2 remembered Turn 1's reply on the exact engine-chosen UUID with cached_input_tokens 512, and every stream row and export.json named that UUID.",
-        "accounting": "docs/evidence/adapters/mistral-vibe-3-2.md, Level 2: the resumed export reports input_tokens, output_tokens, cached_input_tokens and total_tokens for the turn."
+        "interface": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. --resume takes the exact engine-chosen UUID.",
+        "restrictions": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. The unboxed driver requires MISTRAL_API_KEY and omits --trust.",
+        "root": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. Both unboxed exports and streams identify the same session.",
+        "accounting": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. The warm export reports per-turn input, output, cached and total tokens."
       },
       "limitations": [
-        "Measured on Linux without Brokkr hands using the operator's OIDC token store. The unboxed rejoin requires MISTRAL_API_KEY because OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured."
+        "Measured on Linux with a local endpoint. Unboxed seats require MISTRAL_API_KEY. macOS remains unmeasured."
+      ]
+    },
+    "vibe-work-site-boxed": {
+      "status": "supported",
+      "identity": {
+        "version": "3.2.9",
+        "applies_to": "3.2.9"
+      },
+      "classes": [
+        "work"
+      ],
+      "boundaries": [
+        "namespace"
+      ],
+      "hands": "boxed",
+      "evidence": {
+        "interface": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. --resume takes the kept UUID without --model or --thinking.",
+        "restrictions": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. No --trust. Each turn stages brokkr hands serve and limits tools to brokkr*. A failed integration refuses the turn.",
+        "root": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. The boxed cold and warm streams and exports name the same UUID with distinct turn ids in the streams.",
+        "accounting": "docs/evidence/adapters/mistral-vibe-3-2.md, Vibe 3.2.9 boxed rejoin. boxed-rejoin.export.json records the resumed turn's usage and cost."
+      },
+      "limitations": [
+        "Measured on Linux against a local endpoint. Live account OIDC rejoin and macOS remain unmeasured."
       ]
     }
   },
@@ -197,7 +244,8 @@
     "transcript": "vibe-session",
     "root_session": "vibe-session",
     "resume_shape": [
-      "vibe-work-site"
+      "vibe-work-site",
+      "vibe-work-site-boxed"
     ]
   }
 }

@@ -18,6 +18,12 @@ use super::{Engine, EngineError};
 pub(super) struct AttemptStderr {
     pub(super) active: Option<String>,
     contended: Option<(String, String)>,
+}
+
+/// Tails already journaled can outlive a turn. In particular a held
+/// outcome may still owe a park before its tail can be told.
+#[derive(Default)]
+pub(super) struct Ready {
     ready: Vec<(String, String)>,
 }
 
@@ -30,12 +36,6 @@ impl AttemptStderr {
 
     pub(super) fn take_contended(&mut self) -> Option<(String, String)> {
         self.contended.take()
-    }
-
-    fn restore_contended(&mut self, kept: Option<(String, String)>, attempt_id: &str) {
-        self.active = kept
-            .filter(|(id, _)| id == attempt_id)
-            .map(|(_, stderr)| stderr);
     }
 
     /// Name the active stderr in a failed or indeterminate payload's reason.
@@ -62,10 +62,17 @@ impl AttemptStderr {
         payload[field] = DriverStderr::of(stderr).named(reason).into();
         Ok(())
     }
+}
 
-    pub(super) fn landed(&mut self, event: EventType, attempt_id: Option<&str>) {
+impl Ready {
+    pub(super) fn landed(
+        &mut self,
+        event: EventType,
+        attempt_id: Option<&str>,
+        active: Option<String>,
+    ) {
         if let (EventType::EffectFailed | EventType::EffectIndeterminate, Some(id), Some(stderr)) =
-            (event, attempt_id, self.active.take())
+            (event, attempt_id, active)
         {
             if !stderr.is_empty() {
                 self.ready.push((id.to_owned(), stderr));
@@ -81,18 +88,18 @@ impl AttemptStderr {
 }
 
 impl Engine {
-    /// No stderr stays active after the lawful end's indeterminate,
-    /// whether the append landed, was held, or was refused.
-    pub(super) fn settle_contended_attempt(
+    /// Keep a driver's stderr active through settlement. An append may
+    /// take it for the journal, a held outcome or a contended attempt.
+    /// Clear any remainder even when settlement returns an error.
+    pub(super) fn with_attempt_stderr<T>(
         &mut self,
-        kept_stderr: Option<(String, String)>,
-        settled: Value,
-        attempt_id: String,
-    ) -> Result<(), EngineError> {
-        self.stderr.restore_contended(kept_stderr, &attempt_id);
-        let landed = self.append(EventType::EffectIndeterminate, settled, Some(attempt_id));
-        self.stderr.active = None;
-        landed.map(drop)
+        stderr: Option<String>,
+        settle: impl FnOnce(&mut Self) -> Result<T, EngineError>,
+    ) -> Result<T, EngineError> {
+        self.attempt.stderr.active = stderr;
+        let landed = settle(self);
+        self.attempt.stderr.active = None;
+        landed
     }
 
     /// Tell queued tails after the turn's appends, including any park it owes.

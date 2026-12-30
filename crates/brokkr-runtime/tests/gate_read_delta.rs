@@ -702,7 +702,7 @@ impl SeedDeltaFixture {
         resumed_store
             .import_run(
                 &self.ndjson_through_req2,
-                &self.manifest,
+                &serde_json::from_value(self.manifest.clone()).unwrap(),
                 Path::new("seed.ndjson"),
             )
             .unwrap();

@@ -18,8 +18,8 @@ impl Engine {
         attempt_id: &str,
         reason: &str,
     ) -> Result<(), EngineError> {
-        self.spans.abandon();
-        self.active_gate_read = None;
+        self.attempt.spans.abandon();
+        self.attempt.active_gate_read = None;
         let payload = payloads::effect_indeterminate(effect_id, attempt_id, reason);
         self.append(
             EventType::EffectIndeterminate,
@@ -58,7 +58,7 @@ impl Engine {
     }
 
     pub(in crate::engine) fn observe_active_gate_read_cleanliness(&mut self) {
-        if let Some(active) = &mut self.active_gate_read {
+        if let Some(active) = &mut self.attempt.active_gate_read {
             let trust = super::GitTrust::for_bundle(&self.bundle);
             let clean = super::worktree_clean(&self.repo, trust);
             active.worktree_dirty |= clean != Ok(true);
@@ -70,13 +70,13 @@ impl Engine {
         &self,
         span: heads::Span,
     ) -> Result<(), GateReadDispatchRefusal> {
-        let Some(active) = &self.active_gate_read else {
+        let Some(active) = &self.attempt.active_gate_read else {
             return Ok(());
         };
         let Some(planned) = active.planned_delta_head.as_deref() else {
             return Ok(());
         };
-        if let Some(armed) = self.spans.start_head(span) {
+        if let Some(armed) = self.attempt.spans.start_head(span) {
             if armed != Some(planned) {
                 return Err(GateReadDispatchRefusal::ArmedHeadMoved {
                     planned: planned.to_string(),

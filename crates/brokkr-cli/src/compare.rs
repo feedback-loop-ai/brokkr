@@ -54,18 +54,26 @@ pub(crate) fn costs_at(store: &Store, run: String, opened: &Opened) -> Result<Co
             // tail is kept and shown and never costed (decision 0108
             // ruling 4).
             let events = store.load(&run)?;
-            let state = fold(&events).ok();
-            seat_costs(&applied_events(events, state.as_ref()))
+            return Ok(stream_costs(run, events));
         }
     };
+    Ok(report_for(run, (report, total)))
+}
+
+pub(crate) fn stream_costs(run: String, events: Vec<EventEnvelope>) -> Costs {
+    let state = fold(&events).ok();
+    report_for(run, seat_costs(&applied_events(events, state.as_ref())))
+}
+
+fn report_for(run: String, (report, total): (BTreeMap<String, SeatCost>, f64)) -> Costs {
     let credits = run_credits(&report);
-    Ok(Costs {
+    Costs {
         credits_by_model: credits.by_model,
         run_id: run,
         seats: json!(report),
         total_cost_usd: priced(total),
         total_credits: credits.total,
-    })
+    }
 }
 
 // Every document below declares its fields in byte order, the order its
@@ -187,6 +195,10 @@ fn kept(store: &Store, run_id: &str) -> Result<Read> {
     let events = store
         .load(run_id)
         .context(format!("loading run '{run_id}'"))?;
+    from_events(run_id, events)
+}
+
+fn from_events(run_id: &str, events: Vec<EventEnvelope>) -> Result<Read> {
     let state = fold(&events).context(format!("folding run '{run_id}'"))?;
     // The figures read the applied events: a repaired tail is kept and
     // shown and is never costed, resolved or walked (decision 0108
@@ -265,6 +277,10 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
         None => kept(store, run_id)?,
     };
 
+    Ok(facts(read, manifest))
+}
+
+fn facts(read: Read, manifest: Value) -> RunFacts {
     let feature = read
         .trail
         .first()
@@ -307,12 +323,12 @@ fn run_facts_at(store: &Store, run_id: &str, opened: &Opened) -> Result<RunFacts
         total_credits: credits.total,
     };
     let recipe = RecipeIdentity::of_manifest(&manifest);
-    Ok(RunFacts {
+    RunFacts {
         summary,
         recipe,
         attempts,
         resolution,
-    })
+    }
 }
 
 /// What `trail` holds of a run's decisions and attempts: its decision
@@ -365,6 +381,25 @@ pub(crate) fn compare(run_a: &str, run_b: &str, db: &Path) -> Result<()> {
     let run_b = &crate::selector::resolve_run(&store, run_b)?;
     let a = run_facts(&store, run_a)?;
     let b = run_facts(&store, run_b)?;
+    print_comparison(run_a, a, run_b, b)
+}
+
+pub(crate) fn compare_port(
+    port: &crate::store_target::read::PortReader,
+    [a, b]: [&str; 2],
+) -> Result<()> {
+    let read = |requested: &str| -> Result<_> {
+        let (id, events) = port.selected(requested)?;
+        let manifest = port.manifest(&id)?;
+        let facts = facts(from_events(&id, events)?, manifest);
+        Ok((id, facts))
+    };
+    let (id_a, a) = read(a)?;
+    let (id_b, b) = read(b)?;
+    print_comparison(&id_a, a, &id_b, b)
+}
+
+fn print_comparison(run_a: &str, a: RunFacts, run_b: &str, b: RunFacts) -> Result<()> {
     println!(
         "{}",
         serde_json::to_string_pretty(&document(run_a, a, run_b, b))?

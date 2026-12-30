@@ -28,6 +28,8 @@ mod init;
 mod ledger;
 mod local_transcript;
 mod muninn;
+#[cfg(test)]
+mod quarantine;
 mod realms;
 mod recipes;
 mod render;
@@ -36,10 +38,21 @@ mod run_view;
 mod selector;
 mod store_target;
 pub(crate) use store_target::journal::{open_journal, Access};
+mod transcript;
+#[cfg(test)]
+use transcript::select_transcript_turn;
+use transcript::{transcript_command, transcript_document};
 mod tui;
 mod tui_read;
 mod ui;
 mod verbs;
+mod watch;
+#[cfg(test)]
+use watch::definitive_watch_error;
+#[cfg(test)]
+use watch::write_frame;
+pub(crate) use watch::WATCH_TRANSIENT_FRAMES;
+use watch::{watch_loop, WatchFrames};
 // Test seams, hidden from documentation and outside the CLI's supported
 // surface: the renderers the binary serves, for 11.2's cross-surface proof,
 // and the TUI frames and listing #342's CPU budget and decision 0089's
@@ -69,7 +82,8 @@ use brokkr_core::fold::RunState;
 use brokkr_runtime::realms::{Hearth, World, WorldError};
 use brokkr_runtime::{DriveEnd, EngineError};
 use brokkr_store::Store;
-use brokkr_view::transcript::{TranscriptRead, Unavailable};
+#[cfg(test)]
+use brokkr_view::transcript::TranscriptRead;
 use clap::{Parser, Subcommand};
 use cli_args::*;
 use exit::Exit;
@@ -85,7 +99,7 @@ struct Cli {
 /// by: the dispatcher matches this, and each verb's help is the tree's.
 enum Cmd {
     Init(InitArgs),
-    Costs(CostsArgs),
+    Costs(RunReadArgs),
     Ledger(LedgerArgs),
     Anchor(AnchorArgs),
     KeepRefs {
@@ -110,7 +124,7 @@ enum Cmd {
     Transcript(TranscriptArgs),
     Seats(SeatsArgs),
     Watch(WatchArgs),
-    Replay(ReplayArgs),
+    Replay(RunReadArgs),
     Export(ExportArgs),
     Evidence {
         command: verbs::evidence::EvidenceCmd,
@@ -251,24 +265,58 @@ fn summarize(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> Value {
     json!(brokkr_view::summary(state, events))
 }
 
-/// Drive a started run to its ending. The start first reaps the scratch
-/// trees of hands sessions whose owners died, in the engine's temporary
-/// directory and the run state's protected root (`hands::reap_at_start`), says each on stderr,
-/// through the same safe renderer as every other operator-facing line —
-/// a hostile tree name must not reach the terminal as written (#468) —
-/// journaling nothing (#415). Then the conclusion's anchor and keep-ref
-/// gaps on stderr, and the summary `finish` prints. `drive` drives it:
-/// alone, or beside the run view (#508).
+/// Publish before the view holds its final frame. Defer all diagnostics,
+/// including a publication failure, until the terminal is restored.
+struct Settled {
+    end: DriveEnd,
+    signed: Result<Option<(Vec<brokkr_core::EventEnvelope>, verbs::receipt::Published)>>,
+}
+
+impl Settled {
+    fn finish(self, engine: &brokkr_runtime::Engine) -> Result<ExitCode> {
+        for gap in &self.end.gaps {
+            eprintln!("{gap}");
+        }
+        let state = &self.end.state;
+        let events = if let Some((events, published)) = self.signed? {
+            if let Some(path) = published.reportable_path() {
+                eprintln!(
+                    "signed journal: {}",
+                    render::Safe::new(&path.to_string_lossy()).as_str()
+                );
+            }
+            events
+        } else {
+            engine.store.load(&state.run_id)?
+        };
+        Ok(finish(state, &events))
+    }
+}
+
 fn drive_to_end(
     engine: &mut brokkr_runtime::Engine,
+    signer: Option<verbs::receipt::Signer>,
     drive: impl FnOnce(&mut brokkr_runtime::Engine) -> Result<DriveEnd, EngineError>,
 ) -> Result<ExitCode> {
     hands::reap_at_start(engine.keyed().as_ref());
     let end = drive(engine)?;
-    for gap in &end.gaps {
-        eprintln!("{gap}");
-    }
-    Ok(finish(&end.state, &engine.store.load(&end.state.run_id)?))
+    settle(engine, end, signer).finish(engine)
+}
+
+fn settle(
+    engine: &brokkr_runtime::Engine,
+    end: DriveEnd,
+    signer: Option<verbs::receipt::Signer>,
+) -> Settled {
+    let signed = signer
+        .map(|signer| {
+            let mut events = engine.store.load(&end.state.run_id)?;
+            let published = signer.publish_for_report(&end.state, &events)?;
+            events.truncate(end.state.seq as usize);
+            Ok((events, published))
+        })
+        .transpose();
+    Settled { end, signed }
 }
 
 fn finish(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> ExitCode {
@@ -300,101 +348,6 @@ fn format_rfc3339_fixed(at: time::OffsetDateTime) -> String {
         utc.second(),
         utc.nanosecond(),
     )
-}
-
-/// One `watch` frame: clear-and-home on a tty, an appended timestamped
-/// frame otherwise so pipes and CI logs read as a timeline. The redraw
-/// is unconditional — the alternative needs `LINES`, which is usually
-/// unset, so a height gate would mean never redrawing at all. A frame
-/// taller than the terminal shows its tail.
-fn write_frame(
-    out: &mut dyn std::io::Write,
-    frame: &str,
-    is_tty: bool,
-    clock: &mut dyn FnMut() -> String,
-) -> Result<()> {
-    // Every frame ends in a newline and `Stdout` is line-buffered, so
-    // there is nothing here for an explicit flush to do.
-    if is_tty {
-        write!(out, "\x1b[2J\x1b[H{frame}")?;
-    } else {
-        write!(out, "── {} ──\n{frame}", clock())?;
-    }
-    Ok(())
-}
-
-/// A transient store error (SQLITE_BUSY while a `brokkr run` holds the
-/// write lock) is a frame that says so, not an exit. A persistent one
-/// exits nonzero.
-pub(crate) const WATCH_TRANSIENT_FRAMES: usize = 5;
-
-/// Poll the journal head and redraw when it moves, comparing **both**
-/// seq and hash: a rewritten journal at equal seq is the tamper case
-/// `anchor` exists for, and `watch` should redraw rather than sit blind.
-#[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
-fn watch_loop(
-    db: &std::path::Path,
-    run: &str,
-    interval_ms: u64,
-    is_tty: bool,
-    style: &render::Style,
-    out: &mut dyn std::io::Write,
-    clock: &mut dyn FnMut() -> String,
-    sleep: &mut dyn FnMut(u64),
-    max_iterations: usize,
-) -> Result<ExitCode> {
-    let mut last: Option<(u64, String)> = None;
-    let mut failures = 0usize;
-    for iteration in 0..max_iterations {
-        if iteration > 0 {
-            sleep(interval_ms.max(100));
-        }
-        // Every poll is a look at a journal a live `brokkr run` may be
-        // writing: it never takes the write path (#375).
-        let head =
-            open_journal(db, Access::Read).and_then(|store| Ok((store.head_hash(run)?, store)));
-        match head {
-            Ok((head, store)) => {
-                failures = 0;
-                if last.as_ref() != Some(&head) {
-                    last = Some(head);
-                    let now = crate::now_rfc3339();
-                    let read = run_pages::viewed(&store, run, run_pages::Shows::Frame, &now)?;
-                    let (view, state) = (read.view, read.folded.ok());
-                    let frame = render::inspect(&view, None, false, &now, style);
-                    write_frame(out, &frame, is_tty, clock)?;
-                    // A park admits no further events until a human acts,
-                    // so "keep watching" is an unbounded CI hang. The park
-                    // reason printed first is the frame's own header.
-                    if let Some(exit) =
-                        Exit::of_settled(state.map(|state| state.run.status()).as_ref())
-                    {
-                        return Ok(exit.into());
-                    }
-                }
-            }
-            // Damage is no poll's accident, so it is refused at once (#1000).
-            Err(error)
-                if matches!(
-                    error.downcast_ref(),
-                    Some(brokkr_store::StoreError::Damaged { .. })
-                ) =>
-            {
-                return Err(error)
-            }
-            Err(error) => {
-                failures += 1;
-                let frame = format!("the journal is not readable right now: {error}\n");
-                write_frame(out, &frame, is_tty, clock)?;
-                anyhow::ensure!(
-                    failures < WATCH_TRANSIENT_FRAMES,
-                    "giving up on {} after {failures} unreadable polls: {error}",
-                    db.display()
-                );
-            }
-        }
-    }
-    Ok(Exit::Running.into())
 }
 
 /// `--run` for the reading and releasing verbs. Keep-refs outlive
@@ -723,161 +676,6 @@ fn run(cli: Cli) -> Result<ExitCode> {
         None,
         run_tui,
     )
-}
-
-/// An exact participant key wins; otherwise an exact label selects only
-/// when unique. Prefixes and fuzzy labels never match, and an ambiguous
-/// label names every matching key so the operator can choose.
-fn select_transcript_participant<'a>(
-    participants: &'a [brokkr_view::Participant],
-    seat: &str,
-) -> Result<&'a brokkr_view::Participant> {
-    if let Some(exact) = participants.iter().find(|part| part.key == seat) {
-        return Ok(exact);
-    }
-    let matched: Vec<&brokkr_view::Participant> = participants
-        .iter()
-        .filter(|part| part.label == seat)
-        .collect();
-    match matched.as_slice() {
-        [only] => Ok(only),
-        [] => Err(anyhow::anyhow!(
-            "no participant key or label {} in this run",
-            render::Safe::new(seat).as_str()
-        )),
-        many => {
-            // Every candidate key is sanitized, not only the requested
-            // label: a provider-recorded key can carry terminal controls.
-            let keys: Vec<String> = many
-                .iter()
-                .map(|part| render::Safe::new(&part.key).as_str().to_string())
-                .collect();
-            Err(anyhow::anyhow!(
-                "participant label {} is ambiguous; choose one of: {}",
-                render::Safe::new(seat).as_str(),
-                keys.join(", ")
-            ))
-        }
-    }
-}
-
-/// Apply `--turn` only after every cap, diagnostic and refusal: a
-/// retained index keeps its original turn and the whole read's metadata;
-/// an index beyond the prefix becomes `turn-not-retained` unless the read
-/// already refused for a stronger reason.
-fn select_transcript_turn(read: TranscriptRead, turn: Option<u64>) -> TranscriptRead {
-    let Some(index) = turn else {
-        return read;
-    };
-    if !read.is_readable() {
-        return read;
-    }
-    // Compare and index in the recorded width: a u64-to-usize narrowing
-    // could wrap on a 32-bit target and select an unrelated retained turn.
-    if index >= 1 && index <= read.turns.len() as u64 {
-        let position = (index - 1) as usize;
-        let mut selected = read;
-        selected.turns = vec![selected.turns[position].clone()];
-        return selected;
-    }
-    let explanation = if read.truncated {
-        "the requested turn is outside the retained prefix; the bounded read does not establish whether it exists later"
-    } else {
-        "the requested turn is beyond the retained projection"
-    };
-    TranscriptRead::refused(
-        read.reference.clone(),
-        read.legacy,
-        Unavailable::TurnNotRetained,
-        explanation,
-        read.path.clone(),
-        read.truncated,
-        read.skipped_lines,
-        read.unrecognized_records,
-        read.full_session.clone(),
-    )
-}
-
-/// The complete `brokkr.transcript/v1` document, every member present
-/// even when null or empty, serialized from the shared result alone: the
-/// bytes `brokkr runs transcript --json` prints and the browser's transcript
-/// route serves (#352).
-fn transcript_document(run: &str, seat: &str, read: &TranscriptRead, turn: Option<u64>) -> String {
-    let document = json_document::TranscriptDocument::new(run, seat, read, turn);
-    serde_json::to_string_pretty(&document).expect("a JSON value serializes")
-}
-
-/// `brokkr runs transcript`: resolve the run read-only, select exactly one
-/// participant, run the shared local derivation and render it. Nothing
-/// is launched, written or resumed.
-fn transcript_command(
-    workspace: &std::path::Path,
-    realms: Option<PathBuf>,
-    db: Option<PathBuf>,
-    run: String,
-    seat: String,
-    turn: Option<u64>,
-    json: bool,
-) -> Result<ExitCode> {
-    let hearths = hearths_of(workspace, realms, db)?;
-    // Consult every distinct existing hearth read-only and apply the one
-    // established exact/prefix/`latest` rule; a read never opens a journal
-    // read-write, even when `--db` names a sole hearth.
-    let (hearth, run) = resolve_in_hearths(&hearths, run)?;
-    let store = Store::open_read_only(&hearths[hearth].journal)?;
-    let now = crate::now_rfc3339();
-    let participants = run_pages::participants(&store, &run, &now)??;
-    let participant = select_transcript_participant(&participants, &seat)?;
-    // Only the subject's reference, provenance and legacy id reach the
-    // reader; the hearth index keeps it the console's shape.
-    let subject = brokkr_view::Subject::of(hearth, None, run.clone(), participant);
-    let pinned = local_transcript::pinned_store(&store, &run);
-    let read = local_transcript::read_local_masked(
-        &subject,
-        local_projects_home().as_deref(),
-        pinned.as_ref().map(Option::as_deref),
-        &hearths[hearth].journal,
-    );
-    let read = select_transcript_turn(read, turn);
-    if json {
-        println!(
-            "{}",
-            transcript_document(&run, &participant.key, &read, turn)
-        );
-    }
-    match read.unavailable {
-        None => {
-            if !json {
-                print!(
-                    "{}",
-                    render::transcript(
-                        &run,
-                        &participant.key,
-                        &read,
-                        turn,
-                        &render::Style::detect()
-                    )
-                );
-            }
-            Ok(Exit::Completed.into())
-        }
-        Some(reason) => {
-            // The refusal explanation and notices reach stderr in both
-            // modes: JSON still carries the document on stdout, and the
-            // operator still needs the sanitized reason.
-            let explanation = read.explanation.clone().unwrap_or_default();
-            let mut line = brokkr_view::transcript::status_line(
-                reason,
-                render::Safe::new(&explanation).as_str(),
-            );
-            for notice in local_transcript::further_notices(&read) {
-                line.push_str("; ");
-                line.push_str(render::Safe::new(notice).as_str());
-            }
-            eprintln!("{line}");
-            Ok(Exit::Failed.into())
-        }
-    }
 }
 
 /// What an invocation resolved before it opens anything: the world it
@@ -1214,7 +1012,7 @@ fn run_with(
         Cmd::Anchor(args) => exchange::anchor(workspace, args),
         Cmd::KeepRefs { command } => keep_refs(workspace, command),
         Cmd::Ui(args) => readouts::ui(workspace, args, serve_ui),
-        Cmd::Tui(args) => readouts::tui(workspace, args, run_tui),
+        Cmd::Tui(args) => readouts::tui(workspace, args, run_tui, &run_view::PRODUCTION),
         Cmd::Doctor(args) => setup::doctor(args),
         Cmd::Serve(args) => verbs::serve::serve(args),
         Cmd::Compile(args) => setup::compile(workspace, args),
@@ -1225,14 +1023,7 @@ fn run_with(
         Cmd::Operator(args) => delivery::operator(workspace, *args),
         Cmd::Queue { command } => queue::queue(workspace, command),
         Cmd::Inspect(args) => readouts::inspect(workspace, args, &mut std::io::stdout()),
-        Cmd::Transcript(TranscriptArgs {
-            run,
-            seat,
-            turn,
-            json,
-            realms,
-            db,
-        }) => transcript_command(workspace, realms, db, run, seat, turn, json),
+        Cmd::Transcript(args) => transcript_command(workspace, args),
         Cmd::Seats(args) => readouts::seats(workspace, args, &mut std::io::stdout()),
         Cmd::Watch(args) => readouts::watch(
             workspace,

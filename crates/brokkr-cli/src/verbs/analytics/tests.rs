@@ -597,7 +597,9 @@ fn plant(store: &mut brokkr_store::Store, run_id: &str, steps: &Steps) {
         ndjson.push('\n');
     }
     let origin = std::path::PathBuf::from(format!("{run_id}.ndjson"));
-    store.import_run(&ndjson, &json!({}), &origin).unwrap();
+    store
+        .import_run(&ndjson, &Default::default(), &origin)
+        .unwrap();
 }
 
 /// A stopped run whose first event — the `runs.created_at` an import keeps

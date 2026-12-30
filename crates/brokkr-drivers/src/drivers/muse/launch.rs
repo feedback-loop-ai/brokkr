@@ -17,12 +17,12 @@ use rustix::fs::{
 use rustix::io::Errno;
 
 use super::gate::{self, Grant, GRANTS_FLAG};
+use super::msp::Server;
 use super::{EFFORT_FLAG, MODEL_FLAG};
 use crate::adapter_data::{MUSE_BINARY_FLAG, MUSE_LOCK_DEADLINE};
 use crate::adapters;
 use crate::adapters::mcp::{self, Edge, McpRefusal};
 use crate::drivers::{ArgvBuilder, LaunchContext};
-use crate::native_controls::SealedServers;
 use crate::overrides::{self, Override, OverrideError};
 
 mod cleanup;
@@ -41,8 +41,6 @@ pub(super) enum Error {
     Options(String),
     #[error("muse shell grant is not a literal program or prefix: {0}")]
     Grant(String),
-    #[error("muse level 1 requires an unboxed seat without MCP servers")]
-    Boxed,
     #[error("muse launch refused: login credential {0} is unavailable; run muse login")]
     Credential(PathBuf),
     #[error("muse launch refused: the operator's HOME is unusable ({0})")]
@@ -74,8 +72,10 @@ pub(crate) struct Plan {
     pub(super) home: StagedHome,
     staged: StagedFiles,
     pub(super) grants: Vec<Grant>,
+    pub(super) resume_isolated: bool,
     lock: PathBuf,
-    deadline: Option<Instant>,
+    pub(super) server: Option<Server>,
+    pub(super) deadline: Option<Instant>,
 }
 
 #[derive(Debug)]
@@ -118,6 +118,17 @@ pub(super) struct StagedHome {
 impl StagedHome {
     pub(super) fn path(&self) -> &Path {
         &self.path
+    }
+
+    fn stage_dir(
+        &mut self,
+        parent: BorrowedFd<'_>,
+        name: &str,
+        rel: &[&str],
+    ) -> std::io::Result<(OwnedFd, Stat)> {
+        let (fd, stat) = create_stage_dir(parent, name, Mode::RWXU)?;
+        self.managed.record_dir(rel, fd.as_fd(), stat)?;
+        Ok((fd, stat))
     }
 }
 
@@ -163,39 +174,55 @@ impl Pin {
 impl Plan {
     pub(super) fn build(ctx: &LaunchContext<'_>) -> Result<Self, Error> {
         let pin = Pin::read(ctx)?;
-        let grants = composition(ctx)?;
+        let (grants, resume_isolated, server) = composition(ctx)?;
         let home = operator_home(std::env::var_os("HOME"))?;
-        Self::stage_with(
+        let mut plan = Self::stage_with(
             ctx,
             pin,
             grants,
+            server,
             &home,
             &std::env::current_exe()?,
             &|name| std::env::var_os(name),
-        )
+        )?;
+        plan.resume_isolated = resume_isolated;
+        Ok(plan)
     }
 
     pub(super) fn stage_with(
         ctx: &LaunchContext<'_>,
         pin: Pin,
         grants: Vec<Grant>,
+        server: Option<Server>,
         operator: &Path,
         brokkr: &Path,
         read_env: &dyn Fn(&str) -> Option<OsString>,
     ) -> Result<Self, Error> {
         let (canonical_auth, lock) = resolve_credential(operator)?;
-        let (workdir, mut home) = open_stage_home(Path::new(ctx.workdir), ctx.input)?;
-        let env = environment(home.path(), read_env);
-        let (prompt, staged) = stage_home(&mut home, &canonical_auth, brokkr, &grants, ctx.prompt)?;
-        let argv = exec_argv(ctx.bin, &pin, path_text(&prompt)?);
+        let (workdir, mut home) = if server.is_some() {
+            let workdir = Path::new(ctx.workdir).canonicalize()?;
+            let parent = host_temp_parent(&workdir, ctx.input)?;
+            (workdir, create_stage(parent)?)
+        } else {
+            open_stage_home(Path::new(ctx.workdir), ctx.input)?
+        };
+        let mut env = environment(home.path(), read_env);
+        let hook = server.is_none().then_some(brokkr);
+        let (prompt, staged) = stage_home(&mut home, &canonical_auth, hook, &grants, ctx.prompt)?;
+        let argv = match &server {
+            Some(_) => super::msp::launch(ctx.bin, &pin, &mut env),
+            None => exec_argv(ctx.bin, &pin, path_text(&prompt)?),
+        };
         Ok(Self {
             pin,
             workdir,
             home,
             staged,
+            server,
             env,
             argv,
             grants,
+            resume_isolated: false,
             lock,
             deadline: ctx
                 .input
@@ -325,37 +352,45 @@ fn create_stage_file(parent: BorrowedFd<'_>, name: &str, body: &[u8]) -> std::io
     Ok(fstat(&file)?)
 }
 
+fn stage_settings_bytes(
+    brokkr: Option<&Path>,
+    log: &Path,
+    grants: &[Grant],
+) -> std::io::Result<Vec<u8>> {
+    let settings = match brokkr {
+        Some(bin) => gate::settings(path_text(bin)?, path_text(log)?, grants),
+        None => serde_json::json!({"schema_version": 1}),
+    };
+    Ok(settings.to_string().into_bytes())
+}
+
 fn stage_home(
     home: &mut StagedHome,
     canonical_auth: &Path,
-    brokkr: &Path,
+    brokkr: Option<&Path>,
     grants: &[Grant],
     prompt_body: &str,
 ) -> std::io::Result<(PathBuf, StagedFiles)> {
     let home_path = home.path().to_path_buf();
     let stage_fd = home.stage_fd.as_fd().try_clone_to_owned()?;
-    let (dot_config_fd, dot_config) = create_stage_dir(stage_fd.as_fd(), ".config", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".config"], dot_config_fd.as_fd(), dot_config)?;
-    let (muse_cfg_fd, muse_cfg) = create_stage_dir(dot_config_fd.as_fd(), "muse", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".config", "muse"], muse_cfg_fd.as_fd(), muse_cfg)?;
-    let xdg = stage_xdg_dirs(stage_fd.as_fd(), home)?;
+    let fd = stage_fd.as_fd();
+    let (dot_config_fd, dot_config) = home.stage_dir(fd, ".config", &[".config"])?;
+    let cfg_fd = dot_config_fd.as_fd();
+    let (muse_cfg_fd, muse_cfg) = home.stage_dir(cfg_fd, "muse", &[".config", "muse"])?;
+    let xdg = stage_xdg_dirs(fd, home)?;
     symlinkat(canonical_auth, &muse_cfg_fd, "auth.json")?;
     let auth_link = statat(&muse_cfg_fd, "auth.json", AtFlags::SYMLINK_NOFOLLOW)?;
     home.managed
         .record_file(&[".config", "muse"], "auth.json", auth_link);
-    let decisions = create_stage_file(stage_fd.as_fd(), "decisions.jsonl", b"")?;
+    let decisions = create_stage_file(fd, "decisions.jsonl", b"")?;
     home.managed.record_file(&[], "decisions.jsonl", decisions);
     let log = home_path.join("decisions.jsonl");
-    let settings_bytes = gate::settings(path_text(brokkr)?, path_text(&log)?, grants)
-        .to_string()
-        .into_bytes();
+    let settings_bytes = stage_settings_bytes(brokkr, &log, grants)?;
     let settings = create_stage_file(muse_cfg_fd.as_fd(), "settings.json", &settings_bytes)?;
     home.managed
         .record_file(&[".config", "muse"], "settings.json", settings);
     let prompt_bytes = prompt_body.as_bytes().to_vec();
-    let prompt = create_stage_file(stage_fd.as_fd(), "prompt", &prompt_bytes)?;
+    let prompt = create_stage_file(fd, "prompt", &prompt_bytes)?;
     home.managed.record_file(&[], "prompt", prompt);
     Ok((
         home_path.join("prompt"),
@@ -374,23 +409,13 @@ fn stage_home(
 }
 
 fn stage_xdg_dirs(stage_fd: BorrowedFd<'_>, home: &mut StagedHome) -> std::io::Result<StagedXdg> {
-    let (dot_local_fd, dot_local) = create_stage_dir(stage_fd, ".local", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".local"], dot_local_fd.as_fd(), dot_local)?;
-    let (xdg_data_fd, xdg_data) = create_stage_dir(dot_local_fd.as_fd(), "share", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".local", "share"], xdg_data_fd.as_fd(), xdg_data)?;
-    let (xdg_state_fd, xdg_state) = create_stage_dir(dot_local_fd.as_fd(), "state", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".local", "state"], xdg_state_fd.as_fd(), xdg_state)?;
-    let (xdg_cache_fd, xdg_cache) = create_stage_dir(stage_fd, ".cache", Mode::RWXU)?;
-    home.managed
-        .record_dir(&[".cache"], xdg_cache_fd.as_fd(), xdg_cache)?;
-    let (tmp_fd, tmp) = create_stage_dir(stage_fd, "tmp", Mode::RWXU)?;
-    home.managed.record_dir(&["tmp"], tmp_fd.as_fd(), tmp)?;
-    let (runtime_fd, runtime) = create_stage_dir(stage_fd, "runtime", Mode::RWXU)?;
-    home.managed
-        .record_dir(&["runtime"], runtime_fd.as_fd(), runtime)?;
+    let (dot_local_fd, dot_local) = home.stage_dir(stage_fd, ".local", &[".local"])?;
+    let local_fd = dot_local_fd.as_fd();
+    let (_, xdg_data) = home.stage_dir(local_fd, "share", &[".local", "share"])?;
+    let (_, xdg_state) = home.stage_dir(local_fd, "state", &[".local", "state"])?;
+    let (_, xdg_cache) = home.stage_dir(stage_fd, ".cache", &[".cache"])?;
+    let (_, tmp) = home.stage_dir(stage_fd, "tmp", &["tmp"])?;
+    let (_, runtime) = home.stage_dir(stage_fd, "runtime", &["runtime"])?;
     Ok(StagedXdg {
         dot_local,
         xdg_data,
@@ -747,30 +772,30 @@ fn lock_with(
     }
 }
 
-fn composition(ctx: &LaunchContext<'_>) -> Result<Vec<Grant>, Error> {
+fn composition(ctx: &LaunchContext<'_>) -> Result<(Vec<Grant>, bool, Option<Server>), Error> {
     let extra = ctx.seat.raw();
     let composed =
         adapters::composed_launch("muse", extra, ctx.input).map_err(Error::Composition)?;
     let edge = Edge::new(ctx.input);
-    if let Some(sealed) = edge.sealed() {
-        let sealed = sealed.as_ref().map_err(|_| McpRefusal::Unreadable)?;
-        if sealed.isolation.servers != SealedServers::Empty {
-            return Err(Error::Boxed);
-        }
-    }
-    mcp::isolated("muse", &edge, extra, ctx.session.is_some())?;
+    let isolation = mcp::isolated("muse", &edge, extra, ctx.session.is_some())?;
     if !composed.managed.is_empty() {
         return Err(Error::Options(composed.managed.join(" ")));
     }
     let (_, options) = binary_option(&ctx.seat.passthrough);
-    match options {
+    let grants = match options {
         [] => Ok(Vec::new()),
         [flag, raw] if flag == GRANTS_FLAG => raw
             .split(',')
             .map(|grant| Grant::parse(grant).ok_or_else(|| Error::Grant(grant.into())))
             .collect(),
         extras => Err(Error::Options(extras.join(" "))),
-    }
+    }?;
+    let server = mcp::boxed_hands("muse", &edge, &isolation, ctx.workdir)?
+        .map(|(command, args)| Server::new(command, args, ctx.prompt));
+    let qualified = super::keep::REJOIN
+        .shape_for(ctx.input)
+        .is_some_and(|shape| isolation.resumes_sealed("muse", shape));
+    Ok((grants, qualified, server))
 }
 
 pub(crate) fn binary(extra: &[String]) -> Result<String, OverrideError> {

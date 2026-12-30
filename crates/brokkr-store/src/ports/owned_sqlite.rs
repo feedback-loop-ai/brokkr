@@ -10,7 +10,10 @@ use serde_json::Value;
 
 use crate::{summary, Cooldown, QueueEntry, Store, StoreError};
 
-use super::sqlite::{apply_envelopes_cached, rebuild_from_cached, rebuild_from_cached_checked};
+use super::sqlite::{
+    apply_envelopes_cached, matching_carried, rebuild_from_cached, rebuild_from_cached_checked,
+    settle_cached,
+};
 use super::sqlite_coord_ops::{
     delegate_sqlite_coordination_common, SqliteCoordOps, SqliteCoordTarget,
 };
@@ -60,6 +63,27 @@ impl OwnedSqlitePorts {
         self.store.carry(carried);
     }
 
+    /// Append a sealed command and its disposition at the deciding head.
+    /// The carried summary and both events commit together (0089 ruling 3).
+    pub fn append_pair_if_head(
+        &mut self,
+        run_id: &str,
+        expected_head: (u64, &str),
+        pair: &[EventEnvelope; 2],
+    ) -> Result<(), StoreError> {
+        let ports = SqlitePorts::new(&self.store);
+        let settled = ports.append_with(run_id, expected_head, pair, |tx| {
+            let cache = self.carried.borrow();
+            let slot = self.store.carried.borrow();
+            let carried = matching_carried(&cache, &slot, run_id, pair);
+            summary::judge(tx, carried, expected_head, pair)
+        })?;
+        settle_cached(&self.store, &self.carried, run_id, settled);
+        #[cfg(any(test, feature = "test-support"))]
+        self.store.binding.appended(run_id, pair.len());
+        Ok(())
+    }
+
     /// Borrow the underlying monolithic SQLite [`Store`].
     pub fn store(&self) -> &Store {
         &self.store
@@ -85,6 +109,10 @@ macro_rules! delegate_owned_event_log {
 }
 
 impl EventLog for OwnedSqlitePorts {
+    fn subscriber(&self) -> Option<super::subscription::Subscribe> {
+        SqlitePorts::new(&self.store).subscriber()
+    }
+
     delegate_owned_event_log!(
         create_run(run_id: &str, manifest: &Value) -> (),
         create_run_with_events(run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> (),
@@ -107,11 +135,19 @@ impl EventLog for OwnedSqlitePorts {
             envelopes: &[EventEnvelope],
         ) -> (),
         import_run_stream(run_id: &str, manifest: &Value, envelopes: &[EventEnvelope]) -> (),
+        adopt_run_stream(
+            run_id: &str,
+            manifest: &crate::ports::AdoptionManifest,
+            envelopes: &[EventEnvelope],
+            arrival: &crate::Arrival,
+        ) -> (),
+        arrival(run_id: &str) -> Option<crate::Arrival>,
         head(run_id: &str) -> (u64, String),
         read_stream(run_id: &str, from_seq: u64) -> Vec<EventEnvelope>,
         manifest(run_id: &str) -> Value,
         run_metadata(run_id: &str) -> Option<RunMetadata>,
         run_claim_lease(run_id: &str) -> Option<String>,
+        run_ids_after(after: &str, limit: std::num::NonZeroU32) -> (Vec<String>, u64),
         list_run_ids() -> Vec<String>,
     );
 }

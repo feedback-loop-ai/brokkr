@@ -1,10 +1,12 @@
-//! Muse Code's provisional, unboxed level-one driver.
+//! Muse Code's provisional exec and boxed MSP driver.
 
 mod calls;
 mod fault;
 mod fold;
 pub(crate) mod gate;
+mod keep;
 mod launch;
+mod msp;
 mod proof;
 mod steps;
 mod wire;
@@ -30,11 +32,23 @@ use fold::Fold;
 pub(crate) use launch::binary;
 use launch::Plan;
 
+pub(crate) fn workspace_tool() -> String {
+    format!("mcp__{}__{}", msp::ENGINE, crate::hands::TOOL_NAME)
+}
+
 pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const EFFORT_FLAG: &str = "--reasoning-effort";
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
+    #[error("muse MSP did not grant sessionMcp or admit exactly the required engine")]
+    Admission,
+    #[error("muse MSP refused or returned an invalid response")]
+    Msp,
+    #[error("muse MSP turn failed or was cancelled")]
+    TurnFailed,
+    #[error("muse MSP attempt deadline expired")]
+    Deadline,
     #[error("muse wrote an unreadable stream row: {0}")]
     Row(RowFault),
     #[error("muse stream does not name one session in the measured schema")]
@@ -94,6 +108,18 @@ enum Error {
     HookFailed(String),
     #[error("muse tool call lacks a matching allow decision: {0}")]
     Unaudited(String),
+    #[error("muse cannot read the declared session kinds")]
+    Declaration,
+    #[error("muse cannot use the supplied kept session address")]
+    Target,
+    #[error(transparent)]
+    Protected(#[from] brokkr_hands::protected::Unprotected),
+    #[error("muse could not open the kept session store: {0}")]
+    Store(#[from] std::io::Error),
+    #[error("muse did not confirm the prior turn")]
+    Continuity,
+    #[error("muse's recorded session address intersects a bound secret")]
+    MaskedAddress,
     #[error(transparent)]
     Conclude(#[from] ConcludeError),
     #[error(transparent)]
@@ -123,6 +149,10 @@ impl HarnessDriver for MuseDriver {
 
     fn provider_name(&self) -> &'static str {
         "muse"
+    }
+
+    fn supports_resume(&self) -> bool {
+        true
     }
 
     fn plan_launch(&self, ctx: &LaunchContext<'_>, _probe: bool) -> Result<Launch, DriverError> {
@@ -179,16 +209,24 @@ fn execute_with(
         hints: Hints::Omit,
         inherit: Some(login.as_fd()),
     };
-    super::version_check::check_launch_version(
+    let version = super::version_check::check_launch_version(
         "muse",
         Some(&target),
         ctx.input,
         run.probe.requested(),
         &bindings,
-        false,
+        !run.probe.requested()
+            && ctx
+                .input
+                .get(brokkr_protocol::adapter_data::KEPT_SESSION_HOME)
+                .is_some(),
     )?;
     verify_stage(plan, &bindings)?;
-    turn(plan, run, &bindings, login.as_fd()).map_err(|error| masked(error, &bindings))
+    let prepared = keep::Prepared::new(plan, ctx, run.probe.requested(), version)
+        .map_err(|error| masked(error, &bindings))?;
+    prepared
+        .run(run, &bindings, login.as_fd())
+        .map_err(|error| masked(error, &bindings))
 }
 
 fn verify_stage(plan: &Plan, bindings: &[secret::BoundSecret]) -> Result<(), DriverError> {
@@ -196,30 +234,45 @@ fn verify_stage(plan: &Plan, bindings: &[secret::BoundSecret]) -> Result<(), Dri
 }
 
 fn turn(
-    plan: &Plan,
+    prepared: &keep::Prepared<'_>,
     run: &mut DriverRun<'_>,
     bindings: &[secret::BoundSecret],
     login: BorrowedFd<'_>,
 ) -> Result<Invocation, Error> {
+    let plan = prepared.plan;
+    if let Some(server) = &plan.server {
+        let evidence = msp::exchange(prepared, server, bindings, login)?;
+        let (receipt, usage) = proof::boxed(prepared, &evidence, bindings, login)?;
+        return finish(
+            prepared,
+            run,
+            bindings,
+            evidence.session,
+            receipt,
+            &usage,
+            &evidence.answer,
+        );
+    }
     let child = spawn_fed_clean(
-        &plan.argv,
+        &prepared.argv,
         "",
         &plan.workdir,
-        &plan.env,
+        &prepared.env,
         bindings,
         Hints::Omit,
         Some(login),
     )?;
-    turn_on(child, plan, run, bindings, login)
+    turn_on(child, prepared, run, bindings, login)
 }
 
 fn turn_on(
     child: FedChild,
-    plan: &Plan,
+    prepared: &keep::Prepared<'_>,
     run: &mut DriverRun<'_>,
     bindings: &[secret::BoundSecret],
     login: BorrowedFd<'_>,
 ) -> Result<Invocation, Error> {
+    let plan = prepared.plan;
     let mut fold = Fold::default();
     let mut fault = None;
     let turn = streamed_lines(
@@ -248,9 +301,23 @@ fn turn_on(
         }
     };
     let session = fold.session.ok_or(Error::Session)?;
+    prepared.check_session(session)?;
     let (expected_steps, usage) = fold.expected_steps()?;
-    let exported = proof::export(plan, session, expected_steps, bindings, login)?;
-    proof::audit(plan, session, &fold, &exported)?;
+    let exported = proof::export(prepared, session, expected_steps, bindings, login)?;
+    let receipt = proof::audit(prepared, session, &fold, &exported)?;
+    finish(prepared, run, bindings, session, receipt, usage, answer)
+}
+
+fn finish(
+    prepared: &keep::Prepared<'_>,
+    run: &mut DriverRun<'_>,
+    bindings: &[secret::BoundSecret],
+    session: uuid::Uuid,
+    receipt: Option<proof::Receipt>,
+    usage: &wire::Totals,
+    answer: &str,
+) -> Result<Invocation, Error> {
+    let plan = prepared.plan;
     let mut session_meta = usage.record();
     session_meta.insert("model".into(), Value::from(plan.pin.model.as_str()));
     session_meta.insert("num_turns".into(), Value::from(1));
@@ -258,14 +325,16 @@ fn turn_on(
         "transcript".into(),
         crate::transcript::Transcript::none().value(),
     );
-    (run.emit)(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
-    Ok(super::success_invocation(
+    let mut invocation = super::success_invocation(
         session_meta,
         String::new(),
         Some(json!({
             "text": secret::mask_projected(&without_ansi(answer), bindings),
         })),
-    ))
+    );
+    prepared.publish(session, receipt, &mut invocation, bindings, run.emit)?;
+    (run.emit)(&Emitted::new(Step::TurnCompleted, json!({"turn": 1})));
+    Ok(invocation)
 }
 
 fn complete_stream(turn: &Turn) -> Result<(), Error> {

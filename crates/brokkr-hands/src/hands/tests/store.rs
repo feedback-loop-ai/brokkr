@@ -1297,3 +1297,153 @@ fn marked(work: &Path, text: &str) {
         std::fs::write(at, text).unwrap();
     }
 }
+
+#[test]
+fn egress_workspace_authenticates_upstream_without_exposing_the_key() {
+    let mut seat = Stored::at("work/secrets.env", &[]);
+    seat.spec = spec_of(json!({"kind":"workspace","egress":{"rules":[{
+        "host":"api.example.test","credential":{"secret_name":"DOCS_TOKEN","header_name":"X-Key"}
+    }]}}));
+    let (proxy, reach, received) =
+        crate::egress::tls_tests::workspace_tls(seat.spec.egress.as_ref().unwrap(), &seat.reach);
+    seat.reach = reach;
+    let mount = seat.reach.egress().unwrap();
+    let token = &mount.placeholders["DOCS_TOKEN"];
+    let argv = seat.built().unwrap();
+    assert!(argv
+        .windows(3)
+        .any(|args| args == ["--setenv", "DOCS_TOKEN", token]));
+    let client = r#"import os, socket
+s = socket.socket(socket.AF_UNIX)
+s.connect(os.environ["EGRESS_PROXY_SOCKET"])
+key = os.environ["DOCS_TOKEN"]
+assert key.startswith("brokkr-egress-tok-")
+s.sendall(("POST / HTTP/1.1\r\nHost: api.example.test:443\r\nX-Key: " + key + "\r\nContent-Length: 4\r\n\r\nping").encode())
+print(s.makefile().read(), end="")
+"#;
+    let response = if boxes() {
+        let result = seat.call(&format!("python3 -c '{client}'")).unwrap();
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        result.stdout
+    } else {
+        // Still exercise the sealed socket and TLS exchange on hosts
+        // where this test process cannot create a nested namespace.
+        let result = std::process::Command::new("python3")
+            .args(["-c", client])
+            .env("EGRESS_PROXY_SOCKET", mount.socket.path())
+            .env("DOCS_TOKEN", token)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        String::from_utf8(result.stdout).unwrap()
+    };
+    assert_eq!(
+        response,
+        "HTTP/1.1 200 OK\nConnection: close\nContent-Length: 6\n\ntls-ok"
+    );
+    let request = received();
+    assert!(request.contains("\r\nX-Key: fake-u8h-value\r\n"));
+    assert!(!request.contains(token));
+    assert!(proxy.shutdown().denials.is_empty());
+}
+
+#[test]
+fn egress_mount_is_held_and_only_tokens_reach_the_offline_workspace() {
+    use crate::egress::{EgressDecision, EgressDenyReason, EgressProxy, SANDBOX_EGRESS_SOCKET};
+    let mut seat = Stored::at("work/secrets.env", &[]);
+    seat.spec = spec_of(json!({"kind":"workspace","egress":{"rules":[{
+        "host":"docs.example.test","credential":{"secret_name":"DOCS_TOKEN","header_name":"X-Key"}
+    }]}}));
+    let policy = seat.spec.egress.as_ref().unwrap();
+    let refused = |spec: &HandsSpec, reach: &Sealed, name: &str| {
+        let err = boxed_from(
+            spec,
+            &seat.work,
+            &seat.artifacts,
+            reach,
+            &seat.root.join(name),
+        )
+        .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "missing or inconsistent sealed egress socket"
+        );
+    };
+    refused(&seat.spec, &seat.reach, "missing");
+    let (proxy, reach) = EgressProxy::start_workspace(policy, &seat.reach).unwrap();
+    seat.reach = reach;
+    let argv = seat.built().unwrap();
+    let mount = seat.reach.egress().unwrap();
+    let path = mount.socket.path();
+    let token = &mount.placeholders["DOCS_TOKEN"];
+    assert!(token.starts_with("brokkr-egress-tok-"));
+    assert!(!argv.join(" ").contains("fake-u8h-value"));
+    assert!(argv.contains(&"--unshare-net".to_string()));
+    for triple in [
+        ["--bind-fd", path.to_str().unwrap(), SANDBOX_EGRESS_SOCKET],
+        ["--setenv", "EGRESS_PROXY_SOCKET", SANDBOX_EGRESS_SOCKET],
+        ["--setenv", "DOCS_TOKEN", token],
+    ] {
+        assert!(argv.windows(3).any(|args| args == triple), "{triple:?}");
+    }
+    use crate::hands_data::Source;
+    for (name, socket) in [
+        ("unsealed", Source::new(path.to_path_buf(), None)),
+        (
+            "regular",
+            Source::new(seat.store.clone(), mount.socket.identity()),
+        ),
+    ] {
+        let mut forged = mount.clone();
+        forged.socket = socket;
+        refused(&seat.spec, &seat.reach.clone().with_egress(forged), name);
+    }
+    let mut direct = seat.spec.clone();
+    direct.network = true;
+    refused(&direct, &seat.reach, "network");
+    for key in ["OTHER", "PATH", "HOME", "TMPDIR", "GIT_CONFIG_PARAMETERS"] {
+        let mut forged = mount.clone();
+        let mut spec = seat.spec.clone();
+        if key != "OTHER" {
+            spec.egress.as_mut().unwrap().rules[0]
+                .credential
+                .as_mut()
+                .unwrap()
+                .secret_name = key.into();
+        }
+        forged.placeholders = [(key.to_string(), token.clone())].into();
+        refused(&spec, &seat.reach.clone().with_egress(forged), key);
+    }
+    if boxes() {
+        let result = seat
+            .call(
+                r#"python3 -c '
+import os, socket
+assert os.environ["DOCS_TOKEN"].startswith("brokkr-egress-tok-")
+for field in ["cmdline", "environ"]:
+    assert b"fake-" + b"u8h-value" not in open("/proc/self/" + field, "rb").read()
+assert not socket.if_nameindex() or all(name == "lo" for _, name in socket.if_nameindex())
+s = socket.socket(socket.AF_UNIX)
+s.connect(os.environ["EGRESS_PROXY_SOCKET"])
+s.sendall(b"GET / HTTP/1.1\r\nHost: blocked.example.test\r\n\r\n")
+print(s.recv(512).splitlines()[0].decode())
+'"#,
+            )
+            .unwrap();
+        assert_eq!(result.stdout.trim(), "HTTP/1.1 403 Forbidden");
+        assert_eq!(result.exit_code, 0, "{}", result.stderr);
+        assert!(matches!(
+            proxy.decisions().decisions.as_slice(),
+            [EgressDecision::Denied {
+                reason: EgressDenyReason::HostNotAllowed,
+                ..
+            }]
+        ));
+    }
+    drop(proxy);
+    assert!(!path.exists());
+}

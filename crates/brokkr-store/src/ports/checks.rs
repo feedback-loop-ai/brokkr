@@ -114,24 +114,43 @@ impl CooldownLockCheck<'_> {
     }
 }
 
-/// Owning store instance identity carried by storage ports whose route fencing
-/// requires all three journal components to belong to one store instance
+/// Owning store identity used to check journal composition and route fences
 /// (decision 0156, 2026-12-15 ruling).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PortStoreIdentity {
     /// Port imposes no single-store pairing requirement (filesystem, SQLite,
-    /// HTTP, or test doubles).
+    /// or test doubles).
     Any,
     /// Port is owned by one store instance identified by its runtime UUID
     /// (such as a `PgStore` or components split via `PgStore::into_dyn_journal`).
     Owned(uuid::Uuid),
+    /// An HTTP client and its clones share one table of route fences.
+    Http(uuid::Uuid),
     /// Standalone PostgreSQL handle opened outside a `PgStore`, refused when
     /// composed into a [`super::Journal`] or used in a fenced append.
     Standalone,
 }
 
+impl PortStoreIdentity {
+    /// HTTP supports separate clients for reads, projections and proxying.
+    /// Only a fenced append requires its log and coordinator to share a client.
+    /// PostgreSQL requires one owner even at journal or server construction.
+    #[doc(hidden)]
+    pub fn check_composition(
+        event_log: Self,
+        projections: Self,
+        coordination: Self,
+    ) -> Result<(), StoreError> {
+        let owner = |id| match id {
+            Self::Http(_) => Self::Any,
+            Self::Owned(_) | Self::Standalone | Self::Any => id,
+        };
+        check_port_topology(owner(event_log), owner(projections), owner(coordination))
+    }
+}
+
 /// Verify that an [`super::EventLog`], [`super::ProjectionStore`], and [`super::CoordinationStore`]
-/// form a supported topology (decision 0156, 2026-12-15 ruling).
+/// form a supported fence topology (decision 0156, 2026-12-15 ruling).
 pub fn check_port_topology(
     event_log: PortStoreIdentity,
     projections: PortStoreIdentity,
@@ -140,6 +159,7 @@ pub fn check_port_topology(
     match (event_log, projections, coordination) {
         (PortStoreIdentity::Any, PortStoreIdentity::Any, PortStoreIdentity::Any) => Ok(()),
         (PortStoreIdentity::Owned(a), PortStoreIdentity::Owned(b), PortStoreIdentity::Owned(c))
+        | (PortStoreIdentity::Http(a), PortStoreIdentity::Http(b), PortStoreIdentity::Http(c))
             if a == b && b == c =>
         {
             Ok(())

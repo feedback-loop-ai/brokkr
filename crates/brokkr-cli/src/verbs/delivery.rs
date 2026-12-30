@@ -17,6 +17,7 @@ use brokkr_runtime::{conclude as conclude_run, named_cause, operator_command, op
 use brokkr_runtime::{Cause, Engine, FencedCommandOutcome, Named, Verb};
 use brokkr_store::Store;
 
+use super::receipt::{ReceiptError, Signer};
 use crate::cli_args::{
     ConcludeArgs, DeliveryArgs, JournalArgs, LaunchArgs, OperatorArgs, RerunArgs, ResumeArgs,
     RunArgs,
@@ -29,6 +30,7 @@ use crate::{drive_to_end, finish, open_journal, recipes, selector, supersede, Ac
 /// `brokkr run`: start a new run and drive it until it parks or finishes,
 /// beside its run view on a terminal (#508).
 pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Result<ExitCode> {
+    let signer = Signer::load(std::mem::take(&mut args.signing))?;
     if args.launch.dispatch.is_some() && args.entry.enter.is_some() {
         return Err(launch::LaunchError::EntryWithDispatch.into());
     }
@@ -40,7 +42,7 @@ pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Resul
         args.launch.delivery.secrets_file.as_deref(),
     )?;
     if let RunBackend::Port(target) = backend {
-        return run_in_port(workspace, args, &target, viewer);
+        return run_in_port(workspace, args, &target, viewer, signer);
     }
     if let RunBackend::Sqlite(Some(db)) = backend {
         args.launch.db = Some(db);
@@ -62,7 +64,7 @@ pub(crate) fn run(workspace: &Path, mut args: RunArgs, viewer: &Viewer) -> Resul
     let journal = request.journal.clone();
     let mut engine = launch::start(request, new, &mut print_note)?;
     announce_started(&engine);
-    run_view::drive(&mut engine, &journal, args.no_view, viewer)
+    run_view::drive(&mut engine, &journal, args.no_view, viewer, signer)
 }
 
 fn announce_started(engine: &Engine) {
@@ -80,6 +82,7 @@ fn run_in_port(
     args: RunArgs,
     target: &crate::store_target::journal::PortTarget,
     viewer: &Viewer,
+    signer: Option<Signer>,
 ) -> Result<ExitCode> {
     let (request, mut new) = new_run(workspace, args.launch)?;
     let (port_journal, local_path) = open_port_journal(target)?;
@@ -95,7 +98,7 @@ fn run_in_port(
     let mut engine =
         launch::start_in_journal(request, new, port_journal, local_path, &mut print_note)?;
     announce_started(&engine);
-    run_view::drive_port(&mut engine, target, args.no_view, viewer)
+    run_view::drive_port(&mut engine, target, args.no_view, viewer, signer)
 }
 
 /// The launch `brokkr run`'s arguments ask for; `brokkr queue add` queues
@@ -222,6 +225,17 @@ fn resolved(
 /// `brokkr resume`: continue a run under its exact pinned bundle, beside
 /// its run view on a terminal (#508).
 pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) -> Result<ExitCode> {
+    let mut signer = Signer::load(std::mem::take(&mut args.signing))?;
+    let verify = |engine: &mut Engine| -> Result<()> {
+        if let Some(signer) = &mut signer {
+            signer.resume(
+                engine
+                    .pin_resume_history()
+                    .ok_or(ReceiptError::HeadChanged)?,
+            )?;
+        }
+        Ok(())
+    };
     let backend = resolve_run_backend(
         workspace,
         args.store.as_deref(),
@@ -237,8 +251,8 @@ pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) ->
             .clone()
             .unwrap_or_else(|| workspace.join(".forge/forge.db"));
         let req = request(&layout, args.delivery, (placeholder, false), args.repo)?;
-        let mut engine = launch::resume_in_journal(req, &run, port_journal, local_path)?;
-        return run_view::drive_port(&mut engine, &target, args.no_view, viewer);
+        let mut engine = launch::resume_with(req, &run, Some((port_journal, local_path)), verify)?;
+        return run_view::drive_port(&mut engine, &target, args.no_view, viewer, signer);
     }
     if let RunBackend::Sqlite(Some(db)) = backend {
         args.journal.db = Some(db);
@@ -247,8 +261,8 @@ pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) ->
     let journal = args.journal.journal(workspace)?;
     let named = (journal.clone(), escape);
     let (run, request) = resolved(workspace, &args.run, args.delivery, named, args.repo)?;
-    let mut engine = launch::resume(request, &run)?;
-    run_view::drive(&mut engine, &journal, args.no_view, viewer)
+    let mut engine = launch::resume_with(request, &run, None, verify)?;
+    run_view::drive(&mut engine, &journal, args.no_view, viewer, signer)
 }
 
 /// `brokkr runs rerun`: a past run's feature as a NEW run. It stands where
@@ -256,6 +270,7 @@ pub(crate) fn resume(workspace: &Path, mut args: ResumeArgs, viewer: &Viewer) ->
 /// before anything opens, and the journal it names is the one the rerun
 /// is written to (#374).
 pub(crate) fn rerun(workspace: &Path, args: RerunArgs) -> Result<ExitCode> {
+    let signer = Signer::load(args.signing)?;
     let escape = args.journal.db.is_some();
     let Invocation { world, journal, .. } =
         Invocation::resolve(workspace, args.journal.realms, args.journal.db)?.announce();
@@ -269,7 +284,7 @@ pub(crate) fn rerun(workspace: &Path, args: RerunArgs) -> Result<ExitCode> {
     )?;
     let name = &engine.bundle.name;
     eprintln!("rerun of {run} as {} under {name}", engine.run_id);
-    drive_to_end(&mut engine, Engine::drive)
+    drive_to_end(&mut engine, signer, Engine::drive)
 }
 
 /// `brokkr runs conclude`: close a stopped or parked run from its journal alone,

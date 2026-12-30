@@ -367,7 +367,7 @@ pub(in crate::engine) fn unboxed_lease(
     let (work, run) = (worktree(engine), engine.run_id.clone());
     let mut leased = open(&work, [&run, attempt]);
     leased.journal = std::fs::canonicalize(engine.store.path()).unwrap();
-    engine.held = Some(host.admit(&leased).unwrap());
+    engine.attempt.held = Some(host.admit(&leased).unwrap());
     let at = host.root().join(&leased.repo).join(run);
     (host.dir, at)
 }

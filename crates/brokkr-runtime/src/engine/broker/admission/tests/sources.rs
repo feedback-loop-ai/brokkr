@@ -1197,13 +1197,13 @@ pub(in crate::engine) fn leased(engine: &mut Engine, home: &Path, attempt: &str)
     let worktree = std::fs::canonicalize(engine.workdir()).unwrap();
     let root = Arc::new(opened(home));
     let claim = writing(&worktree, [&engine.run_id.clone(), attempt], &[&worktree]);
-    engine.held = Some(admit(&root, &claim, unhurried()).unwrap());
+    engine.attempt.held = Some(admit(&root, &claim, unhurried()).unwrap());
 }
 
 /// `engine`'s lease ([`leased`]) as one admitted with evidence at stake,
 /// whose settlement the fence rule fails on a refusal.
 pub(in crate::engine) fn staked(engine: &mut Engine) {
-    engine.held.as_mut().expect("a lease").staked = true;
+    engine.attempt.held.as_mut().expect("a lease").staked = true;
 }
 
 /// The next seal on this thread commits, but its last directory sync
@@ -1697,10 +1697,16 @@ fn admitted_under(engine: &mut Engine, home: &Path) -> bool {
     let seat = engine.bundle.seats["work"].clone();
     let (body, _) = seat.body.selected(None).unwrap();
     let root = || Root::of(home);
-    let ids = ["effect", "attempt", "work"];
+    let ids = Attempt::work("attempt");
     let coordination: Coordination<'_> = (home.to_path_buf(), &root);
     let selection = Selection::new();
-    let admitted = engine.admit_in(coordination, ids, (body, false), &selection, unhurried());
+    let admitted = engine.admit_in(
+        coordination,
+        &ids,
+        Target { body, gate: false },
+        &selection,
+        unhurried(),
+    );
     admitted.unwrap()
 }
 
@@ -1725,16 +1731,16 @@ fn a_boxed_writer_reaching_a_root_that_cannot_be_opened_is_refused() {
         assert_eq!(event, EventType::EffectFailed, "{payload}");
         let refused = Unadmitted::from(exposing("work", &seat.run_id, &records));
         assert_eq!(payload["error"], refused.to_string());
-        assert_eq!(seat.held, None);
+        assert_eq!(seat.attempt.held, None);
         assert!(!home.join(".local").exists(), "nothing was made or sealed");
     }
     let (_dir, mut apart, _) = seat_binding(&[&beside]);
     assert!(admitted_under(&mut apart, &home));
-    assert_eq!(apart.held, None);
+    assert_eq!(apart.attempt.held, None);
     let (_dir, mut unboxed, _) = seat_binding(&[&home]);
     unboxed.boundary = brokkr_core::realms::Boundary::Open;
     assert!(admitted_under(&mut unboxed, &home));
-    assert_eq!(unboxed.held, None);
+    assert_eq!(unboxed.attempt.held, None);
     assert!(!home.join(".local").exists(), "nothing was made or sealed");
 }
 
@@ -1763,10 +1769,16 @@ fn admit_work_seat(
 ) -> bool {
     let body = seat.bundle.seats["work"].clone();
     let (body, _) = body.body.selected(None).unwrap();
-    let timed = (Instant::now(), Duration::from_secs(30));
-    let ids = ["effect", "attempt", "work"];
-    seat.admit(ids, (body, false), &Selection::new(), timed, observed)
-        .unwrap()
+    let ids = Attempt::work("attempt");
+    seat.admit(
+        &ids,
+        Target { body, gate: false },
+        &Selection::new(),
+        Instant::now(),
+        Duration::from_secs(30),
+        observed,
+    )
+    .unwrap()
 }
 
 /// U9b1a's final review, L1: where the host names no HOME, `Engine::admit`
@@ -1794,7 +1806,7 @@ fn a_boxed_writer_is_refused_by_its_own_cause_where_the_host_names_no_home() {
             brokkr_hands::broker::Refusal::Identity
         )
     );
-    assert_eq!(seat.held, None);
+    assert_eq!(seat.attempt.held, None);
 }
 
 /// Regression for #1771: when `HOME` is set and valid, a failure to resolve
@@ -1829,7 +1841,7 @@ fn a_boxed_writer_is_admitted_when_home_is_set_and_bootstrap_binary_is_gone() {
     observed.open = |_| None;
     let (_dir, mut apart, _) = seat_binding(&[&beside]);
     assert!(admit_work_seat(&mut apart, &observed));
-    assert_eq!(apart.held, None);
+    assert_eq!(apart.attempt.held, None);
 
     let (_dir, mut reaching, _) = seat_binding(&[&canonical_home]);
     assert!(!admit_work_seat(&mut reaching, &observed));
@@ -1841,7 +1853,7 @@ fn a_boxed_writer_is_admitted_when_home_is_set_and_bootstrap_binary_is_gone() {
         &coordination(&canonical_home),
     ));
     assert_eq!(payload["error"], refused.to_string());
-    assert_eq!(reaching.held, None);
+    assert_eq!(reaching.attempt.held, None);
 }
 
 /// H3's transition, each step's outcome exact. The walk not protected, the

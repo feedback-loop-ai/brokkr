@@ -259,6 +259,81 @@ fn keys_deep(value: &Value, out: &mut Vec<String>) {
 }
 
 #[test]
+fn signed_drive_exports_verifiable_journal_without_disclosing_the_seed() {
+    use ring::signature::{Ed25519KeyPair, KeyPair};
+    use std::os::unix::fs::PermissionsExt;
+
+    let ws = Workspace::new();
+    crate::brokkr_folder::clean_head(ws.path());
+    let custody = tempfile::tempdir().unwrap();
+    let seed = b"private-test-seed-0123456789abcd";
+    let secret = custody.path().join("private");
+    let public = custody.path().join("public");
+    std::fs::write(&secret, seed).unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let pair = Ed25519KeyPair::from_seed_unchecked(seed).unwrap();
+    std::fs::write(&public, pair.public_key().as_ref()).unwrap();
+
+    let args = [
+        "run",
+        "--bundle",
+        "bundle",
+        "--feature",
+        "witness",
+        "--db",
+        "forge.db",
+        "--sign-key",
+        secret.to_str().unwrap(),
+        "--receipt-dir",
+        custody.path().to_str().unwrap(),
+    ];
+    let (stdout, stderr) = ws.brokkr(&args);
+    let run: Value = serde_json::from_str(&stdout).unwrap();
+    assert_eq!(run["status"], "completed", "{stderr}");
+    let file = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("signed journal: "))
+        .unwrap();
+    let journal = std::fs::read_to_string(file).unwrap();
+    let store = brokkr_store::Store::open_read_only(&ws.db()).unwrap();
+    assert_eq!(
+        journal,
+        store
+            .export_ndjson(run["run_id"].as_str().unwrap())
+            .unwrap()
+    );
+    let key_id = brokkr_core::canonical::sha256_bytes(pair.public_key().as_ref());
+    let (verified, errors) = ws.brokkr(&[
+        "journal",
+        "verify",
+        file,
+        "--verify-key",
+        public.to_str().unwrap(),
+        "--key-id",
+        &key_id,
+    ]);
+    let report: Value = serde_json::from_str(&verified).unwrap();
+    assert_eq!(report["verification"], "authenticated");
+    assert_eq!(report["key_id"], key_id);
+    let (plain, _) = ws.brokkr(&["journal", "verify", file]);
+    let report: Value = serde_json::from_str(&plain).unwrap();
+    assert_eq!(report["verification"], "integrity-only");
+    assert!(report.get("key_id").is_none());
+
+    let proof = std::fs::read_to_string(format!("{file}.sig")).unwrap();
+    std::fs::write(&secret, [seed.as_slice(), b"invalid"].concat()).unwrap();
+    let refused = crate::engine::brokkr_in(ws.path(), &args).output().unwrap();
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(refused.stdout, b"");
+    let refusal = String::from_utf8(refused.stderr).unwrap();
+    assert!(refusal.contains("private key") && refusal.contains("is invalid"));
+    assert!(!refusal.contains(std::str::from_utf8(seed).unwrap()));
+    for output in [&stdout, &stderr, &journal, &proof, &verified, &errors] {
+        assert!(!output.contains(std::str::from_utf8(seed).unwrap()));
+    }
+}
+
+#[test]
 fn a_non_adopting_run_journals_exactly_the_events_it_always_did() {
     let ws = Workspace::new();
     let db = ws.db();

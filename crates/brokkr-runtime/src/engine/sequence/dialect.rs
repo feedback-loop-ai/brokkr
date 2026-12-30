@@ -80,7 +80,9 @@ impl Engine {
             None,
         )?;
         run.bound.deadline.name(&mut driven);
-        self.usage.step(run.attempt_id, &at.step.name, &driven);
+        self.attempt
+            .usage
+            .step(run.attempt_id, &at.step.name, &driven);
         let mut unproven = Unproven::Proven;
         // The exec driver's stderr, its validator's masked: kept for the
         // tell after the step's terminal event, so a validator killed by

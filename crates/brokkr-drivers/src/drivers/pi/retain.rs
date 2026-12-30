@@ -15,6 +15,7 @@ use crate::secret::BoundSecret;
 use crate::transcript::{Kind, Transcript};
 
 pub(super) struct Publication {
+    pub(super) boxed: bool,
     pub(super) transcript: bool,
     pub(super) version: Option<String>,
     pub(super) refusal: Option<Decline>,
@@ -60,7 +61,7 @@ impl Publication {
             self.prepared(&session, None, &bindings)?
         };
         if self.version.is_some() {
-            session.keep_identity()?;
+            session.keep_identity(self.boxed)?;
         }
         Ok(Some(published.send(Some(session), emit)))
     }

@@ -1,9 +1,10 @@
 //! The provisional pi driver (decision 0075, levels 1 through 3).
 //!
-//! Its fixed argv and wire reader follow pi 1.9's headless JSONL record.
+//! Its fixed argv and wire reader follow pi 1.10's headless JSONL record.
 
 use std::{io, path::Path};
 
+use brokkr_core::egress::PI_AGENT_DIR_ENV as AGENT_DIR_ENV;
 use brokkr_core::seat::PI_TRANSCRIPT_KIND;
 use brokkr_protocol::adapter_data::{
     split_route, AdapterKind, KEPT_SESSION_HOME, PI_ULTRA_BOXING, PI_ULTRA_ROUTE,
@@ -18,11 +19,13 @@ use super::secret_mask::AttemptSecrets;
 use super::version_check::VersionProbeTarget;
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext, SeatArgv};
 use crate::adapters::mcp::{self, Edge};
+use crate::adapters::resume_gate::standing_markers;
 use crate::adapters::spawn::spawn_fed_in;
 use crate::adapters::step::Emitted;
 use crate::adapters::stream_turn::{plain, streamed_lines};
 use crate::adapters::Invocation;
 use crate::hands::SERVER_NAME;
+use crate::native_controls::SealedBoundary;
 use crate::overrides::Override;
 use crate::secret;
 
@@ -35,12 +38,11 @@ mod session;
 pub(crate) mod tests;
 
 const PROVIDER: &str = "pi";
-const AGENT_DIR_ENV: &str = "PI_CODING_AGENT_DIR";
 pub(super) const MODEL_FLAG: &str = "--model";
 pub(super) const THINKING_FLAG: &str = "--thinking";
 const ALLOW_FLAG: &str = "--allow-bash";
 const DEFAULT_THINKING: &str = "high";
-const VERSION: &str = "1.9.0";
+const VERSION: &str = "1.10.0";
 const REJOIN: Rule = Rule::kept(AdapterKind::Pi, DeclaredTranscriptKind::PiSession, VERSION);
 const MCP_FILE: &str = "mcp.json";
 const GATE_FILE: &str = "allow-gate.js";
@@ -57,8 +59,6 @@ pub(crate) enum LaunchError {
     UltraEffort(#[from] models::EffortRefusal),
     #[error(transparent)]
     UltraCredential(#[from] auth::StageError),
-    #[error("boxed pi runs without a session and cannot resume")]
-    BoxedResume,
     #[error("pi's recorded session address intersects a bound secret")]
     MaskedAddress,
     #[error("pi could not read the seat's declared transcript or root kind")]
@@ -95,14 +95,8 @@ enum Hands {
 }
 
 impl Hands {
-    fn check_turn(&self, resume: bool, bash_grants: bool) -> Result<(), LaunchError> {
-        if matches!(self, Self::Native) {
-            return Ok(());
-        }
-        if resume {
-            return Err(LaunchError::BoxedResume);
-        }
-        if bash_grants {
+    fn check_turn(&self, bash_grants: bool) -> Result<(), LaunchError> {
+        if matches!(self, Self::Boxed { .. }) && bash_grants {
             return Err(LaunchError::BoxedBash);
         }
         Ok(())
@@ -175,16 +169,18 @@ impl Controls {
                         session.path.to_str().ok_or(LaunchError::Unnamed)?,
                     ],
                 };
-                self.command_with(binary, dir, &["--session-dir", home, flag, target], false)
+                self.command_with(
+                    binary,
+                    dir,
+                    &["--session-dir", home, flag, target],
+                    turn.boxed(),
+                )
             }
-            TurnPlan::Unretained { .. } => self.command_without_session(binary, dir),
-            TurnPlan::Boxed(_) => self.command_with(binary, dir, &["--no-session"], true),
+            TurnPlan::Unretained { boxed, .. } => {
+                self.command_with(binary, dir, &["--no-session"], *boxed)
+            }
         };
         Ok(command)
-    }
-
-    fn command_without_session(&self, binary: &str, dir: &str) -> Vec<String> {
-        self.command_with(binary, dir, &["--no-session"], false)
     }
 
     fn command_with(
@@ -265,40 +261,53 @@ pub(crate) struct PiPlan {
 
 enum TurnPlan {
     Kept(Box<KeptTurn>),
-    Unretained { decline: Option<Decline> },
-    Boxed(&'static [&'static str]),
+    Unretained {
+        boxed: bool,
+        decline: Option<Decline>,
+    },
 }
 
 impl TurnPlan {
     fn plan(
         ctx: &LaunchContext<'_>,
         probe: bool,
-        isolated: &mcp::Isolated,
+        rejoin_sealed: bool,
         hands: Hands,
         workdir: &str,
         new_id: impl FnOnce() -> String,
     ) -> Result<Self, LaunchError> {
-        Ok(match hands {
-            Hands::Native => match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
-                Some(home) => TurnPlan::Kept(Box::new(KeptTurn::plan(
-                    ctx, home, isolated, workdir, new_id,
-                )?)),
-                None => TurnPlan::Unretained {
-                    decline: if ctx.session.is_some() {
-                        assessment(ctx, isolated, None::<()>)?.1.err()
-                    } else {
-                        None
-                    },
+        let boxed = matches!(hands, Hands::Boxed { .. });
+        Ok(match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
+            Some(home) => Self::Kept(Box::new(KeptTurn::plan(
+                ctx,
+                home,
+                rejoin_sealed,
+                workdir,
+                boxed,
+                new_id,
+            )?)),
+            None => Self::Unretained {
+                boxed,
+                decline: if ctx.session.is_some() {
+                    assessment(ctx, rejoin_sealed, None::<()>)?.1.err()
+                } else {
+                    None
                 },
             },
-            Hands::Boxed { .. } => TurnPlan::Boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL]),
         })
     }
+
+    fn boxed(&self) -> bool {
+        match self {
+            Self::Kept(kept) => kept.retained.boxed,
+            Self::Unretained { boxed, .. } => *boxed,
+        }
+    }
+
     fn decline(&self) -> Option<&Decline> {
         match self {
             Self::Kept(kept) => kept.retained.refusal.as_ref(),
-            Self::Unretained { decline } => decline.as_ref(),
-            Self::Boxed(_) => None,
+            Self::Unretained { decline, .. } => decline.as_ref(),
         }
     }
 }
@@ -315,8 +324,9 @@ impl KeptTurn {
     fn plan(
         ctx: &LaunchContext<'_>,
         home: &Value,
-        isolated: &mcp::Isolated,
+        rejoin_sealed: bool,
         workdir: &str,
+        boxed: bool,
         new_id: impl FnOnce() -> String,
     ) -> Result<Self, LaunchError> {
         let path = home
@@ -324,13 +334,13 @@ impl KeptTurn {
             .filter(|text| brokkr_core::seat::is_clean_transcript_path(text))
             .map(Path::new)
             .ok_or(LaunchError::Target)?;
-        let (transcript, standing) = assessment(ctx, isolated, Some(()))?;
+        let (transcript, standing) = assessment(ctx, rejoin_sealed, Some(()))?;
         let root = DurableHome::open_for_launch(path, LaunchError::Target)?;
         root.check_site_for_launch(LaunchError::KeptSite)?;
         let qualify = standing.is_ok();
         let offered = ctx.session.map(|id| {
             REJOIN.offer(ctx.input, standing)?;
-            open_offer(&root, id, ctx.input, workdir)
+            open_offer(&root, id, ctx.input, workdir, boxed)
         });
         let cold_id = new_id();
         let (start, refusal) = match offered.transpose() {
@@ -343,6 +353,7 @@ impl KeptTurn {
         Ok(Self {
             start,
             retained: retain::Publication {
+                boxed,
                 transcript,
                 version: None,
                 refusal,
@@ -376,9 +387,11 @@ fn open_offer(
     id: &str,
     input: &Value,
     workdir: &str,
+    boxed: bool,
 ) -> Result<session::Start, Decline> {
     let target = Target::from_input(input).map_err(Decline::instance_changed)?;
-    let session = session::Session::reopen(root, id, target).map_err(Decline::instance_changed)?;
+    let session =
+        session::Session::reopen(root, id, target, boxed).map_err(Decline::instance_changed)?;
     if session.header.cwd != workdir {
         return Err(Decline::Directory {
             kept: session.header.cwd.into(),
@@ -497,11 +510,16 @@ impl PiPlan {
     ) -> Result<Invocation, DriverError> {
         // Both selectors name the same private directory, after seat bindings.
         let env = agent_environment(&self.agent_dir);
-        let (shape, kept) = match &self.turn {
-            TurnPlan::Kept(kept) => (fold::Shape::Kept(&kept.start), Some(kept.as_ref())),
-            TurnPlan::Boxed(tools) => (fold::Shape::boxed(tools), None),
-            TurnPlan::Unretained { .. } => (fold::Shape::Unchecked, None),
+        let kept = match &self.turn {
+            TurnPlan::Kept(kept) => Some(kept.as_ref()),
+            TurnPlan::Unretained { .. } => None,
         };
+        let mut shape = if self.turn.boxed() {
+            fold::Shape::boxed(&[crate::adapters::DEFAULT_WORKSPACE_TOOL])
+        } else {
+            fold::Shape::default()
+        };
+        shape.start = kept.map(|turn| &turn.start);
         // Check the retraction before the provider can append to the kept file.
         let retraction = kept
             .and_then(|kept| kept.start.rejoining())
@@ -571,7 +589,7 @@ fn plan_with(
     new_id: impl FnOnce() -> String,
 ) -> Result<PiPlan, DriverError> {
     let controls = Controls::read(ctx.seat)?;
-    let (isolated, hands) = admit(ctx)?;
+    let (rejoin_sealed, hands) = admit(ctx)?;
     let ultra = controls.ultra();
     if ultra {
         if matches!(hands, Hands::Native) {
@@ -579,7 +597,7 @@ fn plan_with(
         }
         models::check_effort(&controls.pin, &controls.effort).map_err(LaunchError::from)?;
     }
-    hands.check_turn(ctx.session.is_some(), controls.grants.is_some())?;
+    hands.check_turn(controls.grants.is_some())?;
     let mut dir = stage_host(ctx, &hands, ultra)?;
     if let StageDir::Ultra {
         dir: ultra_dir,
@@ -597,10 +615,10 @@ fn plan_with(
     }
     let agent_dir = agent_dir_name(dir.path())?.to_owned();
     let workdir = launch_workdir(ctx.workdir)?;
-    let turn = TurnPlan::plan(ctx, probe, &isolated, hands, &workdir, new_id)?;
+    let turn = TurnPlan::plan(ctx, probe, rejoin_sealed, hands, &workdir, new_id)?;
     let command = controls.command(ctx.bin, &agent_dir, &turn)?;
     let probe_command = if matches!(turn, TurnPlan::Kept(_)) {
-        controls.command_without_session(ctx.bin, &agent_dir)
+        controls.command_with(ctx.bin, &agent_dir, &["--no-session"], turn.boxed())
     } else {
         command.clone()
     };
@@ -628,24 +646,41 @@ impl<'a> Target<'a> {
 
 fn assessment<H>(
     ctx: &LaunchContext<'_>,
-    isolation: &mcp::Isolated,
+    rejoin_sealed: bool,
     home: Option<H>,
 ) -> Result<(bool, Result<H, Decline>), LaunchError> {
     let transcript = DeclaredTranscriptKind::read_from(ctx.input)
         .map_err(|_| LaunchError::Declaration)?
         == Some(REJOIN.kind);
     let assessment = REJOIN
-        .assess(
-            ctx.input,
-            transcript,
-            isolation.resumes_sealed(PROVIDER, REJOIN.standing.1),
-            home,
-        )
+        .assess(ctx.input, transcript, rejoin_sealed, home)
         .map_err(|_| LaunchError::Declaration)?;
     Ok((transcript, assessment))
 }
 
-fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError> {
+// The shared rule maps the markers to a measured shape. Only let that
+// shape qualify the launch whose sealed hands and boundary it describes.
+fn seals_rejoin(input: &Value, edge: &Edge<'_>, isolated: &mcp::Isolated, hands: &Hands) -> bool {
+    let Some(Ok(sealed)) = edge.sealed() else {
+        return false;
+    };
+    let standing = match hands {
+        Hands::Native if sealed.dialect.stands.is_some() => return false,
+        Hands::Native => (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        Hands::Boxed { .. } => {
+            if sealed.dialect.stands != Some(SealedBoundary::Namespace) {
+                return false;
+            }
+            (SealedBoundary::Namespace.word(), "boxed")
+        }
+    };
+    standing_markers(input) == Some(standing)
+        && REJOIN
+            .shape_for(input)
+            .is_some_and(|shape| isolated.resumes_sealed(PROVIDER, shape))
+}
+
+fn admit(ctx: &LaunchContext<'_>) -> Result<(bool, Hands), DriverError> {
     let edge = Edge::new(ctx.input);
     let isolated = mcp::isolated(PROVIDER, &edge, ctx.seat.raw(), ctx.session.is_some())?;
     let composed = crate::adapters::composed_launch(PROVIDER, ctx.seat.raw(), ctx.input).map_err(
@@ -665,7 +700,7 @@ fn admit(ctx: &LaunchContext<'_>) -> Result<(mcp::Isolated, Hands), DriverError>
         // rejects boxed intent without an admitted hands set.
         None => Hands::Native,
     };
-    Ok((isolated, hands))
+    Ok((seals_rejoin(ctx.input, &edge, &isolated, &hands), hands))
 }
 
 fn agent_dir_name(dir: &Path) -> Result<&str, LaunchError> {

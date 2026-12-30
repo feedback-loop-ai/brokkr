@@ -6,19 +6,20 @@ use std::fs::{self, File};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use brokkr_core::seat::is_agy_uuid;
-use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME};
+use brokkr_protocol::adapter_data::{AdapterKind, KEPT_SESSION_HOME, VIBE_STAGE_ROOT};
 use brokkr_protocol::DeclaredTranscriptKind;
 use serde::Deserialize;
 
 use crate::adapters::{self, mcp};
 use crate::drivers::durable_home::{DurableHome, StoreOpenError};
 use crate::drivers::kept_rejoin::{Decline, Rule};
+use crate::drivers::secret_mask::AttemptSecrets;
 use crate::drivers::{ArgvBuilder, LaunchContext};
+use crate::services::{VibeTurn, VibeTurnCoordinator};
 
-use super::stage::{self, BoxedHands, Credential, WatchedOidc};
+use super::stage::{self, BoxedHands, Credential};
 use super::{PROVIDER, STORE_PREFIX, VERSION};
 
 pub(crate) const REJOIN: Rule = Rule::kept(
@@ -39,8 +40,6 @@ pub(crate) enum Error {
     Isolation(#[from] mcp::McpRefusal),
     #[error(transparent)]
     Credential(#[from] stage::Error),
-    #[error("vibe cannot rejoin with boxed hands")]
-    BoxedResume,
     #[error("vibe could not resolve its working directory: {}", .0.kind())]
     Workdir(io::Error),
     #[error("vibe's working directory cannot be expressed as UTF-8")]
@@ -62,14 +61,23 @@ pub(crate) enum Error {
 }
 
 /// A private launch directory that makes Vibe's read-only files writable
-/// before the engine's bound `remove_dir_all` on drop.
+/// before driver cleanup. The engine owns its parent across group kills.
 struct StageDir {
     dir: mcp::UltraStageDir,
 }
 
 impl StageDir {
     fn new(workdir: &str, input: &serde_json::Value, prefix: &str) -> Result<Self, Error> {
-        let dir = mcp::create_ultra_stage_dir(workdir, input, prefix)?;
+        let bound = input
+            .get(VIBE_STAGE_ROOT)
+            .map(|value| {
+                value
+                    .as_str()
+                    .map(Path::new)
+                    .ok_or(Error::Stage(io::ErrorKind::InvalidInput.into()))
+            })
+            .transpose()?;
+        let dir = mcp::host_config::create_stage_dir(workdir, input, prefix, bound)?;
         Ok(Self { dir })
     }
 
@@ -125,7 +133,7 @@ pub(crate) struct Plan {
     kept: Option<KeptStore>,
     poisoned_marker: MarkerState,
     credential: Credential,
-    oidc_sync: Option<Arc<super::oidc_sync::OidcSync>>,
+    oidc: Option<ScopedTurn>,
     boxed_hands: Option<BoxedHands>,
     turn: StageDir,
     pub(crate) seen_turns: Vec<String>,
@@ -133,7 +141,6 @@ pub(crate) struct Plan {
 
 impl Drop for Plan {
     fn drop(&mut self) {
-        self.sync_refreshed_oidc();
         if self.kept.is_some() {
             stage::make_writable_tree(&self.vibe_home);
             if self.poisoned_marker == MarkerState::Poisoned {
@@ -167,9 +174,6 @@ fn prepare_turn(ctx: &LaunchContext<'_>) -> Result<PreparedTurn, Error> {
     let home = operator_home();
     let (isolated, boxed_hands) = admit(ctx)?;
     let boxed = boxed_hands.is_some();
-    if boxed && ctx.session.is_some() {
-        return Err(Error::BoxedResume);
-    }
     let credential = stage::resolve_credential_with(env_key, home.clone(), boxed)?;
     register_oidc_masks(&credential, home.as_deref(), ctx)?;
     let pin = super::models::Pin::read(ctx.seat.model.as_deref(), ctx.seat.effort.as_deref())?;
@@ -195,8 +199,18 @@ fn prepare_turn(ctx: &LaunchContext<'_>) -> Result<PreparedTurn, Error> {
 
 impl Plan {
     pub(crate) fn build(ctx: &LaunchContext<'_>, probe: bool) -> Result<Self, Error> {
+        let prepared = prepare_turn(ctx)?;
+        let (declared, durable) = declared_home(ctx, probe)?;
+        let sealed = REJOIN
+            .shape_for(ctx.input)
+            .is_some_and(|shape| prepared.isolated.resumes_sealed(PROVIDER, shape));
+        let standing = REJOIN
+            .assess(ctx.input, declared, sealed, durable.as_ref())
+            .map_err(|_| Error::Declaration)?;
+        let qualify = standing.is_ok();
+        let choice = choose_session(ctx, durable.as_ref(), &prepared, standing)?;
         let PreparedTurn {
-            isolated,
+            isolated: _,
             boxed_hands,
             credential,
             pin,
@@ -205,22 +219,9 @@ impl Plan {
             turn,
             prompt,
             out_dir,
-        } = prepare_turn(ctx)?;
+        } = prepared;
         let boxed = boxed_hands.is_some();
-        let (declared, durable) = declared_home(ctx, boxed, probe)?;
-        let standing = REJOIN
-            .assess(
-                ctx.input,
-                declared,
-                isolated.resumes_sealed(PROVIDER, REJOIN.standing.1),
-                durable.as_ref(),
-            )
-            .map_err(|_| Error::Declaration)?;
-        let qualify = standing.is_ok();
-        let choice = choose_session(ctx, durable.as_ref(), &workdir, turn.path(), standing)?;
-        let watched = stage::apply(&choice.vibe_home, &credential, boxed_hands.as_ref())?;
-        let oidc_sync = build_oidc_sync(&credential, &choice.vibe_home, watched.as_ref());
-        watch_oidc(ctx, watched);
+        let oidc = stage_home(ctx, &choice.vibe_home, &credential, boxed_hands.as_ref())?;
         let env = stage::environment(turn.path(), &choice.vibe_home, &credential);
         let argv = build_argv(&ArgvSpec {
             bin: ctx.bin,
@@ -251,7 +252,7 @@ impl Plan {
             kept: choice.kept,
             poisoned_marker: MarkerState::Clean,
             credential,
-            oidc_sync,
+            oidc,
             boxed_hands,
             turn,
             seen_turns: choice.turn_ids,
@@ -264,62 +265,26 @@ impl Plan {
         Ok(plan)
     }
 
-    /// Coordinate pre-flight OIDC refresh under Vibe's refresh lock before
-    /// spawning Vibe, then register any refreshed secrets in the attempt mask.
-    pub(crate) fn prepare_oidc_for_turn(&self, ctx: &LaunchContext<'_>) {
-        if let Some(sync) = &self.oidc_sync {
-            sync.prepare_for_turn();
-            self.absorb_oidc_masks(ctx);
+    pub(crate) fn coordinate_oidc(&mut self) {
+        if let Some(scope) = &mut self.oidc {
+            scope.turn.as_mut().expect("active OIDC turn").coordinate();
         }
     }
 
-    /// Start a live background watcher that syncs rotated OIDC tokens between
-    /// this seat's isolated `VIBE_HOME` and `~/.vibe/oidc_tokens.json`.
-    pub(crate) fn start_oidc_watch(&self) -> Option<super::oidc_sync::OidcWatchGuard> {
-        self.oidc_sync
-            .as_ref()
-            .map(super::oidc_sync::OidcSync::start_watch)
-    }
-
-    /// Drain any secrets pulled from a sibling rotation into the attempt mask.
-    pub(crate) fn absorb_oidc_masks(&self, ctx: &LaunchContext<'_>) {
-        if let Some(sync) = &self.oidc_sync {
-            for (name, bytes) in sync.drain_masks() {
-                ctx.secrets.add_mask_only(name, bytes);
-            }
-        }
-    }
-
-    /// Latch any staged-credential violation onto `OidcSync` so neither the
-    /// live watcher, exit sync, nor `Plan::drop` can promote a refused or
-    /// tampered document to the host (even when an earlier non-reversion
-    /// violation such as `InvalidContent` or `Symlink` masked a later
-    /// reversion in `AttemptSecrets`).
-    pub(crate) fn sync_oidc_reverted(&self, ctx: &LaunchContext<'_>) {
-        if let Some(sync) = &self.oidc_sync {
-            if ctx.secrets.violation().is_some() {
-                sync.latch_reverted();
-            }
-        }
-    }
-
-    /// Write a validated, rotated OIDC credential back to the operator's
-    /// `~/.vibe/oidc_tokens.json` via compare-and-swap under Vibe's refresh
-    /// lock so single-use OAuth 2.1 refresh-token rotation does not log out
-    /// subsequent seats.
-    pub(crate) fn sync_refreshed_oidc(&self) {
-        if let Some(sync) = &self.oidc_sync {
-            sync.sync_to_host();
-        }
+    pub(crate) fn finish_oidc(&mut self) {
+        drop(self.oidc.take());
     }
 
     fn persist_identity(&self) -> Result<(), Error> {
-        write_identity(
-            &self.vibe_home,
-            &self.session_id,
-            &self.workdir,
-            &self.seen_turns,
-        )
+        let identity = super::session::Identity {
+            session_id: self.session_id.clone(),
+            workdir: self.workdir.clone(),
+            model: self.pin.served.to_owned(),
+            thinking: self.pin.effort.clone(),
+            boxed: self.boxed,
+            turn_ids: self.seen_turns.clone(),
+        };
+        super::session::write(&self.vibe_home, &identity).map_err(Error::Identity)
     }
 
     /// Remember one current-turn identifier as soon as the stream shows it,
@@ -330,12 +295,7 @@ impl Plan {
             return Ok(());
         }
         self.seen_turns.push(observed.to_owned());
-        match write_identity(
-            &self.vibe_home,
-            &self.session_id,
-            &self.workdir,
-            &self.seen_turns,
-        ) {
+        match self.persist_identity() {
             Ok(()) => Ok(()),
             Err(error) => {
                 self.seen_turns.pop();
@@ -355,6 +315,8 @@ impl Plan {
         if self.offered.is_none() {
             return Ok(());
         }
+        // Drain the previous verifier before registering the cold turn's watcher.
+        self.finish_oidc();
         self.offered = None;
         self.decline = Some(reason);
         self.session_id = super::new_session_id();
@@ -374,9 +336,8 @@ impl Plan {
         self.seen_turns.clear();
         self.env
             .insert("VIBE_HOME".into(), self.vibe_home.as_os_str().to_owned());
-        let watched = stage::apply(&self.vibe_home, &self.credential, self.boxed_hands.as_ref())?;
-        self.oidc_sync = build_oidc_sync(&self.credential, &self.vibe_home, watched.as_ref());
-        watch_oidc(ctx, watched);
+        let hands = self.boxed_hands.as_ref();
+        self.oidc = stage_home(ctx, &self.vibe_home, &self.credential, hands)?;
         self.persist_identity()?;
         let prompt = self.turn.path().join("prompt");
         self.argv = build_argv(&ArgvSpec {
@@ -417,27 +378,13 @@ fn invalidate_failed_identity(home: &Path, error: Error) -> Result<Error, io::Er
     }
 }
 
-fn write_identity(
-    home: &Path,
-    session_id: &str,
-    workdir: &str,
-    turn_ids: &[String],
-) -> Result<(), Error> {
-    let identity = super::session::Identity {
-        session_id: session_id.to_owned(),
-        workdir: workdir.to_owned(),
-        turn_ids: turn_ids.to_vec(),
-    };
-    super::session::write(home, &identity).map_err(Error::Identity)
-}
-
 fn register_oidc_masks(
     credential: &Credential,
     home: Option<&Path>,
     ctx: &LaunchContext<'_>,
 ) -> Result<(), Error> {
     let (preview, required) = match credential {
-        Credential::Oidc { source } => (stage::preview_oidc(source), true),
+        Credential::Oidc { source } => (coordinator(ctx)?.preview(source)?, true),
         Credential::ApiKey { .. } => {
             let Some(home) = home else {
                 return Ok(());
@@ -459,8 +406,7 @@ fn register_oidc_masks(
 fn choose_session(
     ctx: &LaunchContext<'_>,
     durable: Option<&DurableHome>,
-    workdir: &str,
-    turn: &Path,
+    prepared: &PreparedTurn,
     standing: Result<&DurableHome, Decline>,
 ) -> Result<SessionChoice, Error> {
     let mut choice = SessionChoice {
@@ -472,7 +418,7 @@ fn choose_session(
         turn_ids: Vec::new(),
     };
     if let Some(id) = ctx.session {
-        match rejoin_store(ctx, id, workdir, standing) {
+        match rejoin_store(ctx, id, prepared, standing) {
             Ok((kept, turn_ids)) => {
                 choice.offered = Some(id.to_owned());
                 choice.session_id = id.to_owned();
@@ -496,7 +442,7 @@ fn choose_session(
     choice.vibe_home = match &choice.kept {
         Some(kept) => kept.path.clone(),
         None => {
-            let path = turn.join("vibe-home");
+            let path = prepared.turn.path().join("vibe-home");
             fs::create_dir(&path).map_err(Error::Stage)?;
             fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).map_err(Error::Stage)?;
             path
@@ -508,7 +454,7 @@ fn choose_session(
 fn rejoin_store(
     ctx: &LaunchContext<'_>,
     id: &str,
-    workdir: &str,
+    prepared: &PreparedTurn,
     standing: Result<&DurableHome, Decline>,
 ) -> Result<(KeptStore, Vec<String>), Decline> {
     if !is_agy_uuid(id) {
@@ -528,7 +474,12 @@ fn rejoin_store(
         .open_store(&path, STORE_PREFIX)
         .map_err(store_decline)?;
     let identity = super::session::read(&path).map_err(Decline::instance_changed)?;
-    if identity.session_id != id || identity.workdir != workdir {
+    if identity.session_id != id
+        || identity.workdir != prepared.workdir
+        || identity.model != prepared.pin.served
+        || identity.thinking != prepared.pin.effort
+        || identity.boxed != prepared.boxed_hands.is_some()
+    {
         return Err(Decline::instance_changed(io::Error::other(
             "vibe kept identity differs",
         )));
@@ -568,11 +519,10 @@ fn read_target(input: &serde_json::Value) -> io::Result<OwnedTarget> {
 
 fn declared_home(
     ctx: &LaunchContext<'_>,
-    boxed: bool,
     probe: bool,
 ) -> Result<(bool, Option<DurableHome>), Error> {
     let kind = DeclaredTranscriptKind::read_from(ctx.input).map_err(|_| Error::Declaration)?;
-    let declared = !boxed && !probe && kind == Some(DeclaredTranscriptKind::VibeSession);
+    let declared = !probe && kind == Some(DeclaredTranscriptKind::VibeSession);
     let home = ctx.input.get(KEPT_SESSION_HOME).filter(|_| declared);
     let durable = home
         .map(|value| {
@@ -626,32 +576,66 @@ fn prepare_turn_dirs(root: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-fn build_oidc_sync(
-    credential: &Credential,
-    vibe_home: &Path,
-    watched: Option<&WatchedOidc>,
-) -> Option<Arc<super::oidc_sync::OidcSync>> {
-    let Credential::Oidc { source } = credential else {
-        return None;
-    };
-    let item = watched.expect("OIDC staging always yields a watched descriptor");
-    Some(Arc::new(super::oidc_sync::OidcSync::new(
-        source.clone(),
-        vibe_home.to_path_buf(),
-        item.digest,
-    )))
+fn coordinator<'a>(
+    ctx: &'a LaunchContext<'_>,
+) -> Result<&'a dyn VibeTurnCoordinator, stage::Error> {
+    ctx.services
+        .vibe
+        .as_deref()
+        .ok_or(stage::Error::MissingService)
 }
 
-fn watch_oidc(ctx: &LaunchContext<'_>, watched: Option<WatchedOidc>) {
-    let Some(oidc) = watched else {
-        return;
-    };
-    ctx.secrets.watch_staged(
-        oidc.path,
-        oidc.digest,
-        oidc.secrets,
-        stage::read_oidc_secrets,
-    );
+/// Keep cleanup relative to the directory we staged, even if its path moves.
+struct StagedCredentials(File);
+
+impl Drop for StagedCredentials {
+    fn drop(&mut self) {
+        use rustix::fs::{unlinkat, AtFlags};
+        let _ = self.0.set_permissions(fs::Permissions::from_mode(0o700));
+        for name in stage::CREDENTIAL_FILES {
+            let _ = unlinkat(&self.0, name, AtFlags::empty());
+        }
+    }
+}
+
+/// Finalize and drain the verifier before dropping the staged files, even
+/// for an unstarted plan or a version decline.
+struct ScopedTurn {
+    _credentials: StagedCredentials,
+    turn: Option<Box<dyn VibeTurn>>,
+    secrets: AttemptSecrets,
+}
+
+impl Drop for ScopedTurn {
+    fn drop(&mut self) {
+        self.turn.take().expect("finalize OIDC once").finalize();
+        self.secrets.refresh();
+        self.secrets.unwatch_staged();
+    }
+}
+
+fn stage_home(
+    ctx: &LaunchContext<'_>,
+    home: &Path,
+    credential: &Credential,
+    hands: Option<&BoxedHands>,
+) -> Result<Option<ScopedTurn>, Error> {
+    Ok(stage::apply(home, hands, || {
+        let Credential::Oidc { source } = credential else {
+            return Ok(None);
+        };
+        let credentials = StagedCredentials(File::open(home).map_err(stage::Error::Io)?);
+        let secrets = ctx.secrets.clone();
+        let turn = coordinator(ctx)?.prepare(source, home, &|name, bytes| {
+            secrets.add_mask_only(name, bytes)
+        })?;
+        secrets.watch_coordinated(home.join(stage::OIDC_FILE), turn.verifier());
+        Ok(Some(ScopedTurn {
+            _credentials: credentials,
+            turn: Some(turn),
+            secrets,
+        }))
+    })?)
 }
 
 pub(super) struct ArgvSpec<'a> {
@@ -669,12 +653,13 @@ pub(super) fn build_argv(spec: &ArgvSpec<'_>) -> Result<Vec<String>, Error> {
     let cwd = spec.directory.to_str().ok_or(Error::WorkdirText)?;
     let prompt = spec.prompt.to_str().ok_or(Error::Target)?;
     let out_dir = spec.out_dir.to_str().ok_or(Error::Target)?;
-    let mut argv = ArgvBuilder::new(spec.bin)
-        .args(["--workdir", cwd, "--trust"])
-        .args(["--model", spec.pin.served, "--thinking", &spec.pin.effort]);
+    // --trust would activate project .vibe/config.toml, including its MCP servers.
+    let mut argv = ArgvBuilder::new(spec.bin).args(["--workdir", cwd]);
     argv = match spec.offered {
         Some(id) => argv.args(["--resume", id]),
-        None => argv.args(["--session-id", spec.session_id]),
+        None => argv
+            .args(["--model", spec.pin.served, "--thinking", &spec.pin.effort])
+            .args(["--session-id", spec.session_id]),
     };
     argv = argv
         .args(["--output", "streaming", "--output-dir", out_dir])

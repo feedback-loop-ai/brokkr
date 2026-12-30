@@ -76,6 +76,8 @@ pub use super::operator::SettleRefusal;
 #[derive(Debug, Error)]
 pub enum EngineError {
     #[error(transparent)]
+    Executor(#[from] brokkr_hands::turn::Unavailable),
+    #[error(transparent)]
     Entry(#[from] crate::bundle::entry::EntryError),
     #[error(transparent)]
     EntryRecord(#[from] brokkr_core::entry::EntryRead),
@@ -257,15 +259,13 @@ pub enum EngineError {
     },
 }
 
-/// Which slice of decision 0046 ruling 6 builds a boundary this engine
-/// does not: the refusing arm of the narrowing from five words to the
-/// three composition is written over (design DD17). `None` for the
-/// three this engine builds.
+/// Why local composition cannot build this boundary (design DD17).
+/// A remote turn has its own probe before local composition is considered.
 pub(crate) fn unbuilt_slice(boundary: Boundary) -> Option<&'static str> {
     built_boundary(boundary).err()
 }
 
-/// The three mechanisms implemented by this engine. The entry fence
+/// The mechanisms implemented by local composition. The entry fence
 /// narrows the realm vocabulary before composition (DD2, DD17).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuiltBoundary {
@@ -281,14 +281,37 @@ pub(crate) fn built_boundary(boundary: Boundary) -> Result<BuiltBoundary, &'stat
         Boundary::Harness => Ok(BuiltBoundary::Harness),
         Boundary::Open => Ok(BuiltBoundary::Open),
         Boundary::Seatbelt => Err("ii"),
+        Boundary::MicroVm => Err("remote turn only"),
         Boundary::Container => Ok(BuiltBoundary::Container),
     }
 }
 
-/// The engine's entry fence for a boundary it does not build: refused
-/// only when the bundle asks for a box at all, because a bundle with no
-/// hands site asks nothing of the machine.
+/// The unconfigured engine refuses remote execution even without hands.
+/// A local boundary still needs to be built only for sites with hands.
 pub(super) fn refuse_unbuilt(bundle: &Bundle) -> Result<(), EngineError> {
+    refuse_unbuilt_with(bundle, None)
+}
+
+pub(super) fn refuse_unbuilt_with(
+    bundle: &Bundle,
+    executor: Option<&dyn brokkr_hands::turn::TurnExecutor>,
+) -> Result<(), EngineError> {
+    if bundle.boundary == Boundary::MicroVm {
+        if bundle.seats.values().any(|seat| seat.body.contains_gate()) {
+            return Err(EngineError::Invariant(
+                "microvm",
+                crate::bundle::MICROVM_GATE.into(),
+            ));
+        }
+        brokkr_hands::turn::probe(executor)?;
+        if bundle.manifest.get("turn_executor") != Some(&brokkr_protocol::turn::pin()) {
+            return Err(EngineError::Invariant(
+                "microvm",
+                "turn executor pin mismatch".into(),
+            ));
+        }
+        return Ok(());
+    }
     match unbuilt_slice(bundle.boundary) {
         Some(slice) if !bundle.hands.is_empty() => Err(EngineError::UnbuiltBoundary {
             boundary: bundle.boundary,

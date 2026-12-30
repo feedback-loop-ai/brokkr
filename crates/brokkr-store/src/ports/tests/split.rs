@@ -928,7 +928,11 @@ fn assert_split_export_import_parity(
     let exported = journal.export_ndjson("split-1").unwrap();
     let mut legacy = Store::open(&base.join("legacy.db")).unwrap();
     legacy
-        .import_run(&exported, manifest, std::path::Path::new("split-1.ndjson"))
+        .import_run(
+            &exported,
+            &serde_json::from_value(manifest.clone()).unwrap(),
+            std::path::Path::new("split-1.ndjson"),
+        )
         .unwrap();
     assert_eq!(legacy.export_ndjson("split-1").unwrap(), exported);
 

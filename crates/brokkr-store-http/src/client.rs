@@ -13,13 +13,12 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::io::{self, BufRead, BufReader};
 use std::num::NonZeroUsize;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread::{self, ThreadId};
 use std::time::Duration;
 
 use brokkr_store::ports::PortLock;
-use brokkr_store::StoreError;
+use brokkr_store::{StoreError, TopologyRefusal};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use ureq::http::Response;
@@ -54,7 +53,7 @@ const ANSWER_WAIT: Duration = Duration::from_secs(300);
 /// [`ProjectionStore`] and [`CoordinationStore`] each a POST to the
 /// store's `/v1` contract (decision 0156).
 ///
-/// Clones share one connection pool and one table of route fences, so a
+/// Clones share one connection pool and one client identity, so a
 /// [`Journal`] built over clones of one store keeps a fenced append inside
 /// its fence.
 ///
@@ -67,14 +66,11 @@ pub struct HttpStore {
     inner: Arc<Client>,
 }
 
-static NEXT_CLIENT_ID: AtomicU64 = AtomicU64::new(1);
-
 struct Client {
-    id: u64,
+    id: Uuid,
     endpoint: Endpoint,
     token: Token,
     agent: Agent,
-    fences: Mutex<Vec<Fence>>,
     locks: Mutex<Vec<HeldLock>>,
     body_max: AtomicUsize,
 }
@@ -100,10 +96,10 @@ struct LockScope {
 }
 
 thread_local! {
-    static LOST_PROOFS: RefCell<Vec<(u64, Vec<LockSubject>)>> = const { RefCell::new(Vec::new()) };
+    static LOST_PROOFS: RefCell<Vec<(Uuid, Vec<LockSubject>)>> = const { RefCell::new(Vec::new()) };
     static LOCK_SCOPE: RefCell<Option<LockScope>> = const { RefCell::new(None) };
     static SERVED_LOG_ID: Cell<Option<Uuid>> = const { Cell::new(None) };
-    static ACTIVE_HTTP_FENCE: Cell<bool> = const { Cell::new(false) };
+    static ACTIVE_HTTP_FENCE: RefCell<Option<Fence>> = const { RefCell::new(None) };
 }
 
 struct ScopeGuard(Option<LockScope>);
@@ -174,33 +170,18 @@ fn lock_applies(held: &HeldLock, scope: Option<&LockScope>) -> bool {
 
 /// A route fence standing on one thread while its fenced append runs.
 struct Fence {
-    thread: ThreadId,
+    client_id: Uuid,
     run_id: String,
     routes: FenceReq,
     used: bool,
 }
 
-/// The top fence for this thread, removed on both return and unwind.
-struct StandingFence<'a> {
-    store: &'a HttpStore,
-    thread: ThreadId,
-}
+/// Remove the thread's fence on both return and unwind.
+struct StandingFence;
 
-impl StandingFence<'_> {
-    fn position(&self, fences: &[Fence]) -> usize {
-        fences
-            .iter()
-            .rposition(|fence| fence.thread == self.thread)
-            .expect("the fence this call stood")
-    }
-}
-
-impl Drop for StandingFence<'_> {
+impl Drop for StandingFence {
     fn drop(&mut self) {
-        ACTIVE_HTTP_FENCE.set(false);
-        let mut fences = self.store.fences();
-        let at = self.position(&fences);
-        fences.remove(at);
+        ACTIVE_HTTP_FENCE.take();
     }
 }
 
@@ -257,11 +238,10 @@ impl HttpStore {
         }
         HttpStore {
             inner: Arc::new(Client {
-                id: NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed),
+                id: Uuid::new_v4(),
                 endpoint,
                 token,
                 agent: Agent::new_with_config(config.build()),
-                fences: Mutex::new(Vec::new()),
                 locks: Mutex::new(Vec::new()),
                 body_max: AtomicUsize::new(0),
             }),
@@ -414,42 +394,39 @@ impl HttpStore {
         routes: FenceReq,
         append: impl FnOnce() -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if ACTIVE_HTTP_FENCE.get() {
-            return Err(brokkr_store::TopologyRefusal::NestedRouteFence.into());
-        }
-        ACTIVE_HTTP_FENCE.set(true);
-        let thread = thread::current().id();
-        self.fences().push(Fence {
-            thread,
-            run_id: run_id.to_string(),
-            routes,
-            used: false,
-        });
-        let stood = StandingFence {
-            store: self,
-            thread,
-        };
+        ACTIVE_HTTP_FENCE.with_borrow_mut(|active| {
+            if active.is_some() {
+                return Err(TopologyRefusal::NestedRouteFence);
+            }
+            *active = Some(Fence {
+                client_id: self.inner.id,
+                run_id: run_id.to_string(),
+                routes,
+                used: false,
+            });
+            Ok(())
+        })?;
+        let _stood = StandingFence;
         let appended = append();
-        let used = {
-            let fences = self.fences();
-            fences[stood.position(&fences)].used
-        };
+        let used = ACTIVE_HTTP_FENCE
+            .with_borrow(|active| active.as_ref().expect("the fence this call stood").used);
         match appended {
             Ok(_) if !used => Err(HttpStoreError::FenceUnused(run_id.to_string()).into()),
             appended => appended,
         }
     }
 
-    /// The route fence standing for `run_id` on this thread, marked used.
-    fn fence_for(&self, run_id: &str) -> Option<FenceReq> {
-        let thread = thread::current().id();
-        let mut fences = self.fences();
-        let fence = fences
-            .iter_mut()
-            .rev()
-            .find(|fence| fence.thread == thread && fence.run_id == run_id)?;
-        fence.used = true;
-        Some(fence.routes.clone())
+    /// The route fence standing for `run_id` on this thread, if owned by this client.
+    fn fence_for(&self, run_id: &str) -> Result<Option<FenceReq>, TopologyRefusal> {
+        ACTIVE_HTTP_FENCE.with_borrow(|active| {
+            let Some(fence) = active.as_ref().filter(|f| f.run_id == run_id) else {
+                return Ok(None);
+            };
+            if fence.client_id != self.inner.id {
+                return Err(TopologyRefusal::MixedStoreHandles);
+            }
+            Ok(Some(fence.routes.clone()))
+        })
     }
 
     /// Carry synthetic lost subjects only on calls made through this store
@@ -465,13 +442,6 @@ impl HttpStore {
         });
         let _guard = LostProofsGuard;
         call()
-    }
-
-    fn fences(&self) -> std::sync::MutexGuard<'_, Vec<Fence>> {
-        self.inner
-            .fences
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
     }
 }
 

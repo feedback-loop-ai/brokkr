@@ -766,12 +766,13 @@ same seat at launch too, rather than launch it with Qoder's own tools.
 Levels 1, 2, and 3 add `brokkr driver grok`. Copy [the example adapter](../examples/adapters/grok.json)
 into your world's adapters directory. All four models are provisional. A realm may
 hire them for unboxed or boxed work or review offices listed under `provisional_offices`.
-They cannot hold a judge or gate office. At level 2 (decision 0182), unboxed
+They cannot hold a judge or gate office. At level 2 (decision 0182), unboxed and boxed
 work seats declare `record_kinds` with `grok-session`, keep their engine-owned
 HOME under the site's keyed scratch tree (decision 0161), expose
 `chat_history.jsonl` to the transcript reader, and confirm `-r <UUID>` rejoins
-against preserved pre-turn history and new-turn served models; boxed seats and
-seats without a kept home stay cold with transcript kind `none`.
+against preserved pre-turn history and new-turn served models. Changing
+between native and boxed hands starts a new session. Seats without a kept
+home stay cold with transcript kind `none`.
 
 | Alias | Requested id | Served id | Efforts |
 | --- | --- | --- | --- |
@@ -781,9 +782,9 @@ seats without a kept home stay cold with transcript kind `none`.
 | `grok-45` | `grok-4.5` | `grok-4.5-build` | `low`, `medium`, `high` |
 
 Sign in to Grok Build on the host. The engine links the operator's
-`~/.grok/auth.json` into a fresh private HOME and supplies its own
-`~/.grok/config.toml`. The driver looks a bare `binary` name up in the
-absolute directories of the host's `PATH`, so an install in `~/.local/bin`
+`~/.grok/auth.json` into the private HOME. Only unboxed seats
+receive the engine's `~/.grok/config.toml`. The driver looks a bare `binary`
+name up in the absolute directories of the host's `PATH`, so an install in `~/.local/bin`
 is found; `BROKKR_GROK_BIN` overrides it. The child's own `PATH` stays
 `/usr/bin:/bin`. The child receives
 an engine-built environment and no parent API keys. The driver sets all eighteen
@@ -797,8 +798,9 @@ The driver supplies the prompt in a file and starts Grok Build in an
 untrusted workdir. It passes the workdir's AGENTS.md as rules if present,
 with a 64 KiB limit. It disables memory, subagents and native web search.
 The engine HOME and the untrusted folder keep user and project MCP
-servers out of the cold and replacement turns. When the engine supplies `scratch_dir`, the private HOME,
-`config.toml`, prompt file and temporary directory are staged inside it.
+servers out of cold, replacement and resumed turns. When the engine supplies
+`scratch_dir`, the prompt file, temporary directory and any disposable HOME
+are staged inside it.
 Without `scratch_dir`, they are staged in a private temporary directory
 under `/tmp`, as opencode and pi stage theirs; an unboxed seat can still
 read that directory through `HOME`.
@@ -842,25 +844,33 @@ prompt directs the seat to `brokkr__workspace` through `search_tool` and
 restricted to `brokkr__workspace`), and post-turn verification refuses any
 turn whose `events.jsonl` records `mcp_server_failed` or fails to confirm a
 clean `brokkr` connection, or whose `tool_definitions.json` does not offer
-exactly `search_tool` and `use_tool`.
+exactly `search_tool` and `use_tool`. On rejoin the driver verifies the
+saved event length and SHA-256 before launch, checks the prefix again
+after exit and requires fresh connection and initialization events in the
+appended bytes. A cold fallback retains the boxed restrictions.
 [Grok Build 1.0.106 record](../evidence/adapters/grok-build-1-0.md)
 
 ### Muse Code, a provisional harness
 
 Copy the [example adapter](../examples/adapters/muse.json) into the world's
-adapters directory. Set `binary` and both `measured_on.binary` fields to the path of the
+adapters directory. Set `binary` and all six `measured_on.binary` fields to the path of the
 versioned `muse-bin-<version>` that Meta's launcher installs. The launcher checks hourly and can update both
 itself and the binary. A bare name such as `muse-bin-<version>` is looked up on
 the host's `PATH`, and `BROKKR_MUSE_BIN` can override the adapter's binary.
-Register the work or review office under `provisional_offices`. Under
-`boundary: namespace` nothing more is needed: Brokkr stages Muse's private HOME
-under the host's `/tmp`. Under `boundary: container`, enable
-`"workspace_scratch": true` in `.brokkr/container.json` (or
-`$XDG_CONFIG_HOME/brokkr/container.json`) to stage it in the workspace instead:
-the runtime then supplies `scratch_dir` under
-`<workdir>/.brokkr/work/scratch`. Level 1
-serves unboxed seats and all five aliases are provisional. Gates refuse
-them. Each turn starts fresh, without a retained transcript or rejoin.
+Register the work or review office under `provisional_offices`. Brokkr
+stages Muse's private HOME in host temporary storage under `boundary: namespace`
+and for boxed container seats, even when the runtime supplies scratch.
+For an unboxed seat under `boundary: container`, enable
+`"workspace_scratch": true` in `.brokkr/container.json` or
+`$XDG_CONFIG_HOME/brokkr/container.json` to stage HOME in the workspace.
+The runtime then supplies `scratch_dir` under
+`<workdir>/.brokkr/work/scratch`. All five aliases are provisional and gates refuse them.
+The adapter keeps a work site's Muse data under its keyed
+engine home. The local reader shows the committed messages, reasoning summaries
+and tool exchanges in `$XDG_DATA_HOME/muse/sessions/YYYY/MM/DD/<id>/session.jsonl`.
+An unboxed visit can rejoin with `exec --session-id` on Muse 1.4.28 in the
+original directory. Brokkr checks the prior log before passing the id and
+confirms the resumed turn against the export. Each turn stages a fresh private HOME.
 [Controller's record](../evidence/adapters/muse-code-1-4.md)
 
 | Alias | Model ID | Efforts |
@@ -884,13 +894,14 @@ Run `muse login` on the host. Brokkr checks that the operator's `HOME` is an
 existing absolute directory, resolves `~/.config/muse/auth.json` to its
 canonical path, and links it into a fresh engine HOME with its
 own XDG directories (including a `0700` `XDG_RUNTIME_DIR`) and `TMPDIR`. Where
-that HOME stands depends on whether the runtime supplies `scratch_dir`:
+that HOME stands depends on the seat's hands and scratch settings.
 
-- Supplied, under `boundary: container` with `workspace_scratch` enabled: the
-  HOME is staged only inside that directory. An empty, relative or non-string
+- An unboxed container seat with `workspace_scratch` enabled stages HOME
+  inside the supplied `scratch_dir`. An empty, relative or non-string
   `scratch_dir`, one that leaves the workspace, and one that follows a symlink
   each refuse before spawn.
-- Absent, under every other configuration, `boundary: namespace` included: the
+- Boxed seats always use the host temporary root, including container seats
+  with `workspace_scratch`. Unboxed seats use it when `scratch_dir` is absent.
   HOME is a fresh `0700` directory `brokkr-muse-<id>` under the host's `/tmp`,
   so staging leaves the worktree unchanged. Brokkr refuses when `/tmp` lies
   inside the seat's own paths.
@@ -928,6 +939,17 @@ unlocking so any surviving descendant keeps the lock until the kernel releases
 it on exit.
 [Controller's record](../evidence/adapters/muse-code-1-4.md)
 
+For boxed hands the driver starts an untrusted `muse serve` with the empty
+preset and experimental session MCP admission. It stages HOME outside the
+workspace even when scratch is supplied. The engine's required stdio server
+must be the only server admitted on start and resume. A missing grant,
+a different server or a failed startup refuses the turn. The main model
+has only the engine namespace. Serve's goal-reminder child contributes its
+own reported tokens to the turn totals. Other hidden calls refuse the turn.
+[Level 3 measurements](../evidence/adapters/muse-code-1-4.md#level-3-boxed-hands)
+
+The following options and hook checks apply to unboxed `exec` seats.
+
 | Exec option | Purpose |
 |---|---|
 | `--json` | Read the machine stream, including its final terminal row and token totals. |
@@ -944,7 +966,7 @@ it on exit.
 
 Workspace trust stays off. The private HOME excludes user MCP configuration,
 and untrusted operation withholds project servers, rules, skills and hooks.
-Muse also withholds the run's own MCP server in that posture.
+Muse exec also withholds the run's own MCP server in that posture.
 [Controller's record](../evidence/adapters/muse-code-1-4.md#mcp-isolation-si2)
 
 The engine HOME's settings register a Brokkr `PreToolUse` hook. It admits only
@@ -1009,12 +1031,12 @@ provisional models. All three aliases are provisional.
 | `vibe-mistral-5-flash` | `mistral-5-0-flash` | `off`, `low`, `medium`, `high` |
 | `vibe-mistral-5-nano` | `mistral-5-0-nano` | `off`, `low`, `high`, `max` |
 
-Supply `MISTRAL_API_KEY` for an unboxed seat, or sign in to the operator's
-`~/.vibe` OIDC token store for a boxed seat. `BROKKR_VIBE_BIN` selects the binary,
-which defaults to `vibe`. The driver refuses before launch when neither credential is
-present, stages only `~/.vibe/auth_mechanism.json`, `~/.vibe/oidc_tokens.json` and
-`~/.vibe/model_catalog_cache.json` with mode `0600` into a fresh private
-`VIBE_HOME`, and writes this strict isolation config:
+Supply `MISTRAL_API_KEY` for either standing or sign in to Vibe on the host
+for boxed OIDC. `BROKKR_VIBE_BIN` selects the executable, which defaults to
+`vibe`. The driver requires a credential. For OIDC it stages access-only
+`~/.vibe/oidc_tokens.json` and the available `~/.vibe/auth_mechanism.json` and
+`~/.vibe/model_catalog_cache.json` in the private `VIBE_HOME` with mode `0600`.
+Refresh stays on the host. Brokkr rewrites these defaults on every turn.
 
 ```toml
 enable_telemetry = false
@@ -1026,12 +1048,11 @@ enable_connectors = false
 enable_background_processes = false
 ```
 
-OIDC-backed seats require boxed hands because an unboxed seat's native read tools can
-read `<VIBE_HOME>/oidc_tokens.json`; the driver refuses an OIDC launch without boxed hands
-before staging any credential. The driver passes `--workdir <CWD> --trust --model
-<MODEL> --thinking <EFFORT>`, the session selector, `--output streaming --output-dir
-<OUT_DIR> --prompt-file <PROMPT_FILE>`, and `--auto-approve` (with `--enabled-tools
-'brokkr*'` when boxed). It validates every model's effort list before launch, refuses
+Unboxed tools can read the home, so OIDC requires boxed hands. The driver
+passes `--workdir <CWD>`, the session selector, `--output streaming --output-dir
+<OUT_DIR> --prompt-file <PROMPT_FILE>` and `--auto-approve`. It omits
+`--trust` to prevent project configuration from starting other servers.
+It validates every model's effort list before launch, refuses
 authored options, accepts both flat OIDC objects and Vibe 3.2.7's versioned
 `entries["cli-oidc:v1:tokens"]` JSON-encoded string envelope (rejecting duplicate outer or
 inner members while keeping collected masks), and masks the outer and decoded inner OIDC
@@ -1040,22 +1061,28 @@ token strings plus `MISTRAL_API_KEY` through the seat's bindings. Vibe writes re
 the staged tree user-writable before removal.
 
 A turn reads the NDJSON stream and `<OUT_DIR>/export.json` written on every exit. The export must
-carry schema 1, version `3.2.7`, the launched session UUID, an outcome matching the exit
+carry schema 1, a 3.x release at or above `3.2.9`, the launched session UUID, an outcome matching the exit
 code, consistent input/output/cache token counts, a non-negative cost, and an
 `active_model` equal to the pinned served id. Input tokens, output tokens and cached
 input tokens are journaled; a zero cost on a subscription plan is recorded as cost not
 reported, and a positive cost is journaled as USD. Effort is checked at launch only.
 
-Level 2 keeps an unboxed work seat's private `VIBE_HOME` in the site's keyed seat
-directory. A cold visit passes `--session-id <UUID>`; a qualified unboxed rejoin passes
-`--resume <UUID>` and requires the stream and export to repeat the exact offered UUID.
-Boxed seats are cold only and refuse a rejoin offer. Level 3 writes `enable_mcp = true`,
+Level 2 keeps a work seat's `VIBE_HOME` with or without boxed hands on
+Linux. A cold launch takes `--session-id <UUID> --model <MODEL> --thinking
+<EFFORT>`. Only Vibe 3.2.9 qualifies for `--resume <UUID>`. The session
+supplies both pins on resume. Brokkr checks the UUID, directory, boxed
+status, model and thinking level before launch and starts cold under the
+current restrictions on a mismatch. The stream and export must confirm
+the UUID. A boxed turn fails on an `integrations_unavailable` warning or a
+brokkr MCP connection failure even when Vibe reports success.
+
+Level 3 writes `enable_mcp = true`,
 `enabled_tools = ["brokkr*"]` and one stdio `mcp_servers` entry for `brokkr hands
 serve` into `<VIBE_HOME>/config.toml`, and passes `--auto-approve --enabled-tools
 'brokkr*'`. Measured live, the workspace hands tool ran inside Brokkr's box while native
 `file_system.bash` was denied even with `--auto-approve`, and Vibe's `run_typescript`
 sandbox could not reach a canary in `VIBE_HOME` or read processes.
-[Mistral Vibe 3.2.7 record](../evidence/adapters/mistral-vibe-3-2.md)
+[Mistral Vibe 3.2 record](../evidence/adapters/mistral-vibe-3-2.md)
 
 ### opencode, a provisional harness
 
@@ -1079,7 +1106,7 @@ The Google AI Ultra aliases require boxed hands.
 | `opencode-gemini4-hydrogen` | `google-ai-plan/gemini-4-hydrogen` | `low`, `medium`, `high`, `xhigh` | `google-ai-plan` login |
 | `opencode-gemini-helium` | `google-ai-plan/gemini-helium` | `low`, `medium`, `high`, `xhigh` | `google-ai-plan` login |
 
-Install OpenCode 2.5.1. The adapter passes the model and effort to Brokkr,
+Install OpenCode 2.6.4. The adapter passes the model and effort to Brokkr,
 which sends a single `-m provider/model#effort` to OpenCode. The engine
 stages a pinned catalog, fixes the provider's base URL from it, disables
 catalog fetch and auto-update, enables only the named provider, and
@@ -1106,7 +1133,7 @@ unmeasured, while a warning in the turn's own logs refuses the turn
 after it ran (an attempt whose deadline has already elapsed also refuses
 as timed out without spawning). The PTY sockets live
 under the seat's private temporary directory. The driver disables
-project and Claude configuration and passes the working directory's
+default plugins, project and Claude configuration and passes the working directory's
 AGENTS.md as an absolute instruction path when present. A host with
 managed `opencode.json` or `opencode.jsonc` is refused.
 [Controller's record](../evidence/adapters/opencode-cli-2-5.md#service-and-processes-new-in-2x)
@@ -1155,7 +1182,10 @@ and retries while the run is live and applies the seat-tree rules when
 the run ends. Without a retained home, the store lasts for the launch.
 The engine chooses the cold session ID and passes it with `-s`.
 
-An eligible unboxed work seat rejoins with `-s <id>`. The driver checks
+Eligible work seats rejoin with `-s <id>` on OpenCode 2.6.4. The
+example declares `work-site` without hands and `work-site-boxed`
+for namespace hands. Each standing requires its own sealed measurement.
+A store from another standing starts a fresh session instead. The driver checks
 that the live export contains the history last kept for that root before
 running the turn. The final export must contain the pre-turn history
 followed by the newly streamed assistant turn, in the same session and
@@ -1173,10 +1203,11 @@ The reader opens the kept export beside the SQLite store read-only.
 
 #### Level 3 with workspace hands
 
-Boxed seats use a temporary store and refuse rejoin before opening a
-store. OpenCode 2.5.1 cannot report its offered tool set to the driver
-at runtime, so boxed seats rely on the measured configuration and the
-version pin: `permission` starts with `*` denied, allows only the
+On [cold and resumed turns](../evidence/adapters/opencode-cli-2-6.md),
+the driver enforces the same boxed configuration, including when a
+declined offer starts cold. OpenCode does not report its offered tool set
+to the driver at runtime. Boxed seats rely on the measured configuration
+and version pin. The `permission` block starts with `*` denied, allows only the
 engine's local MCP tool `brokkr_workspace`, and denies `execute`,
 `external_directory` and `doom_loop`, while `mcp` holds only the
 engine's server. The engine binds `brokkr hands serve` to the site's
@@ -1197,13 +1228,16 @@ copied refresh token and DPoP private key in `OPENCODE_DB`.
 
 Before each Ultra launch, the driver opens the operator's
 `$XDG_DATA_HOME/opencode/opencode.db` (or `~/.local/share/opencode/opencode.db`)
-read-only/immutable without modifying it, initializes a fresh mode-0600
-`OPENCODE_DB` inside the seat's private launch directory (mode 0700, removed on
-drop), and copies only the single `credential` row where
+through a read-only snapshot and copies into a private mode-0600
+`OPENCODE_DB` only the single active `credential` row where
 `integration_id = 'google-ai-plan'` (never linking or sharing the operator's
 store, and requiring no environment API key). Missing or malformed credentials
 refuse before launch. Both initial and in-turn refreshed secret strings are
-masked from all driver output.
+masked from all driver output. A kept Ultra database retains this
+credential and its masking history under the protected site home until
+sweep. Only boxed Ultra launches can reopen it. Each rejoin refreshes
+the credential in place and preserves session rows. A cold replacement
+stages a new database. Without retention the database is removed on drop.
 
 The pinned catalog includes the `google` provider entries for Neon, Carbon and
 Hydrogen, and selecting `google-ai-plan/gemini-helium` emits the measured
@@ -1317,9 +1351,9 @@ prompts and responses under its Unpaid Services terms.
 [Pi 1.9.0 Ultra measurements](../evidence/adapters/pi-cli-1-9-google-ai-ultra.md);
 Gemini Helium is recorded in that file's 2026-12-18 pi 1.10.0 addendum.
 
-#### An unboxed pi seat’s retained session
+#### A pi seat’s retained session
 
-Level 2 keeps an unboxed seat's JSONL session in its own directory in the
+Level 2 keeps a boxed or unboxed seat's JSONL session in its own directory in the
 keyed seat tree outside the worktree (decision 0161). With an engine home,
 the driver passes an explicit `--session-dir` so project settings cannot
 redirect the store. A cold visit creates an ID and passes it
@@ -1327,7 +1361,10 @@ with `--session-id`. The ID becomes a root only after pi names it on stdout
 and the store contains exactly one matching session file with the same header.
 The creation warning on that cold visit is expected.
 
-A qualifying unboxed work seat on pi 1.9.0 can rejoin its own kept session.
+A qualifying work seat on pi 1.10.0 can rejoin its own kept session
+with the same hands. A change between boxed and unboxed hands starts
+cold. Version drift also starts cold when the launch guard admits it.
+Both cases preserve the current seat's tool restrictions.
 The driver passes `--session` with the exact file path. The same ID can
 exist in sessions created from different working directories, so pi must
 repeat the kept ID, creation timestamp and working directory on stdout.
@@ -1346,10 +1383,12 @@ behaviors and MCP isolation on Linux.
 
 #### A boxed pi seat
 
-At level 3 (decision 0158), boxed pi starts with `--no-session` and refuses
-rejoin offers. A boxing site whose sealed intent has an empty server set
-receives `NotSealed`. Level 1 served that site unboxed. The engine sets `--agent-dir` and
-`PI_CODING_AGENT_DIR` to the same private directory. Its MCP
+At level 3 (decision 0158), boxed pi can keep a session at a namespace
+work site. Probes and launches without a kept home use `--no-session`.
+A boxing site whose sealed intent has an empty server set receives
+`NotSealed`. Each launch sets `--agent-dir` and `PI_CODING_AGENT_DIR` to
+the same fresh private directory. The engine removes this directory,
+including any staged Ultra credential, after the attempt. Its MCP
 configuration file, mcp.json, names one server that runs the engine's
 `brokkr hands serve` with the site's sealed box configuration. The launch uses
 `-e builtin:mcp --no-builtin-tools`. Its server uses `"exposure": "direct"`
@@ -1359,12 +1398,13 @@ no Bash tool, so the launch omits `--tools` and the allow-gate and
 refuses authored `--allow-bash` grants. The adapter declares an empty
 native capability inventory and does not carry brokered capabilities.
 
-The driver requires a system message whose `toolsAdded` lists exactly
-`mcp__brokkr__workspace` before it accepts an assistant message or a tool
-checkpoint. A missing declaration or an extra tool refuses the turn and
-reports the declared names. A malformed declaration, a tool event with a
-missing or malformed name, or a boxed tool completion with a different
-name also refuses the turn.
+A cold turn requires a system message whose `toolsAdded` lists exactly
+`mcp__brokkr__workspace` before any assistant message or tool checkpoint.
+On [pi 1.10.0 rejoin](../evidence/adapters/pi-cli-1-10.md) pi can omit an
+unchanged declaration. In that case the driver requires a workspace
+execution start before accepting a final answer or tool completion.
+It refuses a malformed or changed declaration, a tool removal, or a
+different tool in an assistant request, start or completion.
 In the recording where the server failed to start, pi exited zero with
 empty stderr and no declared tools. If a server dies during a call, pi
 reports `isError: true`; the driver still requires the wire `toolCallId`
@@ -2770,11 +2810,11 @@ stands and nothing here is claimed. The evidence is
 | `lanetally` | Cold and replacement without hands, through the wrapper itself: launcher sha256 `b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb` running LaneTally's session-wrapper.sh at 4614bb7, sha256 `ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7`, over Claude Code 2.1.287 (cold) and 2.1.308 (replacement). | Process reads; store read is `unsupported`, and native write is `unsupported` cold and unmeasured on replacement. A different wrapper is a different measurement. |
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | All four shapes on Qoder CLI 1.1.95, against planted user, local, project and plugin sentinels ([second measurement](../evidence/adapters/qoder-cli-1-1.md#second-measurement-on-1195-the-short-security-set-again-and-a-boxed-turn-2026-11-22)). Cold and replacement without hands, ambient: `q95-01-positive-control`, `q95-07-cold`, `q95-11-replacement`, `q95-15-carriage-replacement`, as Q01, Q07, Q10, Q11 and Q15 were on 1.1.92; carriage: `q95-14` and `q95-15`. Cold and replacement boxed, every axis: ambient `box-engine-workspace-tool` and its replacement; native write `box-other-natives` (no tool of Qoder's own exists, by Qoder's `--tools ""`) and the hands tool's write; store read `box-store-drive` against its control (the box's seal) and `box-store` (no native tool, Qoder's own); process read `box-reach` (4 `/proc` entries, bubblewrap as process 1). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. No shape stays on 1.1.92. | Native write, store read and process read without hands: Qoder's permission check refused the attempts (Q12, 1.1.92 only), and that check is not an isolation mechanism. The native-tool absence of a boxed shape is Qoder's own tool list, not an operating-system boundary. A managed or enterprise MCP configuration. A boxed turn on a model other than Fast and Qwen4-Max. |
-| `opencode` (example) | Cold and replacement on Linux on 2.5.1 without hands (iso-03, iso-04) and with only the configured engine sentinel (iso-08, iso-09). Resume on 2.5.1 without hands (iso-10) and with only the configured engine carriage (iso-11). Level 3 captures offer only the hands tool, and the driver refuses managed config. | HOME isolation needs a private HOME (iso-02) or `OPENCODE_CONFIG_DIR` (iso-14). The real box's reach, macOS and a real managed config were unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-2-5.md#mcp-isolation-si2) |
-| `grok` (example) | Cold and replacement on Linux, unboxed and boxed, use a fresh engine HOME and an untrusted workdir; boxed turns carry `brokkr hands serve` in a per-run `--agent` file with `--tools search_tool,use_tool` and `--allow MCPTool(brokkr__*)`. | Brokered capability servers, store reach, process reach and macOS are unmeasured. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
-| `pi` (example) | Cold and replacement on Linux. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
-| `muse` (example) | Cold and replacement, without hands, on Muse Code 1.4.28. The private HOME excludes user MCP configuration, and an untrusted workspace withholds project and run servers. | Native write, store read, process read and macOS are unmeasured. [Controller’s record](../evidence/adapters/muse-code-1-4.md#mcp-isolation-si2) |
-| `vibe` (example) | Cold and replacement on Linux on Vibe 3.2.7, with and without boxed hands, and resume `vibe-work-site` without hands. Every launch uses a fresh private VIBE_HOME with strict isolation defaults and copies only the measured credential files. | Unboxed native write, store read and process read; boxed rejoin, macOS and reach beyond the measured `run_typescript` canary. [Mistral Vibe record](../evidence/adapters/mistral-vibe-3-2.md) |
+| `opencode` (example) | Cold and replacement on Linux on 2.5.1 without hands (iso-03, iso-04) and with only the configured engine sentinel (iso-08, iso-09). [Resume on 2.6.4](../evidence/adapters/opencode-cli-2-6.md) without hands and with only the configured engine carriage on namespace seats. Level 3 captures offer only the hands tool, and the driver refuses managed config. | HOME isolation needs a private HOME (iso-02) or `OPENCODE_CONFIG_DIR` (iso-14). The real box's reach, macOS and a real managed config were unmeasured. [Controller’s record](../evidence/adapters/opencode-cli-2-5.md#mcp-isolation-si2) |
+| `grok` (example) | Cold, replacement and resumed turns on Linux use an engine-owned HOME and an untrusted workdir. Boxed turns carry `brokkr hands serve` in a per-run `--agent` file with `--tools search_tool,use_tool` and `--allow MCPTool(brokkr__*)`. | Brokered capability servers, store reach, process reach and macOS are unmeasured. [Grok Build record](../evidence/adapters/grok-build-1-0.md#mcp-isolation-si2) |
+| `pi` (example) | Cold and replacement on Linux. Both standings support [kept rejoin on pi 1.10.0](../evidence/adapters/pi-cli-1-10.md). Only the workspace tool appeared on the boxed requests. The unboxed flags kept the planted servers from starting on fresh turns (iso-13 and iso-14) and on a kept session and rejoin (iso-16 and iso-17). The boxed flags started the engine sentinel alone (iso-19 to iso-21). The capture proxy recorded only sentinel tools for the boxed shape, and the native Bash and write request used the workspace tool (l3-native-slip-attempt in the [pi record](../evidence/adapters/pi-cli-1-9.md#level-3-boxed-hands)). | Native write for the unboxed shape, store read, process read, the production box's reach and macOS are unmeasured. |
+| `muse` (example) | Cold and replacement on Muse Code 1.4.28. Boxed serve admits only the required engine. The private HOME excludes user MCP configuration, and an untrusted workspace withholds project and run servers. | Unboxed native write, store read, process read and macOS remain unmeasured. [Controller’s record](../evidence/adapters/muse-code-1-4.md#level-3-boxed-hands) |
+| `vibe` (example) | Cold, replacement and resume on Linux on Vibe 3.2.9, with and without boxed hands. Brokkr rewrites private configuration each turn. | Unboxed native write, store and process read, macOS and reach beyond the measured `run_typescript` canary. [Mistral Vibe record](../evidence/adapters/mistral-vibe-3-2.md) |
 | `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 `brokkr doctor` compares each distinct `measured_on.version` on an adapter's
@@ -2900,7 +2940,7 @@ on a resume. It is a promise by the harness's maker, not a measurement.
 
 ### What the adapters declare
 
-Only `exec` and `muse` declare no `resume` receipt.
+Only `exec` declares no `resume` receipt.
 
 | Adapter | Shape | Status | Why |
 |---|---|---|---|
@@ -2914,11 +2954,15 @@ Only `exec` and `muse` declare no `resume` receipt.
 | `qoder` (example) | `print-work-site` | `supported` (unboxed, **1.2.1**) | Linux unboxed work seat under the engine-owned `--config-dir`; cold `--session-id <UUID>` confirmed by `system/init` id and pin, warm `--resume <UUID>` confirmed by the offered id, pin and fresh work, failing closed on exit 42, mismatched id or substituted model ([the 1.2.1 record](../evidence/adapters/qoder-cli-1-2.md)). |
 | `qoder` (example) | `print-work-site-boxed` | `supported` (boxed, **1.2.1**) | Linux boxed work seat under the same kept root beside the L3 `dont_ask`/`--tools ""`/engine-grant launch; only the engine's server is connected and no tool of Qoder's own exists. |
 | `exec` | — | No receipt | The driver declares no `resume` receipt. |
-| `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 2.5.1, unboxed work with hands `none`. Cold turns pass an engine-chosen `-s` id; every resumed row must name the offered id, and export must prove the recorded pre-turn history and current turn appended at the kept directory with the pinned model and effort. |
-| `grok` (example) | `print-work-site` | `supported` (unboxed, **1.0.106**) | Linux unboxed work seat under the engine-owned keyed HOME (decision 0161); cold `-s <UUID>` and warm `-r <UUID>` confirmed by every stream row's `session_id`, preserved pre-turn `chat_history.jsonl` prefix and new-turn served `model_id` and tool calls, with `grok-session` transcript reading and shared `kept_rejoin` declines and unknown-session retraction (decision 0182). Boxed rejoin, macOS and `features.writeback` to `code.grok.com` remain unmeasured. |
-| `muse` (example) | — | No receipt | The level-one driver declares no `resume` receipt. |
-| `vibe` (example) | `vibe-work-site` | `supported` (unboxed, **3.2.7**) | The driver rejoins the exact engine-chosen UUID with `--resume` in the kept private VIBE_HOME. OIDC-backed seats are boxed-only; boxed rejoin and macOS are unmeasured and refused. |
-| `pi` (example) | `print-work-site` | `supported` (unboxed, **1.9.0**) | The driver rejoins the exact retained session file and checks the ID, creation timestamp and working directory. Rejoin under the boxed shape is unmeasured and refused. |
+| `opencode` (example) | `work-site` | `supported` | Linux, OpenCode 2.6.4, unboxed work with hands `none`. Cold turns pass an engine-chosen `-s` id; every resumed row must name the offered id, and export must prove the recorded pre-turn history and current turn appended at the kept directory with the pinned model and effort. |
+| `opencode` (example) | `work-site-boxed` | `supported` | Linux, OpenCode 2.6.4, namespace work with boxed hands. The same export proof applies. Only `brokkr_workspace` is allowed on both visits. [Recording](../evidence/adapters/opencode-cli-2-6.md) |
+| `grok` (example) | `print-work-site` | `supported` (unboxed, **1.0.106**) | Linux unboxed work seat under the engine-owned keyed HOME (decision 0161); cold `-s <UUID>` and warm `-r <UUID>` confirmed by every stream row's `session_id`, preserved pre-turn `chat_history.jsonl` prefix and new-turn served `model_id` and tool calls, with `grok-session` transcript reading and shared `kept_rejoin` declines and unknown-session retraction (decision 0182). macOS and `features.writeback` to `code.grok.com` remain unmeasured. |
+| `grok` (example) | `print-work-site-boxed` | `supported` (boxed, **1.0.106**) | Linux namespace work seats keep a separate boxed identity and verify the new MCP events and two-tool surface on every turn ([evidence](../evidence/adapters/grok-build-1-0.md#level-23-boxed-rejoin-2026-12-29)). |
+| `muse` (example) | `work-site-boxed` | `supported` (boxed, **1.4.28**) | Linux namespace work with experimental `sessionMcp`. The driver rechecks admission and the prior terminal on each resume. [Record](../evidence/adapters/muse-code-1-4.md#level-3-boxed-hands) |
+| `muse` (example) | `work-site` | `supported` (unboxed, **1.4.28**) | Linux work seats with hands `none`. Muse can start an empty session for an unknown id. Before passing `--session-id`, Brokkr checks the working directory and the retained log's digest. The stream, log and export must confirm continuity with the prior turn. [Measured sessions](../evidence/adapters/muse-code-1-4.md#level-2-sessions-and-resume) |
+| `vibe` (example) | `vibe-work-site` | `supported` (unboxed, **3.2.9**) | Linux work seats rejoin the kept UUID with an API key. |
+| `vibe` (example) | `vibe-work-site-boxed` | `supported` (boxed, **3.2.9**) | Linux namespace work seats rejoin with fresh workspace hands and an API key or host-managed OIDC. |
+| `pi` (example) | `print-work-site`, `print-work-site-boxed` | `supported` (unboxed or namespace boxed, **1.10.0**) | The driver checks the hands standing, exact retained file, ID, creation timestamp and working directory. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
 | `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing. Declares `semver_compatible`: a later 1.x release rejoins too, and an older version or another major declines cold with `unverified-harness`. |
 

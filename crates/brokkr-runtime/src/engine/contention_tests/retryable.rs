@@ -227,7 +227,7 @@ fn a_standing_writer_reservation_reads_not_retryable() {
     let (mut engine, _host, _coordinated) = leased(dir.path(), evidence_leased);
     // The reservation stands in the root, and the engine holds nothing: the
     // state a settle that returned early leaves.
-    drop(engine.held.take());
+    drop(engine.attempt.held.take());
     assert_retryable(&mut engine, false);
 }
 
@@ -242,7 +242,10 @@ fn a_settle_that_met_contention_after_taking_the_lease_reads_not_retryable() {
     // lease dropped and the reservation standing.
     let ended = engine.settle("a1", Err(contended("append")));
     assert!(matches!(ended, Err(EngineError::Store(_))), "{ended:?}");
-    assert!(engine.held.is_none(), "settle took the lease off first");
+    assert!(
+        engine.attempt.held.is_none(),
+        "settle took the lease off first"
+    );
     assert_retryable(&mut engine, false);
 }
 
@@ -256,11 +259,11 @@ fn a_release_not_made_for_an_unstaked_attempt_reads_not_retryable() {
     let unresolved = Cleanup::Unresolved {
         reason: Unsettled::Stdout,
     };
-    witnessed(&mut engine.held, &unresolved);
+    witnessed(&mut engine.attempt.held, &unresolved);
     engine
         .settle("a1", Ok(()))
         .expect("an unstaked attempt settles Ok");
-    assert!(engine.held.is_none());
+    assert!(engine.attempt.held.is_none());
     assert_retryable(&mut engine, false);
 }
 

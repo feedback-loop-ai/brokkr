@@ -66,16 +66,14 @@ mod tests {
     /// admission keeps its HOME in every case.
     #[test]
     fn dispatch_hands_provisioning_a_host_only_where_the_setting_reads_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = std::fs::canonicalize(dir.path()).unwrap();
         let observed = |setting: std::io::Result<Vec<u8>>| {
             let mut slot = Some(setting);
             let mut read = || slot.take().expect("read once");
-            let observed = observed_under(
-                Host::home(std::env::vars_os()),
-                std::env::current_exe(),
-                &mut read,
-            );
+            let observed = observed_under(Some(home.clone()), std::env::current_exe(), &mut read);
             let host = observed.host.map(|host| host.home);
-            let home = observed.home.expect("this process names a HOME");
+            assert_eq!(observed.home.as_ref(), Some(&home));
             assert_eq!(host.as_ref().ok().map_or(&home, |host| host), &home);
             host.err()
         };

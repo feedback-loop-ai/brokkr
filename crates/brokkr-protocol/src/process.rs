@@ -29,6 +29,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::adapter_data::{AdapterKind, DriverDispatch};
 #[cfg(test)]
 use crate::ResultStatus;
 use crate::{
@@ -193,6 +194,8 @@ pub struct DriverProcess {
     child: Spawned,
     /// The attempt among the engine's live ones (`attempts`).
     attempt: Attempt,
+    /// Selected by the caller's dispatch, independent of the advertised label.
+    adapter: Option<AdapterKind>,
     stdin: Box<dyn Write + Send>,
     stdout: queue::Receiver<Stdout>,
     refused: Refused,
@@ -382,6 +385,10 @@ impl DriverProcess {
         Ok(DriverProcess {
             child,
             attempt,
+            adapter: match DriverDispatch::parse(command) {
+                DriverDispatch::Driver { kind, .. } => AdapterKind::parse(kind),
+                DriverDispatch::Raw => None,
+            },
             stdin: Box::new(stdin),
             stdout,
             refused,
@@ -520,6 +527,7 @@ impl DriverProcess {
             &self.bounds,
             self.host,
         );
+        let ended = ended.and(self.attempt.remove_stage());
         let drain = Instant::now() + self.bounds.drain;
         let ended = ended.and(self.stdout_closed(drain));
         let (stderr, ended) = match self
@@ -633,7 +641,7 @@ impl DriverProcess {
         effect_id: &str,
         attempt_id: &str,
         seat: &str,
-        input: Value,
+        mut input: Value,
         offered: Option<String>,
         mut on_checkpoint: impl FnMut(&Value),
     ) -> AttemptReport {
@@ -702,6 +710,9 @@ impl DriverProcess {
                 let ended = self.unsent(format!("could not send resume: {e}"));
                 return self.end(ended, account);
             }
+        }
+        if let Err(error) = self.attempt.bind_stage(self.adapter, &mut input) {
+            fail!("could not prepare Vibe launch directory: {}", error.kind());
         }
         if let Err(e) = self.send(EngineMessage::Start {
             effect_id: effect_id.to_string(),

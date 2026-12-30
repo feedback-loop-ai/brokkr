@@ -6,14 +6,15 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use brokkr_store::ports::{
-    CooldownLockCheck, CoordinationStore, EventLog, PortLock, PortLockOutcome,
+    CooldownLockCheck, CoordinationLocks, CoordinationStore, EventLog, PortLock, PortLockOutcome,
+    QueuePorts,
 };
 use brokkr_store::StoreError;
 
 use super::{config, http_refusal, Served};
 use crate::lock_subject::LockSubject;
 use crate::server::http::Status;
-use crate::server::lock::{appending, outcome};
+use crate::server::lock::{appending, outcome, LockAnswer};
 use crate::server::{Leases, Reply};
 use crate::{HttpStore, HttpStoreError, Scope};
 
@@ -37,7 +38,7 @@ pub(super) fn contended(outcome: PortLockOutcome) -> bool {
 fn a_run_lock_is_held_until_its_holder_drops_it() {
     let served = Served::start();
     let (one, two) = (served.client(Scope::Worker), served.client(Scope::Worker));
-    let held = acquired(|| one.try_lock_run("run-l").unwrap());
+    let held = acquired(|| QueuePorts::new(&one).try_lock_run("run-l").unwrap());
     assert!(contended(two.try_lock_run("run-l").unwrap()));
     let other = acquired(|| two.try_lock_run("run-m").unwrap());
     drop(held);
@@ -50,7 +51,7 @@ fn a_run_lock_is_held_until_its_holder_drops_it() {
 fn the_dispatch_lock_is_held_until_its_holder_drops_it() {
     let served = Served::split();
     let (one, two) = (served.client(Scope::Worker), served.client(Scope::Worker));
-    let held = acquired(|| one.try_lock_dispatch().unwrap());
+    let held = acquired(|| QueuePorts::new(&one).try_lock_dispatch().unwrap());
     assert!(contended(two.try_lock_dispatch().unwrap()));
     drop(held);
     drop(acquired(|| two.try_lock_dispatch().unwrap()));
@@ -106,7 +107,7 @@ fn a_server_serving_all_its_connections_answers_busy() {
 pub(super) fn whole(reply: Reply) -> (Status, String) {
     match reply {
         Reply::Whole(status, body) => (status, String::from_utf8(body).unwrap()),
-        Reply::Held(_) => panic!("a held reply"),
+        Reply::Held(_) | Reply::Stream(..) => panic!("a held reply"),
     }
 }
 
@@ -123,7 +124,7 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
         "run:a".into(),
     )
     .unwrap();
-    assert!(matches!(reply, Reply::Held(_)));
+    assert!(matches!(reply, LockAnswer::Held(_)));
     drop(reply);
     assert!(released.load(Ordering::SeqCst));
     let reply = outcome(
@@ -133,6 +134,9 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
         "run:a".into(),
     )
     .unwrap();
+    let LockAnswer::Immediate(reply) = reply else {
+        panic!("expected contention")
+    };
     assert_eq!(whole(reply), (Status::Ok, "\"contended\"".to_string()));
     let err = outcome(
         &leases,
@@ -141,10 +145,10 @@ fn a_backends_own_lock_is_held_and_its_contention_answered() {
         "run:a".into(),
     );
     assert!(matches!(err, Err(StoreError::RunNotFound(_))));
-    assert_eq!(
-        whole(appending(None).unwrap()),
-        (Status::Ok, "\"unneeded\"".to_string())
-    );
+    let LockAnswer::Immediate(reply) = appending(None).unwrap() else {
+        panic!("expected no lock")
+    };
+    assert_eq!(whole(reply), (Status::Ok, "\"unneeded\"".to_string()));
 }
 
 #[test]
@@ -782,6 +786,7 @@ fn assert_fenced_refuses_then_passes(
         vec![("run-a".to_string(), 2)]
     );
     assert_eq!(observer.head("run-b").unwrap().0, 1);
+    assert!(super::journal(observer).list_runs().unwrap().is_empty());
     unblock();
     assert_eq!(
         super::cooldowns::fenced_append_route(&super::journal(clone_b), "run-b", clear).unwrap(),
@@ -1302,7 +1307,6 @@ fn legacy_coordination_adapter_refuses_lost_lock_before_fence_and_sync() {
         )
         .unwrap_err();
     super::assert_callback_unsupported(err);
-    assert!(!worker.fenced_append_handles_cooldown_lock());
     assert_eq!(journal.sync_pending_cooldowns().unwrap(), 1);
     assert_eq!(worker.pending_cooldown_runs().unwrap(), Vec::new());
 }
@@ -1582,6 +1586,26 @@ fn serve_pg(pg_store: brokkr_store_pg::PgStore) -> Served {
     let dir = tempfile::tempdir().unwrap();
     let runs_dir = dir.path().join("runs");
     Served::serving(server, dir, runs_dir, None)
+}
+
+#[test]
+fn dispatch_reads_take_one_request_each_over_served_pg() {
+    let pg = brokkr_store_pg::test_support::MockPgServer::start();
+    let served = serve_pg(brokkr_store_pg::PgStore::connect(&pg.config()).unwrap());
+    let admin = served.client(Scope::Admin);
+    let lease = super::events::linked_dispatch_run(&admin);
+    let entry = admin.queue_entry(lease.entry).unwrap();
+
+    let read = served.client(Scope::Read);
+    let before = served.requests();
+    assert_eq!(read.list_active_run_ids().unwrap(), ["run-a"]);
+    assert_eq!(read.find_run_by_claim_lease("1:worker").unwrap(), ["run-a"]);
+    assert_eq!(read.list_active_queue().unwrap(), [entry]);
+    assert_eq!(served.requests() - before, 3);
+    admin
+        .queue_spawn_port(lease.entry, lease.worker, lease.generation, "spawned")
+        .unwrap();
+    assert_eq!(read.list_active_queue().unwrap(), []);
 }
 
 #[test]

@@ -1,4 +1,33 @@
-# Mistral Vibe 3.2.7: headless turns, credentials, sessions and boxed hands, measured live
+# Mistral Vibe 3.2 headless turns, credentials, sessions and boxed hands
+
+## Vibe 3.2.9 boxed rejoin
+
+The [sanitized Linux recordings](mistral-vibe-3-2-9/) dated 2026-12-29
+use a local endpoint with zero API spend. The
+[cold command](mistral-vibe-3-2-9/boxed-cold.cmd) pins the model and
+thinking level with `--session-id`. The
+[warm command](mistral-vibe-3-2-9/boxed-rejoin.cmd) uses `--resume` with
+the same UUID. Adding either [model](mistral-vibe-3-2-9/boxed-rejoin-with-model-flag.stderr)
+or [thinking](mistral-vibe-3-2-9/boxed-rejoin-with-thinking-flag.stderr)
+on resume exits 1. The unboxed pair follows the same flag rules.
+
+Both boxed launches use `--auto-approve --enabled-tools 'brokkr*'` and
+omit `--trust`. The [cold](mistral-vibe-3-2-9/boxed-cold.starts) and
+[warm](mistral-vibe-3-2-9/boxed-rejoin.starts) logs show only the engine
+server. The [positive control](mistral-vibe-3-2-9/boxed-trust-hostile-control.starts)
+with `--trust` also started the hostile project server. With the private
+config rewritten each turn, `run_typescript` reached the workspace tool
+and received `PONG-vibe-engine-turn1` then `PONG-vibe-engine-turn2`.
+Vibe denied native `file_system.bash` both times. The streams have distinct
+turn IDs and the [resumed export](mistral-vibe-3-2-9/boxed-rejoin.export.json)
+reports that turn's usage under the original UUID.
+
+The [broken server control](mistral-vibe-3-2-9/boxed-rejoin-bad-mcp.export.json)
+exited 0 with outcome `finished` and warning source `integrations_unavailable`.
+Brokkr refuses that warning or a brokkr MCP connection failure on either
+boxed launch. Live account OIDC rejoin and macOS remain unmeasured.
+
+## Earlier measurements on 3.2.7
 
 This record is the evidence for a provisional `vibe` adapter and `brokkr driver vibe`
 (decision 0075, levels 1 to 3). It records the live measurements taken on Linux on
@@ -143,7 +172,7 @@ every level outside the model's list before launch.
 `config.active_model` in `export.json` is checked against the requested pin, and a
 different served model refuses the turn.
 
-## Not measured
+## Not measured on 3.2.7
 
 macOS; boxed rejoin; a live `vibe` invocation through the engine with a real account in the
 lab; Store reach and process reach through the real box beyond the `run_typescript` canary;

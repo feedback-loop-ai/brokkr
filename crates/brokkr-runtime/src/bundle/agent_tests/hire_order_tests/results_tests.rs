@@ -165,7 +165,7 @@ fn a_selected_cases_results_lie_within_its_agents_list() {
 /// the correctness and spec-compliance members to `clean` and `residual`,
 /// the security and adversarial members, their gpt-flash overlays among
 /// them, to the hold beside both, and the design `positions` members of
-/// triage and gpt-flash, whose agents declare none, to `pass` and `fail`.
+/// triage, commission and gpt-flash, whose agents declare none, to `pass` and `fail`.
 #[test]
 fn the_shipped_members_compile_to_their_agents_lists() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -181,7 +181,7 @@ fn the_shipped_members_compile_to_their_agents_lists() {
         other => panic!("an unexpected shipped member '{other}'"),
     };
     let mut seen = 0;
-    for recipe in ["triage", "gpt-flash", "panel-review"] {
+    for recipe in ["triage", "commission", "gpt-flash", "panel-review"] {
         let bundle = compiled(recipe);
         let mut members = Vec::new();
         for seat in bundle.seats.values() {
@@ -197,7 +197,7 @@ fn the_shipped_members_compile_to_their_agents_lists() {
             seen += 1;
         }
     }
-    assert_eq!(seen, 26, "every shipped panel member");
+    assert_eq!(seen, 41, "every shipped panel member");
 }
 
 /// #1221 A: a `unanimous-pass` panel writes no residual pair, so under a

@@ -210,6 +210,7 @@ impl From<ConcludeError> for DriverError {
 /// execution (decision 0071 ruling 10; decision 0133).
 #[derive(Clone)]
 pub(crate) struct LaunchContext<'a> {
+    pub(crate) services: crate::DriverServices,
     pub(crate) bin: &'a str,
     pub(crate) seat: &'a SeatArgv,
     pub(crate) prompt: &'a str,
@@ -340,7 +341,7 @@ pub(crate) trait HarnessDriver {
     /// emitting checkpoints, staging files, or spawning any process.
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError>;
 
-    /// Authoritative post-probe check of any staged credential, mapped to
+    /// Authoritative pre- and post-probe check of any staged credential, mapped to
     /// the driver's own typed refusal. Drivers without staged credentials
     /// accept without reading anything.
     fn verify_staged(&self, _ctx: &LaunchContext<'_>) -> Result<(), DriverError> {
@@ -397,11 +398,29 @@ pub(crate) trait HarnessDriver {
     ) -> Result<Invocation, DriverError>;
 }
 
-/// Total static dispatch over [`AdapterKind`] mapping every built-in harness
-/// to its [`HarnessDriver`] implementation without wildcards or a trait-object
-/// registry (decision 0071 rulings 2 and 10; decision 0133).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Driver {
+// Declare each concrete driver once. The exhaustive match binds its concrete
+// type in every arm, so invocation keeps that driver's associated Plan.
+macro_rules! drivers {
+    ($($(#[$attr:meta])* $variant:ident($ty:path)),+ $(,)?) => {
+        /// Total static dispatch over [`AdapterKind`] mapping every built-in harness
+        /// to its [`HarnessDriver`] implementation without wildcards or a trait-object
+        /// registry (decision 0071 rulings 2 and 10; decision 0133).
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub(crate) enum Driver {
+            $($(#[$attr])* $variant($ty),)+
+        }
+
+        macro_rules! forward {
+            ($this:expr, $driver:ident, $call:expr) => {
+                match $this {
+                    $($(#[$attr])* Self::$variant($driver) => $call,)+
+                }
+            };
+        }
+    };
+}
+
+drivers! {
     Claude(claude::ClaudeDriver),
     Exec(exec::ExecDriver),
     Codex(codex::CodexDriver),
@@ -413,6 +432,8 @@ pub(crate) enum Driver {
     Muse(muse::MuseDriver),
     Vibe(vibe::VibeDriver),
     Agy(agy::AgyDriver),
+    #[cfg(test)]
+    Fake(tests::fake_harness::FakeHarnessDriver),
 }
 
 impl Driver {
@@ -434,131 +455,35 @@ impl Driver {
     }
 
     pub(crate) fn binary_override(self) -> Override {
-        match self {
-            Self::Claude(driver) => driver.binary_override(),
-            Self::Exec(driver) => driver.binary_override(),
-            Self::Codex(driver) => driver.binary_override(),
-            Self::Dsh(driver) => driver.binary_override(),
-            Self::Qoder(driver) => driver.binary_override(),
-            Self::Opencode(driver) => driver.binary_override(),
-            Self::Pi(driver) => driver.binary_override(),
-            Self::Grok(driver) => driver.binary_override(),
-            Self::Muse(driver) => driver.binary_override(),
-            Self::Vibe(driver) => driver.binary_override(),
-            Self::Agy(driver) => driver.binary_override(),
-        }
+        forward!(self, driver, driver.binary_override())
     }
 
     pub(crate) fn driver_name(self) -> String {
-        match self {
-            Self::Claude(driver) => driver.driver_name(),
-            Self::Exec(driver) => driver.driver_name(),
-            Self::Codex(driver) => driver.driver_name(),
-            Self::Dsh(driver) => driver.driver_name(),
-            Self::Qoder(driver) => driver.driver_name(),
-            Self::Opencode(driver) => driver.driver_name(),
-            Self::Pi(driver) => driver.driver_name(),
-            Self::Grok(driver) => driver.driver_name(),
-            Self::Muse(driver) => driver.driver_name(),
-            Self::Vibe(driver) => driver.driver_name(),
-            Self::Agy(driver) => driver.driver_name(),
-        }
+        forward!(self, driver, driver.driver_name())
     }
 
     pub(crate) fn provider_name(self) -> &'static str {
-        match self {
-            Self::Claude(driver) => driver.provider_name(),
-            Self::Exec(driver) => driver.provider_name(),
-            Self::Codex(driver) => driver.provider_name(),
-            Self::Dsh(driver) => driver.provider_name(),
-            Self::Qoder(driver) => driver.provider_name(),
-            Self::Opencode(driver) => driver.provider_name(),
-            Self::Pi(driver) => driver.provider_name(),
-            Self::Grok(driver) => driver.provider_name(),
-            Self::Muse(driver) => driver.provider_name(),
-            Self::Vibe(driver) => driver.provider_name(),
-            Self::Agy(driver) => driver.provider_name(),
-        }
+        forward!(self, driver, driver.provider_name())
     }
 
     pub(crate) fn supports_resume(self) -> bool {
-        match self {
-            Self::Claude(driver) => driver.supports_resume(),
-            Self::Exec(driver) => driver.supports_resume(),
-            Self::Codex(driver) => driver.supports_resume(),
-            Self::Dsh(driver) => driver.supports_resume(),
-            Self::Qoder(driver) => driver.supports_resume(),
-            Self::Opencode(driver) => driver.supports_resume(),
-            Self::Pi(driver) => driver.supports_resume(),
-            Self::Grok(driver) => driver.supports_resume(),
-            Self::Muse(driver) => driver.supports_resume(),
-            Self::Vibe(driver) => driver.supports_resume(),
-            Self::Agy(driver) => driver.supports_resume(),
-        }
+        forward!(self, driver, driver.supports_resume())
     }
 
     pub(crate) fn advertises_probe(self) -> bool {
-        match self {
-            Self::Claude(driver) => driver.advertises_probe(),
-            Self::Exec(driver) => driver.advertises_probe(),
-            Self::Codex(driver) => driver.advertises_probe(),
-            Self::Dsh(driver) => driver.advertises_probe(),
-            Self::Qoder(driver) => driver.advertises_probe(),
-            Self::Opencode(driver) => driver.advertises_probe(),
-            Self::Pi(driver) => driver.advertises_probe(),
-            Self::Grok(driver) => driver.advertises_probe(),
-            Self::Muse(driver) => driver.advertises_probe(),
-            Self::Vibe(driver) => driver.advertises_probe(),
-            Self::Agy(driver) => driver.advertises_probe(),
-        }
+        forward!(self, driver, driver.advertises_probe())
     }
 
     pub(crate) fn default_sentinels(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Claude(driver) => driver.default_sentinels(),
-            Self::Exec(driver) => driver.default_sentinels(),
-            Self::Codex(driver) => driver.default_sentinels(),
-            Self::Dsh(driver) => driver.default_sentinels(),
-            Self::Qoder(driver) => driver.default_sentinels(),
-            Self::Opencode(driver) => driver.default_sentinels(),
-            Self::Pi(driver) => driver.default_sentinels(),
-            Self::Grok(driver) => driver.default_sentinels(),
-            Self::Muse(driver) => driver.default_sentinels(),
-            Self::Vibe(driver) => driver.default_sentinels(),
-            Self::Agy(driver) => driver.default_sentinels(),
-        }
+        forward!(self, driver, driver.default_sentinels())
     }
 
     pub(crate) fn classify_refusal(self, event: &Row<'_>) -> Option<PreSessionRefusal> {
-        match self {
-            Self::Claude(driver) => driver.classify_refusal(event),
-            Self::Exec(driver) => driver.classify_refusal(event),
-            Self::Codex(driver) => driver.classify_refusal(event),
-            Self::Dsh(driver) => driver.classify_refusal(event),
-            Self::Qoder(driver) => driver.classify_refusal(event),
-            Self::Opencode(driver) => driver.classify_refusal(event),
-            Self::Pi(driver) => driver.classify_refusal(event),
-            Self::Grok(driver) => driver.classify_refusal(event),
-            Self::Muse(driver) => driver.classify_refusal(event),
-            Self::Vibe(driver) => driver.classify_refusal(event),
-            Self::Agy(driver) => driver.classify_refusal(event),
-        }
+        forward!(self, driver, driver.classify_refusal(event))
     }
 
     pub(crate) fn is_probe_answer(self, event: &Row<'_>) -> bool {
-        match self {
-            Self::Claude(driver) => driver.is_probe_answer(event),
-            Self::Exec(driver) => driver.is_probe_answer(event),
-            Self::Codex(driver) => driver.is_probe_answer(event),
-            Self::Dsh(driver) => driver.is_probe_answer(event),
-            Self::Qoder(driver) => driver.is_probe_answer(event),
-            Self::Opencode(driver) => driver.is_probe_answer(event),
-            Self::Pi(driver) => driver.is_probe_answer(event),
-            Self::Grok(driver) => driver.is_probe_answer(event),
-            Self::Muse(driver) => driver.is_probe_answer(event),
-            Self::Vibe(driver) => driver.is_probe_answer(event),
-            Self::Agy(driver) => driver.is_probe_answer(event),
-        }
+        forward!(self, driver, driver.is_probe_answer(event))
     }
 
     pub(crate) fn invoke(
@@ -566,19 +491,7 @@ impl Driver {
         ctx: &LaunchContext<'_>,
         run: &mut DriverRun<'_>,
     ) -> Result<Invocation, DriverError> {
-        match self {
-            Self::Claude(driver) => invoke_driver(&driver, ctx, run),
-            Self::Exec(driver) => invoke_driver(&driver, ctx, run),
-            Self::Codex(driver) => invoke_driver(&driver, ctx, run),
-            Self::Dsh(driver) => invoke_driver(&driver, ctx, run),
-            Self::Qoder(driver) => invoke_driver(&driver, ctx, run),
-            Self::Opencode(driver) => invoke_driver(&driver, ctx, run),
-            Self::Pi(driver) => invoke_driver(&driver, ctx, run),
-            Self::Grok(driver) => invoke_driver(&driver, ctx, run),
-            Self::Muse(driver) => invoke_driver(&driver, ctx, run),
-            Self::Vibe(driver) => invoke_driver(&driver, ctx, run),
-            Self::Agy(driver) => invoke_driver(&driver, ctx, run),
-        }
+        forward!(self, driver, invoke_driver(&driver, ctx, run))
     }
 }
 
@@ -617,11 +530,10 @@ pub(crate) fn invoke_planned_with<D: HarnessDriver>(
     driver.pre_spawn_check(&plan, ctx)?;
     let target = driver.version_probe_target(&plan, ctx);
     let observed = version_check::check_launch_version_with_secrets(
-        driver.provider_name(),
+        driver,
         target.as_ref(),
-        ctx.input,
+        ctx,
         run.probe.requested(),
-        &ctx.secrets,
         driver.qualifies_rejoin(&plan),
         probe_clean,
     );

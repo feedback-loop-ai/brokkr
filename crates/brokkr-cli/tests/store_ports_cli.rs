@@ -1645,4 +1645,5 @@ fn delivery_handlers_refuse_conflicting_store_and_db_before_opening_either() {
 }
 
 mod http;
+pub(crate) use http::with_pg_reader;
 mod http_r7;

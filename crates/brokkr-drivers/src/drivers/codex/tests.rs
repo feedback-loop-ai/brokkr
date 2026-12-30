@@ -188,6 +188,7 @@ pub(crate) fn run_codex_on_hold(
     let seat = SeatArgv::parse_for(AdapterKind::Codex, &extra);
     let input = serde_json::json!({});
     let ctx = LaunchContext {
+        services: crate::DriverServices::default(),
         bin: "",
         seat: &seat,
         prompt,

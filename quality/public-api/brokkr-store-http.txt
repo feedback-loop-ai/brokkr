@@ -79,6 +79,7 @@ pub fn brokkr_store_http::HttpStore::grant_lifts(&self, &[brokkr_store::queue::l
 pub fn brokkr_store_http::HttpStore::hold_probe(&self, &brokkr_store::queue::cooldown::hold::ProbeHold<'_>, core::option::Option<&brokkr_store::queue::lift::LiftGrant>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::queue::cooldown::hold::HeldProbe, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::is_lift_handled(&self, &str, &str) -> core::result::Result<bool, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::lift_high_water(&self) -> core::result::Result<core::option::Option<i64>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::list_active_queue(&self) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::QueueEntry>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::list_queue(&self) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::QueueEntry>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::lock_cooldown_append(&self) -> core::result::Result<core::option::Option<brokkr_store::ports::lock::PortLock>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::mark_cooldown_pending(&self, &str, u64) -> core::result::Result<(), brokkr_store::error::StoreError>
@@ -100,27 +101,34 @@ pub fn brokkr_store_http::HttpStore::queue_reconcile_reclaim(&self, brokkr_store
 pub fn brokkr_store_http::HttpStore::queue_repin(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::beside::Seen, brokkr_store::queue::Attribution<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::queue_spawn_port_pinned(&self, brokkr_store::queue::EntryId, &str, brokkr_store::queue::claim::Generation, &str, core::option::Option<&brokkr_store::ports::lock::EntryPin>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::settle_probe_holds(&self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::store_identity(&self) -> brokkr_store::ports::checks::PortStoreIdentity
 pub fn brokkr_store_http::HttpStore::sync_pending_cooldowns(&self, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::sync_pending_cooldowns_checked(&self, core::option::Option<&[alloc::string::String]>, brokkr_store::ports::PendingEvents<'_>, brokkr_store::ports::checks::CooldownLockCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::sync_pending_cooldowns_for(&self, core::option::Option<&[alloc::string::String]>, brokkr_store::ports::PendingEvents<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::try_lock_dispatch(&self) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::try_lock_run(&self, &str) -> core::result::Result<brokkr_store::ports::lock::PortLockOutcome, brokkr_store::error::StoreError>
 impl brokkr_store::ports::EventLog for brokkr_store_http::HttpStore
+pub fn brokkr_store_http::HttpStore::adopt_run_stream(&self, &str, &brokkr_store::ports::AdoptionManifest, &[brokkr_core::envelope::EventEnvelope], &brokkr_store::import::Arrival) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::append_envelopes(&self, &str, (u64, &str), &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::arrival(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::import::Arrival>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::create_run(&self, &str, &serde_json::value::Value) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::create_run_from(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::checks::RunStarter<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::create_run_with_events(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::create_run_with_events_fenced(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope], brokkr_store::ports::checks::ClaimLease<'_>) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::find_run_by_claim_lease(&self, &str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::head(&self, &str) -> core::result::Result<(u64, alloc::string::String), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::import_run_stream(&self, &str, &serde_json::value::Value, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::list_active_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::list_run_ids(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::manifest(&self, &str) -> core::result::Result<serde_json::value::Value, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_pending_cooldown_stream(&self, &str, core::option::Option<u64>) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::read_stream(&self, &str, u64) -> core::result::Result<alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::remote_log_id(&self) -> core::result::Result<core::option::Option<uuid::Uuid>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_claim_lease(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::run_ids_after(&self, &str, core::num::nonzero::NonZeroU32) -> core::result::Result<(alloc::vec::Vec<alloc::string::String>, u64), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_metadata(&self, &str) -> core::result::Result<core::option::Option<brokkr_store::ports::RunMetadata>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::run_origin_host(&self, &str) -> core::result::Result<core::option::Option<alloc::string::String>, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::store_identity(&self) -> brokkr_store::ports::checks::PortStoreIdentity
 impl brokkr_store::ports::ProjectionStore for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::catch_up_run(&self, &str) -> core::result::Result<core::option::Option<brokkr_core::page::kept::Kept>, brokkr_store::error::StoreError>
@@ -128,6 +136,7 @@ pub fn brokkr_store_http::HttpStore::kept_runs(&self, &brokkr_store::ports::keep
 pub fn brokkr_store_http::HttpStore::list_runs(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::error::StoreError>
 pub fn brokkr_store_http::HttpStore::rebuild_from_checked(&self, &dyn brokkr_store::ports::EventLog, brokkr_store::ports::checks::RebuildCheck<'_>) -> core::result::Result<u64, brokkr_store::error::StoreError>
+pub fn brokkr_store_http::HttpStore::store_identity(&self) -> brokkr_store::ports::checks::PortStoreIdentity
 impl core::fmt::Debug for brokkr_store_http::HttpStore
 pub fn brokkr_store_http::HttpStore::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_store_http::Ports<'a>

@@ -13,7 +13,6 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{verify_chain, verify_chain_after, EventEnvelope};
 use brokkr_core::fold::{fold, fold_onto, FoldError, RunState};
 use brokkr_store::Store;
-use serde_json::json;
 
 /// Every committed fixture journal, by name, with its text. The walk
 /// refuses a directory it cannot read and a set without the fixture the
@@ -102,7 +101,7 @@ fn every_adoptable_fixture_replays_byte_identically_and_incrementally() {
     let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
     let (mut adopted, mut refused) = (Vec::new(), Vec::new());
     for (path, ndjson) in fixture_journals() {
-        let run_id = match store.import_run(&ndjson, &json!({}), &path) {
+        let run_id = match store.import_run(&ndjson, &Default::default(), &path) {
             Ok(adoption) => adoption.run_id,
             Err(error) => {
                 let name = path.file_stem().unwrap().to_str().unwrap().to_string();

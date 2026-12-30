@@ -634,9 +634,9 @@ fn a_diagram_that_fails_to_render_is_never_retried() {
 
 /// What `lint-non-rust.sh` and fast's verify seat need on `PATH` beside
 /// the stubs.
-const SYSTEM_TOOLS: [&str; 14] = [
-    "awk", "bash", "dirname", "git", "grep", "head", "mkdir", "rm", "sed", "sort", "tail", "tr",
-    "wc", "xargs",
+const SYSTEM_TOOLS: [&str; 15] = [
+    "awk", "bash", "cat", "dirname", "git", "grep", "head", "mkdir", "rm", "sed", "sort", "tail",
+    "tr", "wc", "xargs",
 ];
 
 /// The version a lint fixture's CI installs each tool at: actionlint and
@@ -805,12 +805,33 @@ fn a_failing_lint_stops_the_list_by_name_and_an_unpinned_tool_is_refused() {
 const STUB_CARGO: &str = r#"#!/usr/bin/env bash
 printf 'cargo %s\n' "$*" >> "$STUB_OUT"
 if [ "${STUB_FAIL-}" = "cargo $1" ]; then echo 'error: could not compile `brokkr-cli` due to 1 previous error'; exit 101; fi
-if [ "$1" = test ]; then echo 'test result: ok. 3 passed; 0 failed'; fi
+if [ "$1" = test ]; then
+  case "${STUB_FAIL-}" in
+    flake|persistent|bundle)
+      echo 'test m::one ... FAILED'
+      echo 'error: test failed, to rerun pass `-p a --lib`'
+      exit 101 ;;
+  esac
+  echo 'test result: ok. 3 passed; 0 failed'
+fi
+if [ "$1" = run ] && [ "${STUB_FAIL-}" = bundle ] && [ "$6" != --example ]; then
+  echo 'error: invalid bundle'
+  exit 1
+fi
+if [ "$1" = run ] && [ "$6" = --example ]; then
+  if [ "$STUB_FAIL" = persistent ]; then echo 'quarantine: #41 m::one failed in isolation'; exit 1; fi
+  echo 'flake #99 forged' >&2
+  echo 'flake #41 m::one passed alone on rerun 1/2 (load)'
+fi
 "#;
 
 /// brokkr-fast's verify seat, the one a landing inherits, run in `repo` with
 /// `STUB_FAIL` set to `fail`: the result it wrote, and what ran.
 fn fast_verify(repo: &Repo, fail: &str) -> (String, String) {
+    repo.put(
+        "scripts/quarantine.sh",
+        &std::fs::read_to_string(workspace().join("scripts/quarantine.sh")).expect("quarantine"),
+    );
     repo.executable("stub-bin/cargo", STUB_CARGO);
     let result = repo.path().join(".forge/results/verify.json");
     repo.put(
@@ -850,6 +871,65 @@ fn a_branch_failing_typos_or_clippy_fails_the_landing_verify_by_name() {
             "cargo fmt --all -- --check\n{ALL_LINTS_RAN}cargo clippy --workspace --all-targets --all-features --locked -- -D warnings\n"
         )
     );
+}
+
+#[test]
+fn landing_verify_records_a_recovery_and_stops_on_a_persistent_failure() {
+    assert_eq!(
+        include_bytes!("../../../recipes/verify/scripts/verify-seat.sh"),
+        include_bytes!("../../../recipes/brokkr-fast/scripts/verify-seat.sh")
+    );
+    let repo = lint_tree(&[]);
+    let (result, ran) = fast_verify(&repo, "flake");
+    let record: serde_json::Value = serde_json::from_str(&result).expect("verify result");
+    assert_eq!(record["result"], "pass");
+    assert_eq!(
+        record["notes"]
+            .as_str()
+            .unwrap()
+            .lines()
+            .filter(|line| line.starts_with("flake #"))
+            .collect::<Vec<_>>(),
+        ["flake #41 m::one passed alone on rerun 1/2 (load)"]
+    );
+    assert!(ran.contains("cargo test --workspace --no-fail-fast\ncargo run --quiet --locked -p brokkr-cli --example quarantine -- verify "));
+    assert!(ran.ends_with("library compile --bundle recipes/self\n"));
+
+    let (result, ran) = fast_verify(&repo, "bundle");
+    let record: serde_json::Value = serde_json::from_str(&result).expect("verify result");
+    assert_eq!(record["result"], "fail");
+    let notes = record["notes"].as_str().unwrap();
+    assert!(notes.contains("error: invalid bundle"), "{result} {ran}");
+    assert!(!notes.contains("flake #99"), "{result}");
+    assert!(
+        notes.contains("flake #41 m::one passed alone on rerun 1/2 (load)"),
+        "{result}"
+    );
+
+    let (result, ran) = fast_verify(&repo, "persistent");
+    let record: serde_json::Value = serde_json::from_str(&result).expect("verify result");
+    assert_eq!(record["result"], "fail");
+    assert!(record["notes"]
+        .as_str()
+        .unwrap()
+        .contains("quarantine: #41 m::one failed in isolation"));
+    assert!(!ran.contains("library compile"));
+}
+
+#[test]
+fn quarantine_requires_a_log_even_with_a_failed_target_on_stdin() {
+    let repo = Repo::new();
+    repo.executable("sys-bin/cargo", "#!/bin/sh\nexit 0\n");
+    repo.link_host_tools(&["grep"]);
+    repo.put("input", "error: test failed, to rerun pass `-p a --lib`\n");
+    let output = Command::new("/bin/bash")
+        .arg(workspace().join("scripts/quarantine.sh"))
+        .arg("verify")
+        .env("PATH", repo.path().join("sys-bin"))
+        .stdin(std::fs::File::open(repo.path().join("input")).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
 
 /// Stands in for shellcheck at its [`LINT_PINS`] pin, finding SC2086 in

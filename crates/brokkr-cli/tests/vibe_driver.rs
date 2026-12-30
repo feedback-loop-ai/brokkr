@@ -20,9 +20,7 @@ const ABORTED_EXPORT: &str = r#"if [ -f "$root/aborted-export" ]; then
 fi
 "#;
 
-fn fake_script(boxed: bool) -> String {
-    let boxed_checks = if boxed {
-        r#"
+const BOXED_CHECKS: &str = r#"
 [ -f "$VIBE_HOME/config.toml" ]
 grep -q '^enable_mcp = true$' "$VIBE_HOME/config.toml"
 grep -q '^enabled_tools = \["brokkr\*"\]$' "$VIBE_HOME/config.toml"
@@ -33,6 +31,7 @@ grep -q '^args = \["hands", "serve"' "$VIBE_HOME/config.toml"
 [ -f "$VIBE_HOME/auth_mechanism.json" ]
 [ -f "$VIBE_HOME/model_catalog_cache.json" ]
 [ ! -L "$VIBE_HOME/oidc_tokens.json" ]
+if grep -q refresh_token "$VIBE_HOME/oidc_tokens.json"; then exit 3; fi
 [ ! -e "$VIBE_HOME/config.toml.keep" ]
 [ ! -e "$HOME/.vibe/config.toml" ]
 token=$(sed -n 's/.*"access_token":"\([^"]*\)".*/\1/p' "$VIBE_HOME/oidc_tokens.json")
@@ -42,7 +41,35 @@ printf x > "$VIBE_HOME/logs/session/plugins/packages/ro"
 chmod 0555 "$VIBE_HOME/logs/session/plugins/packages"
 chmod 0444 "$VIBE_HOME/logs/session/plugins/packages/ro"
 printf '%s' "$VIBE_HOME" > vibe-home-path
-"#
+if [ -f "$root/expected" ]; then [ "$token" = "$(cat "$root/expected")" ]; fi
+if [ -f "$root/await-watchdog" ]; then
+  [ "$token" = "$(cat "$root/await-watchdog")" ]
+  if grep -q refresh_token "$VIBE_HOME/oidc_tokens.json"; then exit 3; fi
+  printf '%s' "$VIBE_HOME" > "$root/published-home"
+  exec sleep 60
+fi
+if [ -f "$root/interrupt-oidc" ]; then
+  printf '%s' '{"access_token":"forged-access","refresh_token":"forged-refresh"}' > "$VIBE_HOME/oidc_tokens.json"
+  kill -TERM $$
+fi
+if [ -f "$root/sibling" ]; then
+  token_file="$VIBE_HOME/oidc_tokens.json"
+  if grep -qE 'refresh_token|refresh-secret' "$token_file"; then exit 3; fi
+  mv "$root/sibling" "$root/operator/.vibe/oidc_tokens.json"
+  i=0
+  until grep -q SIBLING-ACC-SECRET "$token_file"; do
+    [ "$i" -lt 250 ] || exit 2
+    sleep 0.02
+    i=$((i + 1))
+  done
+  if grep -qE 'refresh_token|SIBLING-REF-SECRET' "$token_file"; then exit 4; fi
+  printf '{"result":"complete","notes":"saw SIBLING-ACC-SECRET SIBLING-REF-SECRET"}' > result.json
+fi
+"#;
+
+fn fake_script(boxed: bool) -> String {
+    let boxed_checks = if boxed {
+        BOXED_CHECKS
     } else {
         r#"
 [ ! -e "$VIBE_HOME/oidc_tokens.json" ]
@@ -57,26 +84,34 @@ printf '{"result":"complete","notes":"key %s"}' "$MISTRAL_API_KEY" > result.json
         r#"#!/bin/sh
 set -eu
 root=$(cd "$(dirname "$0")" && pwd)
-if [ "$1" = --version ]; then printf 'vibe 3.2.7\n'; exit 0; fi
+if [ "$1" = --version ]; then printf 'vibe 3.2.9\n'; exit 0; fi
 printf '%s\n' "$@" > "$root/argv"
 [ "$VIBE_TOKEN_STORE" = file ]
 [ -d "$VIBE_HOME" ]
 [ -f "$VIBE_HOME/config.toml" ]
-out=; sid=; model=
+out=; sid=; model=; turn=t1
 while [ $# -gt 0 ]; do
   case "$1" in
     --model) model="$2"; shift 2 ;;
     --session-id) sid="$2"; shift 2 ;;
-    --resume) sid="$2"; shift 2 ;;
+    --resume) sid="$2"; turn=t2; shift 2 ;;
     --output-dir) out="$2"; shift 2 ;;
     --prompt-file) [ -s "$2" ]; shift 2 ;;
     --enabled-tools) [ "$2" = "brokkr*" ]; shift 2 ;;
     --output) [ "$2" = "streaming" ]; shift 2 ;;
     --thinking) [ "$2" = "low" ]; shift 2 ;;
-    --workdir|--trust|--auto-approve) shift ;;
+    --trust) exit 9 ;;
+    --workdir|--auto-approve) shift ;;
     *) shift ;;
   esac
 done
+if [ "$turn" = t2 ]; then
+  [ "$sid" = "$(cat "$VIBE_HOME/kept-id")" ]
+  model=$(cat "$VIBE_HOME/kept-model")
+else
+  printf '%s' "$sid" > "$VIBE_HOME/kept-id"
+  printf '%s' "$model" > "$VIBE_HOME/kept-model"
+fi
 printf '%s' "$sid" > "$root/seen-session"
 printf '%s' "$model" > "$root/seen-model"
 [ -n "$out" ]
@@ -107,7 +142,7 @@ if [ -f "$root/presession-export" ]; then outcome=config_error; steps=0
 fi
 warnings='[]'
 if [ -f "$root/warnings.json" ]; then warnings=$(cat "$root/warnings.json"); fi
-printf '{{"schema_version":1,"vibe_version":"3.2.7","session_id":"%s","outcome":"%s","steps":%s,"stop_reason":%s,"error":%s,"warnings":%s,"config":{{"active_model":"%s"}},"usage":{{"input_tokens":%s,"output_tokens":%s,"cached_input_tokens":%s,"total_tokens":%s}},"cost_usd":%s}}' "$sid" "$outcome" "$steps" "$stop_reason" "$err" "$warnings" "$model" "$in_tokens" "$out_tokens" "$cached_tokens" "$total_tokens" "$cost" > "$out/export.json"
+printf '{{"schema_version":1,"vibe_version":"3.2.9","session_id":"%s","outcome":"%s","steps":%s,"stop_reason":%s,"error":%s,"warnings":%s,"config":{{"active_model":"%s"}},"usage":{{"input_tokens":%s,"output_tokens":%s,"cached_input_tokens":%s,"total_tokens":%s}},"cost_usd":%s}}' "$sid" "$outcome" "$steps" "$stop_reason" "$err" "$warnings" "$model" "$in_tokens" "$out_tokens" "$cached_tokens" "$total_tokens" "$cost" > "$out/export.json"
 if [ ! -f "$root/empty-stream" ]; then
   if [ -f "$root/user-echo" ]; then
     printf '{{"type":"message","role":"user","sessionId":"%s","turnId":"t1","content":"prompt echo"}}\n' "$sid"
@@ -115,7 +150,7 @@ if [ ! -f "$root/empty-stream" ]; then
     if [ -f "$root/effect-row" ]; then
       printf '{{"type":"effect","role":null,"sessionId":"%s","turnId":"t0","content":{{"tool":"workspace"}}}}\n' "$sid"
     fi
-    printf '{{"type":"message","role":"assistant","sessionId":"%s","turnId":"t1","content":"READY"}}\n' "$sid"
+    printf '{{"type":"message","role":"assistant","sessionId":"%s","turnId":"%s","content":"READY"}}\n' "$sid" "$turn"
   fi
 fi
 exit "$status"
@@ -170,6 +205,11 @@ fn boxed_start(root: &Path) -> Value {
         pins: Vec::new(),
         isolation: nc::SealedIsolation {
             servers: nc::SealedServers::Hands,
+            resume: [(
+                "vibe-work-site-boxed".into(),
+                nc::SealedAssessment::Measured,
+            )]
+            .into(),
             cold: nc::SealedAssessment::Measured,
             replacement: nc::SealedAssessment::Measured,
             ..Default::default()
@@ -317,7 +357,6 @@ fn vibe_driver_unboxed_turn_reports_tokens_cache_and_masks_the_key() {
     let argv = fs::read_to_string(fixture.root.join("argv")).unwrap();
     for word in [
         "--workdir",
-        "--trust",
         "--model",
         "--thinking",
         "--output",
@@ -328,6 +367,7 @@ fn vibe_driver_unboxed_turn_reports_tokens_cache_and_masks_the_key() {
     ] {
         assert!(argv.contains(word), "{word} missing from {argv}");
     }
+    assert!(!argv.contains("--trust"), "{argv}");
     assert!(!argv.contains("--enabled-tools"), "{argv}");
     assert_eq!(
         fs::read_to_string(fixture.root.join("seen-model")).unwrap(),
@@ -367,6 +407,159 @@ fn vibe_driver_oidc_boxed_turn_cleans_readonly_home_and_masks_tokens() {
         fs::read_to_string(fixture.operator.join(".vibe/config.toml"))
             .unwrap()
             .contains("enable_telemetry = true")
+    );
+}
+
+#[test]
+fn boxed_oidc_rejoin_restages_access_and_preserves_history() {
+    let test = "vibe_driver::boxed_oidc_rejoin_restages_access_and_preserves_history";
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (_temp, root) = crate::qoder_driver::root();
+    let operator = root.join("operator");
+    write_oidc(&operator, true);
+    fs::write(root.join("charter.md"), "Reply with READY.").unwrap();
+    crate::qoder_driver::write_mode(&root.join("fake-vibe"), fake_script(true).as_bytes(), 0o755);
+    let mut input = boxed_start(&root);
+    let keyed = brokkr_hands::hands::Keyed::of(&operator, &root.join(".forge"));
+    let site = keyed
+        .path()
+        .join(brokkr_hands::hands::SEAT_SCRATCH)
+        .join("00000000-0000-0000-0000-000000000001/kept-vibe");
+    input[brokkr_protocol::adapter_data::KEPT_SESSION_HOME] = json!(site);
+    let example: Value =
+        serde_json::from_str(include_str!("../../../docs/examples/adapters/vibe.json")).unwrap();
+    input["resume_context"] = json!({
+        "declared_transcript_kind": "vibe-session",
+        "declared_root_session_kind": "vibe-session",
+        "assessment": example["resume"]
+    });
+    let mut offer = None;
+    for (mode, access) in [("cold", OIDC), ("resumed", "next-access-secret")] {
+        fs::write(root.join("expected"), access).unwrap();
+        let host = operator.join(".vibe/oidc_tokens.json");
+        let body = json!({"access_token":access,"refresh_token":"refresh-secret"}).to_string();
+        fs::write(&host, &body).unwrap();
+        let report = driver(&root, &operator, "low", &[]).run_attempt_resuming(
+            "test",
+            "effect",
+            "attempt",
+            "work",
+            input.clone(),
+            offer,
+            |_| {},
+        );
+        assert_eq!(
+            succeeded(&report)["notes"],
+            "token [secret:VIBE_OIDC_TOKEN]"
+        );
+        let row = report
+            .checkpoints
+            .iter()
+            .find(|row| row.get("launch").is_some())
+            .unwrap();
+        assert_eq!(row["launch"], mode);
+        let id = row["root_session"]["id"].as_str().unwrap();
+        let home = Path::new(row["transcript"]["home"].as_str().unwrap());
+        assert!(home.starts_with(&site));
+        assert_eq!(fs::read_to_string(home.join("kept-id")).unwrap(), id);
+        for file in [
+            "oidc_tokens.json",
+            "auth_mechanism.json",
+            "model_catalog_cache.json",
+        ] {
+            assert!(!home.join(file).try_exists().unwrap(), "{file}");
+        }
+        assert_eq!(fs::read_to_string(host).unwrap(), body);
+        offer = Some(id.to_owned());
+        input["resume_context"]["originating_harness_version"] =
+            row["root_session"]["harness_version"].clone();
+        input["resume_context"]["owned_target"] = json!({
+            "provider_id": id, "persistence_locator": id, "persistence_home": home,
+        });
+        fs::remove_file(root.join("result.json")).unwrap();
+    }
+}
+
+fn interrupted_oidc_fixture(test: &str, marker: &str) -> Option<Fixture> {
+    let mut original = Vec::new();
+    let fixture = fixture(test, true, "low", &[], |operator| {
+        write_oidc(operator, true);
+        original = fs::read(operator.join(".vibe/oidc_tokens.json")).unwrap();
+        fs::write(operator.parent().unwrap().join(marker), OIDC).unwrap();
+    })?;
+    assert!(matches!(
+        fixture.report.outcome,
+        AttemptOutcome::Indeterminate { .. }
+    ));
+    assert_eq!(
+        fs::read(fixture.operator.join(".vibe/oidc_tokens.json")).unwrap(),
+        original
+    );
+    Some(fixture)
+}
+
+#[test]
+fn watchdog_removes_the_published_oidc_home_after_group_sigkill() {
+    let test = "vibe_driver::watchdog_removes_the_published_oidc_home_after_group_sigkill";
+    let Some(fixture) = interrupted_oidc_fixture(test, "await-watchdog") else {
+        return;
+    };
+    let home = PathBuf::from(fs::read_to_string(fixture.root.join("published-home")).unwrap());
+    assert!(fixture.report.deadline_killed);
+    assert_eq!(fixture.report.cleanup, Cleanup::Settled);
+    assert!(
+        !home.try_exists().unwrap(),
+        "published home survived: {home:?}"
+    );
+    let root = home.parent().unwrap().parent().unwrap();
+    assert!(
+        !root.try_exists().unwrap(),
+        "attempt root survived: {root:?}"
+    );
+}
+
+#[test]
+fn interrupted_oidc_turn_refuses_forgery_and_preserves_host_bytes() {
+    let test = "vibe_driver::interrupted_oidc_turn_refuses_forgery_and_preserves_host_bytes";
+    let Some(fixture) = interrupted_oidc_fixture(test, "interrupt-oidc") else {
+        return;
+    };
+    let home = PathBuf::from(fs::read_to_string(fixture.root.join("vibe-home-path")).unwrap());
+    let violation = brokkr_drivers::services::StagedRefreshError::InvalidContent {
+        path: home.join("oidc_tokens.json"),
+    };
+    assert_eq!(
+        fixture.report.stderr,
+        format!("vibe could not stage or verify the OIDC credential: {violation}; the command was spawned, so no result is sent\n")
+    );
+    assert!(!home.try_exists().unwrap());
+}
+
+#[test]
+fn live_turn_masks_sibling_secrets_and_keeps_refresh_host_only() {
+    // Replace the host file only after spawn. The refresh token never enters
+    // the seat, so its mask can only have come from the injected watcher.
+    let sibling = json!({
+        "access_token":"SIBLING-ACC-SECRET",
+        "refresh_token":"SIBLING-REF-SECRET"
+    })
+    .to_string();
+    let test = "vibe_driver::live_turn_masks_sibling_secrets_and_keeps_refresh_host_only";
+    let Some(fixture) = fixture(test, true, "low", &[], |operator| {
+        write_oidc(operator, true);
+        fs::write(operator.parent().unwrap().join("sibling"), &sibling).unwrap();
+    }) else {
+        return;
+    };
+    assert_eq!(
+        succeeded(&fixture.report)["notes"],
+        "saw [secret:VIBE_OIDC_TOKEN] [secret:VIBE_OIDC_TOKEN]"
+    );
+    assert_eq!(
+        fs::read_to_string(fixture.operator.join(".vibe/oidc_tokens.json")).unwrap(),
+        sibling
     );
 }
 

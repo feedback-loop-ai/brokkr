@@ -1040,6 +1040,39 @@ fn names_what_moved(stderr: &str, pinned: &str, observed: &str) {
     assert!(stderr.contains("orders.v1.schema.json"), "{stderr}");
 }
 
+fn crossing_refusal(args: &[&str]) {
+    let ws = Workspace::new(None);
+    let (published, pin) = crossing_map(&ws);
+    let observed = move_the_crossing(&published);
+    let (code, _, stderr) = ws.run(&[args, &["--realms", "realms.json"]].concat());
+    assert_eq!(code, Some(1), "{stderr}");
+    names_what_moved(&stderr, &pin, &observed);
+}
+
+#[test]
+fn moved_crossing_refuses_sqlite_export() {
+    crossing_refusal(&["journal", "export", "--run", "latest", "--out", "out"]);
+}
+
+#[test]
+fn moved_crossing_refuses_sqlite_watch() {
+    crossing_refusal(&["watch", "--once", "--run", "latest"]);
+}
+
+#[test]
+fn moved_crossing_precedes_import_credentials_and_files() {
+    for target in ["http://127.0.0.1:8080", "fs:absent"] {
+        crossing_refusal(&[
+            "journal",
+            "import",
+            "--store",
+            target,
+            "--from",
+            "absent.ndjson",
+        ]);
+    }
+}
+
 /// Decision 0057, made a run-start law on decision 0046's Addendum's
 /// terms: a consumed crossing whose publisher's bytes have moved refuses
 /// `run`, `rerun` and `resume` before any seat spawns, and the refusal
@@ -1416,11 +1449,11 @@ fn a_missing_or_malformed_map_refuses_before_any_seat_spawns() {
     // Including a map that names a version this build does not read:
     // an addition is a version, not drift inside one already published.
     let mut future = map_over(".");
-    future["schema"] = json!("forge.realms/v10");
+    future["schema"] = json!("forge.realms/v11");
     std::fs::write(ws.path().join("realms.json"), future.to_string()).unwrap();
     let (code, _, stderr) = ws.run(&["system", "realms"]);
     assert_eq!(code, Some(1));
-    assert!(stderr.contains("forge.realms/v10"), "{stderr}");
+    assert!(stderr.contains("forge.realms/v11"), "{stderr}");
 
     // And a v1 map reaching for v2's one new word: the version is the
     // promise, so the word is refused under the label that forbids it.

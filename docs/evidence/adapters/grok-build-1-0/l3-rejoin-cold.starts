@@ -1,0 +1,3 @@
+start grok-engine cwd=/lab/grok/ws
+list grok-engine
+call grok-engine workspace {"note": "turn4"}

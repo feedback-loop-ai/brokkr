@@ -110,7 +110,7 @@ pub(super) fn serve_headerless<B: Send>(
             Reply::Whole(status, body) => {
                 let _ = http::write_answer(&mut stream, status, &body, None);
             }
-            Reply::Held(_) => unreachable!(),
+            Reply::Held(_) | Reply::Stream(..) => unreachable!(),
         },
         Err(unread) => {
             let (status, text) = unread.answer();

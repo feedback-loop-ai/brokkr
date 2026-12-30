@@ -1894,7 +1894,13 @@ fn a_beneath_terminal_self_loop_is_drawn_once_as_a_self_loop_not_also_a_road_dow
     ]);
     looped.push((EventType::RunCompleted, json!({})));
     journal.run("looped", &manifest, &looped);
-    let now = now_rfc3339();
+    // `Window::holds` is half-open `[from, to)` at millisecond resolution while
+    // `Store::append_next` stamps whole seconds, so querying at `now_rfc3339()`
+    // during millisecond 0 of a crossed second excludes `"looped"`.
+    let now = brokkr_core::stamp::write_millis(
+        time::OffsetDateTime::now_utc() + time::Duration::seconds(2),
+    )
+    .unwrap();
     let view = read_hearths(&hearth(dir.path()), |grouped| {
         brokkr_view::graph(&GraphQuery {
             hearths: grouped,

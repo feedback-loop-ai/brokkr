@@ -42,6 +42,57 @@ fn run_adopt_pass(
     .unwrap()
 }
 
+fn strand_run(
+    j: &DynJournal,
+    disp: &brokkr_runtime::dispatch::PortDispatcher,
+    payload: &str,
+    run: &str,
+) -> brokkr_store::EntryId {
+    let entry = j
+        .coordination()
+        .enqueue(
+            &NewEntry {
+                payload,
+                priority: 10,
+                waits: &[],
+            },
+            "2026-12-06T00:00:00Z",
+        )
+        .unwrap();
+    let ask = ClaimRequest {
+        worker: &disp.worker,
+        generation: disp.generation,
+        now: "2026-12-06T00:00:01Z",
+    };
+    let ClaimOutcome::Claimed(claimed) = j
+        .coordination()
+        .claim_next(&ask, &mut |_| Judgement::Admit)
+        .unwrap()
+    else {
+        panic!("expected claim");
+    };
+    assert_eq!(claimed.id, entry);
+    let manifest = minimal_run_manifest("b7-pre", Some((entry.0, disp.generation.0)));
+    j.start_run_fenced(
+        run,
+        &manifest,
+        NewEvent {
+            event_type: EventType::RunStarted,
+            payload: json!({"feature": "b7-pre", "recipe": "test", "manifest": manifest}),
+            causation_id: None,
+            attempt_id: None,
+            ts: "2026-12-06T00:00:01Z",
+        },
+        ClaimLease {
+            entry,
+            worker: &disp.worker,
+            generation: disp.generation,
+        },
+    )
+    .unwrap();
+    entry
+}
+
 #[test]
 fn b7_item1_port_pass_prelink_reconcile_hands_adopting_generation_and_stamps() {
     let (tmp, ws, bundle) = setup_adm_ws();
@@ -49,50 +100,17 @@ fn b7_item1_port_pass_prelink_reconcile_hands_adopting_generation_and_stamps() {
     fs::create_dir_all(&root).unwrap();
     let j = open_fs_journal(&root);
     let payload = mk_adm_payload(&ws, &bundle, &root);
-    let e1 = j
-        .coordination()
-        .enqueue(
-            &NewEntry {
-                payload: &payload,
-                priority: 10,
-                waits: &[],
-            },
-            "2026-12-06T00:00:00Z",
-        )
-        .unwrap();
     let disp1 = take_port_dispatch(&j, Some(&root)).unwrap().unwrap();
-    let ask1 = ClaimRequest {
-        worker: &disp1.worker,
-        generation: disp1.generation,
-        now: "2026-12-06T00:00:01Z",
-    };
-    let ClaimOutcome::Claimed(claimed1) = j
-        .coordination()
-        .claim_next(&ask1, &mut |_| Judgement::Admit)
-        .unwrap()
-    else {
-        panic!("expected claim");
-    };
-    assert_eq!(claimed1.id, e1);
-    let manifest1 = minimal_run_manifest("b7-pre", Some((e1.0, disp1.generation.0)));
+    let prior = strand_run(&j, &disp1, &payload, "run-a");
+    let coord = j.coordination();
+    coord
+        .queue_link_port(prior, &disp1.worker, disp1.generation, "run-a", "linked")
+        .unwrap();
+    coord
+        .queue_spawn_port(prior, &disp1.worker, disp1.generation, "spawned")
+        .unwrap();
     let run1 = "run-b7-pre-1".to_string();
-    j.start_run_fenced(
-        &run1,
-        &manifest1,
-        NewEvent {
-            event_type: EventType::RunStarted,
-            payload: json!({"feature": "b7-pre", "recipe": "test", "manifest": manifest1}),
-            causation_id: None,
-            attempt_id: None,
-            ts: "2026-12-06T00:00:01Z",
-        },
-        ClaimLease {
-            entry: e1,
-            worker: &disp1.worker,
-            generation: disp1.generation,
-        },
-    )
-    .unwrap();
+    let e1 = strand_run(&j, &disp1, &payload, &run1);
     drop(disp1);
 
     let disp2 = take_port_dispatch(&j, Some(&root)).unwrap().unwrap();

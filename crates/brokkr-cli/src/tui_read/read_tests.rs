@@ -3,6 +3,10 @@
 //! selected run included.
 
 use brokkr_core::EventType;
+use brokkr_store_pg::{
+    test_support::{sample_manifest, sealed_env, MockPgServer},
+    PgStore,
+};
 use serde_json::json;
 
 use super::*;
@@ -509,4 +513,846 @@ fn tui_keeps_only_a_pin_that_read() {
         "{refused:?}"
     );
     assert_eq!(kept.pinned, None);
+}
+
+fn fleet_store() -> (MockPgServer, PgStore) {
+    let server = MockPgServer::start();
+    let writer = PgStore::connect(&server.config()).unwrap();
+    (server, writer)
+}
+
+fn seed_pages(writer: &PgStore, last: usize) {
+    use brokkr_store::ports::EventLog;
+    for n in 0..=last {
+        let id = format!("page-{n:04}");
+        let events =
+            crate::store_target::read_tests::started_and_completed_events_at(&id, &id, NOW, NOW);
+        writer
+            .import_run_stream(&id, &sample_manifest(&id), &events)
+            .unwrap();
+    }
+}
+
+#[test]
+fn shared_store_pages_and_latest_only_open_selected_streams() {
+    use crate::store_target::read_tests::started_and_completed_events_at;
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+
+    let (server, writer) = fleet_store();
+    let add = |id: &str, stamp| {
+        let events = started_and_completed_events_at(id, id, stamp, stamp);
+        writer
+            .import_run_stream(id, &sample_manifest(id), &events)
+            .unwrap();
+    };
+    seed_pages(&writer, AHEAD_ROWS);
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    let port = reader(server.url());
+    server.db.lock().unwrap().queries.clear();
+    let mut source = browse(port.clone());
+    let fleet = || tui::Ask {
+        run: None,
+        ..asked("")
+    };
+    let first = source(fleet()).unwrap().unwrap();
+    assert_eq!(first.runs.count, AHEAD_ROWS);
+    assert_eq!(first.unread.older, 1);
+    assert!(source(fleet()).unwrap().is_none());
+    assert!(source(tui::Ask {
+        fleet: true,
+        ..fleet()
+    })
+    .unwrap()
+    .is_some());
+    let mut next = fleet();
+    next.window.after = first.ahead;
+    let second = source(next).unwrap().unwrap();
+    assert_eq!(
+        second.runs.runs[0].run_id,
+        first.runs.runs[PAGE_ROWS].run_id
+    );
+    let latest = format!("page-{AHEAD_ROWS:04}");
+    assert_eq!(port.inspect("latest", NOW).unwrap().1, latest);
+    let reads = || {
+        server
+            .db
+            .lock()
+            .unwrap()
+            .queries
+            .iter()
+            .filter(|sql| {
+                sql.starts_with("SELECT seq, event_hash, envelope_json FROM brokkr_events")
+            })
+            .count()
+    };
+    assert_eq!(reads(), 1);
+    let detail = source(tui::Ask {
+        run: Some("page-0000"),
+        ..fleet()
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(detail.run.unwrap().event_count, 2);
+    assert_eq!(reads(), 2);
+    let filtered = source(tui::Ask {
+        run: None,
+        ..asked("page-0000")
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(filtered.runs.count, 1);
+    assert_eq!(filtered.runs.runs[0].run_id, "page-0000");
+
+    // A cut creation stamp needs its original stream before ordering.
+    add("long-stamp", "2026-12-29T00:00:00.123456789012345678901Z");
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    let before = reads();
+    assert_eq!(port.selected("latest").unwrap().0, "long-stamp");
+    assert_eq!(reads() - before, 2);
+
+    // A server without summaries answers the same selector.
+    server
+        .db
+        .lock()
+        .unwrap()
+        .omit_tables
+        .insert("brokkr_kept_runs".into());
+    assert_eq!(port.selected("latest").unwrap().0, "long-stamp");
+}
+
+#[test]
+fn shared_store_watch_pins_its_run_and_refuses_local_transcript_access() {
+    use crate::run_view::{Viewer, Watching, PRODUCTION};
+    use crate::store_target::read::Source;
+    use brokkr_store::ports::{EventLog, FsEventLog};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("seed.db");
+    checkpointing(&db, "selected");
+    let store = Store::open_read_only(&db).unwrap();
+    let log = FsEventLog::open(dir.path().join("runs")).unwrap();
+    log.import_run_stream("selected", &json!({}), &store.load("selected").unwrap())
+        .unwrap();
+    let target = || crate::TargetArgs {
+        store: Some(format!("fs:{}", dir.path().display())),
+        ..Default::default()
+    };
+    let args = crate::TuiArgs {
+        run: Some("sel".into()),
+        target: target(),
+    };
+    let viewer = Viewer {
+        browse: |_, id, watched| {
+            assert_eq!(id.as_deref(), Some("selected"));
+            assert!(matches!(watched, tui::Watched::Console));
+            Ok(tui::Closed::Quit)
+        },
+        ..PRODUCTION
+    };
+    assert_eq!(
+        crate::verbs::readouts::tui(dir.path(), args, crate::run_tui, &viewer).unwrap(),
+        std::process::ExitCode::SUCCESS
+    );
+    let Source::Port(port) = target().read(dir.path()).unwrap() else {
+        panic!("expected fs")
+    };
+    let label = port.label();
+    let viewer = Viewer {
+        browse: |port, id, watched| {
+            assert_eq!(id.as_deref(), Some("selected"));
+            assert!(matches!(watched, tui::Watched::Journal(id) if id == "selected"));
+            let mut source = browse(port);
+            assert!(source(asked("")).unwrap().is_some());
+            let run = source(tui::Ask {
+                run_level: true,
+                ..asked("")
+            })
+            .unwrap()
+            .unwrap();
+            let part = &run.run.unwrap().participants[0];
+            let subject = tui::Subject::of(0, None, "selected".into(), part);
+            let pane = source(tui::Ask {
+                subject: Some(subject),
+                run_level: true,
+                ..asked("")
+            })
+            .unwrap()
+            .unwrap();
+            let refusal = pane.transcript.unwrap();
+            assert_eq!(
+                refusal.unavailable,
+                Some(brokkr_view::transcript::Unavailable::Unreadable)
+            );
+            assert!(refusal
+                .explanation
+                .unwrap()
+                .contains("transcript unavailable on fs:"));
+            Ok(tui::Closed::Quit)
+        },
+        ..PRODUCTION
+    };
+    let (selected, id) = Watching::resolve(dir.path(), Source::Port(port), "sel").unwrap();
+    assert_eq!(selected.label(), label);
+    assert_eq!(
+        selected.watch(&id, &viewer).unwrap(),
+        std::process::ExitCode::from(crate::Exit::Running)
+    );
+    assert!(!dir.path().join("index.db").exists());
+    assert!(!dir.path().join("queue.db").exists());
+}
+
+fn split_reader(root: &Path) -> std::sync::Arc<crate::store_target::read::PortReader> {
+    use brokkr_store::ports::{EventLog, FsEventLog};
+    let log = FsEventLog::open(root.join("runs")).unwrap();
+    for id in ["selected", "healthy"] {
+        let events =
+            crate::store_target::read_tests::started_and_completed_events_at(id, id, NOW, NOW);
+        log.import_run_stream(
+            id,
+            &brokkr_store_pg::test_support::sample_manifest(id),
+            &events,
+        )
+        .unwrap();
+    }
+    reader(format!("fs:{}", root.display()))
+}
+
+fn reader(target: String) -> std::sync::Arc<crate::store_target::read::PortReader> {
+    let args = crate::TargetArgs {
+        store: Some(target),
+        ..Default::default()
+    };
+    let crate::store_target::read::Source::Port(port) = args.read(Path::new(".")).unwrap() else {
+        panic!("expected a port")
+    };
+    port
+}
+
+fn assert_quarantined(list: &RunsView, reason: &str) {
+    let bad = list
+        .runs
+        .iter()
+        .find(|row| row.run_id == "selected")
+        .unwrap();
+    assert_eq!(bad.quarantine, Some(brokkr_view::Quarantine::DoesNotLoad));
+    assert!(bad.detail.as_ref().unwrap().contains(reason));
+}
+
+#[test]
+fn shared_store_quarantines_only_the_damaged_selection() {
+    for name in ["events.ndjson", "manifest.json"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = browse(split_reader(dir.path()));
+        // First cache a healthy row so the next poll must recheck it.
+        if name == "events.ndjson" {
+            let opened = source(asked("")).unwrap().unwrap();
+            assert_eq!(opened.run.unwrap().event_count, 2);
+        }
+        std::fs::write(dir.path().join("runs/selected").join(name), b"bad json\n").unwrap();
+        for tick in 0..=crate::WATCH_TRANSIENT_FRAMES {
+            let run_level = tick == 1;
+            let frame = source(tui::Ask {
+                fleet: true,
+                run_level,
+                ..asked("")
+            })
+            .unwrap()
+            .unwrap();
+            assert!(frame.run.is_none());
+            assert_quarantined(&frame.runs, name);
+            assert_eq!(frame.runs.count, if run_level { 1 } else { 2 });
+        }
+        let healthy = source(tui::Ask {
+            run: Some("healthy"),
+            run_level: true,
+            ..asked("")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(healthy.run.unwrap().event_count, 2);
+    }
+}
+
+#[test]
+fn shared_store_missing_events_quarantines_then_vanishes_without_a_fleet_tick() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = split_reader(dir.path());
+    let run = dir.path().join("runs/selected");
+    let events = run.join("events.ndjson");
+    std::fs::remove_file(&events).unwrap();
+    // Only absence is damage. Opening a non-regular file must still refuse.
+    std::fs::create_dir(&events).unwrap();
+    let Err(error) = port.opened("selected", NOW) else {
+        panic!("opened a non-regular event file")
+    };
+    assert!(matches!(
+        error.downcast_ref::<crate::store_target::read::PortReadError>(),
+        Some(crate::store_target::read::PortReadError::Store(StoreError::Io(err)))
+            if err.kind() == std::io::ErrorKind::Other
+    ));
+    std::fs::remove_dir(&events).unwrap();
+    assert!(run.join("manifest.json").is_file() && run.join("tip.json").is_file());
+    assert!(matches!(
+        port.head("selected"),
+        Err(StoreError::Damaged {
+            damage: brokkr_store::Damage::MissingEvents,
+            ..
+        })
+    ));
+    let mut source = browse(port);
+    let list = source(asked("")).unwrap().unwrap().runs;
+    assert_eq!(list.count, 2);
+    assert_quarantined(&list, "missing events.ndjson");
+    assert!(source(asked("")).unwrap().is_none());
+    std::fs::remove_dir_all(run).unwrap();
+    let after = source(asked("")).unwrap().unwrap();
+    assert_eq!(after.runs.count, 1);
+    assert_eq!(after.runs.runs[0].run_id, "healthy");
+    assert_eq!(after.runs.runs[0].seq, Some(2));
+}
+
+#[test]
+fn shared_store_vanishes_between_head_and_open() {
+    use brokkr_store::ports::EventLog;
+    for run_level in [true, false] {
+        let (server, writer) = fleet_store();
+        let id = "selected";
+        seed_pages(&writer, AHEAD_ROWS - 1);
+        let events = crate::store_target::read_tests::started_and_completed_events_at(
+            id,
+            id,
+            NOW,
+            "2026-01-02T01:00:00Z",
+        );
+        writer
+            .import_run_stream(id, &sample_manifest(id), &events)
+            .unwrap();
+        // The disappearing row would lead the first page by its later stamp.
+        brokkr_store::ports::catch_up_runs(&writer, &writer, &|| false).unwrap();
+        let mut source = browse(reader(server.url()));
+        server.db.lock().unwrap().on_query = Some((
+            "SELECT manifest_json FROM brokkr_runs WHERE run_id = $1".into(),
+            std::sync::Arc::new(|db| {
+                db.runs.remove("selected").unwrap();
+            }),
+        ));
+        let ask = || tui::Ask {
+            run_level,
+            ..asked("")
+        };
+        let frame = source(ask()).unwrap().unwrap();
+        assert!(frame.run.is_none());
+        if run_level {
+            assert_eq!(frame.runs.count, 1);
+            let missing = StoreError::RunNotFound(id.into());
+            assert_eq!(
+                frame.runs.runs[0].detail.as_deref(),
+                Some(missing.to_string().as_str())
+            );
+        } else {
+            assert_eq!(frame.ahead.unwrap().run_id, "page-0050");
+            assert_eq!(frame.runs.count, AHEAD_ROWS);
+            assert_eq!(frame.runs.runs[PAGE_ROWS].run_id, "page-0049");
+        }
+        assert!(source(ask()).unwrap().is_none());
+    }
+}
+
+#[test]
+fn shared_store_watch_retries_frame_at_unchanged_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let watching = crate::run_view::Watching::Port(split_reader(dir.path()));
+    let queue = dir.path().join("queue.db");
+    std::fs::create_dir(&queue).unwrap();
+    let mut frames = Vec::new();
+    let style = crate::render::Style::plain(80);
+    let mut clock = || NOW.into();
+    let exit = crate::watch_loop(
+        &watching,
+        "selected",
+        1,
+        crate::WatchFrames::new(false, &style, &mut frames, &mut clock),
+        &mut |_| std::fs::remove_dir(&queue).unwrap(),
+        2,
+    )
+    .unwrap();
+    let text = String::from_utf8(frames).unwrap();
+    assert_eq!(
+        text.matches("the journal is not readable right now")
+            .count(),
+        1
+    );
+    assert!(text.contains("selected"), "{text}");
+    assert_eq!(exit, std::process::ExitCode::SUCCESS);
+}
+
+fn live_events(id: &str) -> Vec<brokkr_core::EventEnvelope> {
+    let mut live =
+        crate::store_target::read_tests::started_and_completed_events_at(id, id, NOW, NOW);
+    live.truncate(1);
+    for (kind, payload) in crate::fleet::kept_tests::in_flight(id).into_iter().skip(1) {
+        live.push(sealed_env(
+            id,
+            live.len() as u64 + 1,
+            &live.last().unwrap().event_hash,
+            kind,
+            payload,
+            NOW,
+        ));
+    }
+    live
+}
+
+#[test]
+fn shared_store_window_loses_only_the_vanished_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let port = split_reader(dir.path());
+    let mut fleet = crate::store_target::read::PortWindow::default();
+    let mut source = browse(port.clone());
+    let window = Default::default();
+    assert_eq!(fleet.read(&port, &window, NOW).unwrap().runs.count, 2);
+    assert_eq!(source(asked("")).unwrap().unwrap().runs.count, 2);
+    std::fs::remove_dir_all(dir.path().join("runs/selected")).unwrap();
+    let after = fleet.read(&port, &window, NOW).unwrap();
+    assert_eq!(after.runs.count, 1);
+    assert_eq!(after.runs.runs[0].run_id, "healthy");
+    for _ in 0..=crate::WATCH_TRANSIENT_FRAMES {
+        let frame = source(tui::Ask {
+            fleet: true,
+            ..asked("")
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(frame.runs.count, 1);
+        assert_eq!(frame.runs.runs[0].run_id, "healthy");
+        assert!(frame.run.is_none());
+    }
+}
+
+#[test]
+fn shared_store_window_rechecks_winners_past_the_fold_budget() {
+    use crate::store_target::read::PortWindow;
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+    let (server, writer) = fleet_store();
+    let mut starts = Vec::new();
+    for n in 0..=AHEAD_ROWS + 1 {
+        let id = format!("batch-{n:03}");
+        let events =
+            crate::store_target::read_tests::started_and_completed_events_at(&id, &id, NOW, NOW);
+        let len = if n > AHEAD_ROWS { 2 } else { 1 };
+        writer
+            .import_run_stream(&id, &sample_manifest(&id), &events[..len])
+            .unwrap();
+        starts.push((id, events));
+        if n == AHEAD_ROWS {
+            catch_up_runs(&writer, &writer, &|| false).unwrap();
+        }
+    }
+    let port = reader(server.url());
+    let mut fleet = PortWindow::default();
+    let mut poll = || {
+        fleet
+            .read(&port, &Default::default(), "2026-02-01T00:00:00Z")
+            .unwrap()
+    };
+    let first = poll();
+    assert_eq!(first.unread.behind, 0);
+    // All earlier heads change. The last held run stays live and the
+    // unindexed tail competes with the changed rows for the fold budget.
+    for (id, events) in &starts[..AHEAD_ROWS] {
+        writer
+            .append_envelopes(id, (1, &events[0].event_hash), &events[1..])
+            .unwrap();
+    }
+    let next = poll();
+    assert_eq!(next.runs.runs[0].run_id, starts[AHEAD_ROWS].0);
+    assert_eq!(
+        next.unread,
+        tui::Unread {
+            older: 1,
+            behind: 0
+        }
+    );
+    for _ in 0..4 {
+        let done = poll();
+        assert_eq!(done.runs.runs[0].run_id, starts[AHEAD_ROWS].0);
+        assert_eq!(
+            done.unread,
+            tui::Unread {
+                older: 2,
+                behind: 0
+            }
+        );
+    }
+}
+
+#[test]
+fn shared_store_window_skips_whole_features_on_every_poll() {
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+    let (server, writer) = fleet_store();
+    let feature = format!("title\n{}", "body".repeat(16_384));
+    for (id, count) in [("live", 1), ("done", 2)] {
+        let events = crate::store_target::read_tests::started_and_completed_events_at(
+            id, &feature, NOW, NOW,
+        );
+        writer
+            .import_run_stream(id, &sample_manifest(&feature), &events[..count])
+            .unwrap();
+    }
+    // The second batch rechecks retained rows without opening any
+    // start events, including the two with large features.
+    seed_pages(&writer, AHEAD_ROWS);
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    let port = reader(server.url());
+    let mut fleet = crate::store_target::read::PortWindow::default();
+    server.db.lock().unwrap().queries.clear();
+    for tick in 0..2 {
+        let frame = fleet.read(&port, &Default::default(), NOW).unwrap();
+        assert_eq!(frame.runs.count, AHEAD_ROWS);
+        assert!(frame.runs.runs.iter().any(|row| row.run_id == "live"));
+        assert_eq!(
+            frame.runs.runs.iter().any(|row| row.run_id == "page-0098"),
+            tick == 0
+        );
+        if tick == 0 {
+            server.db.lock().unwrap().runs.remove("page-0098");
+        }
+    }
+    let db = server.db.lock().unwrap();
+    let queries: Vec<_> = db
+        .queries
+        .iter()
+        .filter(|q| q.starts_with("SELECT r.run_id, k."))
+        .collect();
+    assert_eq!(queries.len(), 2);
+    assert!(db
+        .queries
+        .iter()
+        .any(|q| q.starts_with("SELECT r.run_id, h.seq, h.event_hash")));
+    for q in &db.queries {
+        if !q.starts_with("SELECT r.run_id, k.") {
+            assert!(!q.contains("envelope_json"), "{q}");
+        }
+    }
+    for query in queries {
+        assert!(
+            query.contains("k.row_json") && !query.contains("k.kept_json"),
+            "{query}"
+        );
+    }
+}
+
+#[test]
+fn shared_store_fleet_omits_large_nul_checkpoints() {
+    use brokkr_store::ports::{catch_up_runs, EventLog, KeptAsk, KeptRow, ProjectionStore};
+    let (server, writer) = fleet_store();
+    let id = "checkpoint";
+    let mut live = live_events(id);
+    let mut payload = checkpoint();
+    payload["note"] = format!("\0{}", "x".repeat(100_000)).into();
+    live.push(sealed_env(
+        id,
+        5,
+        &live[3].event_hash,
+        EventType::EffectCheckpointed,
+        payload,
+        NOW,
+    ));
+    writer
+        .import_run_stream(id, &sample_manifest(id), &live)
+        .unwrap();
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    assert_eq!(
+        server.db.lock().unwrap().events_jsonb[&(id.into(), 5)],
+        None
+    );
+    let ask = KeptAsk::FleetOf(vec![id.into()]);
+    let rows = writer.kept_runs(&ask).unwrap().unwrap();
+    let db = server.db.lock().unwrap();
+    assert!(db
+        .queries
+        .iter()
+        .any(|q| q.contains(r#"h.envelope IS NULL AND strpos(h.envelope_json, '"waits"') > 0"#)));
+    assert!(matches!(
+        rows[0].kept,
+        Some(KeptRow::Fleet(_, (5, _), None))
+    ));
+}
+
+fn live_waits() -> serde_json::Value {
+    json!([{"site":"a","provider":"claude","route":"anthropic","words":"busy",
+        "seconds":18000,"until":"2026-01-02T05:00:00Z","rounds":1}])
+}
+
+#[test]
+fn shared_store_fleet_places_a_wait_on_the_start_like_the_stream() {
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+    let (server, writer) = fleet_store();
+    let id = "waiting";
+    let manifest = sample_manifest(id);
+    let start = sealed_env(
+        id,
+        1,
+        brokkr_core::canonical::ZERO_HASH,
+        EventType::RunStarted,
+        json!({"feature":id,"manifest":manifest,"initial_phase":"implement","waits":live_waits()}),
+        NOW,
+    );
+    writer.import_run_stream(id, &manifest, &[start]).unwrap();
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    let port = reader(server.url());
+    let now = "2026-01-02T04:00:00Z";
+    let (stream, _) = port.opened(id, now).unwrap().unwrap();
+    assert_eq!(stream.waits.waits.len(), 1);
+    let mut fleet = crate::store_target::read::PortWindow::default();
+    let listed = fleet.read(&port, &Default::default(), now).unwrap();
+    let row = &listed.runs.runs[0];
+    assert_eq!(row.waits, stream.waits);
+    assert_eq!(brokkr_view::section_of(row, now), Section::Running);
+}
+
+#[test]
+fn shared_store_window_places_waits_before_cutting_cursors() {
+    use crate::store_target::read::PortWindow;
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+    let (server, writer) = fleet_store();
+    // Exactly one page ends with a live wait. Without its head it would
+    // be stale and sort before every run needing the operator.
+    let id = "z-wait";
+    let mut live = live_events(id);
+    let fail = json!({"effect_id":"eff","attempt_id":"att","error":"rate_limit", "note":"\0",
+        "waits":live_waits()});
+    live.push(sealed_env(
+        id,
+        5,
+        &live[3].event_hash,
+        EventType::EffectFailed,
+        fail,
+        NOW,
+    ));
+    writer
+        .import_run_stream(id, &sample_manifest(id), &live)
+        .unwrap();
+    for n in 0..AHEAD_ROWS {
+        let run = format!("run-{n:03}");
+        let mut events =
+            crate::store_target::read_tests::started_and_completed_events_at(&run, &run, NOW, NOW);
+        if n < PAGE_ROWS - 1 {
+            events.truncate(1);
+        }
+        writer
+            .import_run_stream(&run, &sample_manifest(&run), &events)
+            .unwrap();
+    }
+    catch_up_runs(&writer, &writer, &|| false).unwrap();
+    let port = reader(server.url());
+    let mut fleet = PortWindow::default();
+    let now = "2026-01-02T04:00:00Z";
+    let first = fleet.read(&port, &Default::default(), now).unwrap();
+    let ahead = first.ahead.unwrap();
+    assert_eq!(
+        (ahead.section, ahead.run_id.as_str()),
+        (Section::Running, id)
+    );
+    assert_eq!(first.runs.runs[PAGE_ROWS - 1].run_id, id);
+    let next = first.runs.page.unwrap().next.unwrap();
+    assert_eq!(
+        (next.section, next.run_id.as_str()),
+        (Section::Recent, "run-050")
+    );
+    let window = tui::Window {
+        after: Some(ahead),
+        ..Default::default()
+    };
+    let second = fleet.read(&port, &window, now).unwrap();
+    assert_eq!(second.runs.count, PAGE_ROWS + 1);
+    assert_eq!(second.runs.runs[0].run_id, "run-099");
+}
+
+#[test]
+fn shared_store_window_bounds_stream_reads_during_checkpoints() {
+    use brokkr_store::ports::{catch_up_runs, EventLog};
+    use std::sync::Arc;
+    let (server, writer) = fleet_store();
+    let writer = Arc::new(writer);
+    seed_pages(&writer, AHEAD_ROWS);
+    let id = "active";
+    let live = live_events(id);
+    writer
+        .import_run_stream(id, &sample_manifest(id), &live)
+        .unwrap();
+    let mut source = browse(reader(server.url()));
+    let ask = || tui::Ask {
+        run: None,
+        fleet: true,
+        ..asked("")
+    };
+    let stream = "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC";
+    let checkpoint_writer = writer.clone();
+    let advance = move || {
+        let (seq, hash) = checkpoint_writer.head(id).unwrap();
+        let event = sealed_env(
+            id,
+            seq + 1,
+            &hash,
+            EventType::EffectCheckpointed,
+            checkpoint(),
+            NOW,
+        );
+        checkpoint_writer
+            .append_envelopes(id, (seq, &hash), &[event])
+            .unwrap();
+    };
+    server.db.lock().unwrap().queries.clear();
+    server.db.lock().unwrap().on_query_unlocked = Some((stream.into(), Arc::new(advance.clone())));
+    let first = source(ask()).unwrap().unwrap();
+    assert_eq!(first.runs.count, AHEAD_ROWS);
+    assert_eq!(first.unread.behind, 0);
+    assert_eq!(writer.head(id).unwrap().0, 5);
+    let reads = || {
+        server
+            .db
+            .lock()
+            .unwrap()
+            .queries
+            .iter()
+            .filter(|query| *query == stream)
+            .count()
+    };
+    assert_eq!(reads(), AHEAD_ROWS);
+    // The active run changes while the last two ids are still unread.
+    advance();
+    let next = source(ask()).unwrap().unwrap();
+    assert_eq!(next.unread.behind, 0);
+    assert_eq!(next.runs.runs[0].seq, Some(6));
+    catch_up_runs(&*writer, &*writer, &|| false).unwrap();
+    server.db.lock().unwrap().queries.clear();
+    let kept = source(ask()).unwrap().unwrap();
+    assert_eq!(kept.runs.count, AHEAD_ROWS);
+    // A background pass keeps the completed count until it has a replacement.
+    assert_eq!(
+        next.unread,
+        tui::Unread {
+            older: 2,
+            behind: 0
+        }
+    );
+    assert_eq!(kept.unread, next.unread);
+    assert_eq!(reads(), 0);
+    let expand = server
+        .db
+        .lock()
+        .unwrap()
+        .queries
+        .iter()
+        .find(|query| query.starts_with("SELECT r.run_id, k.row_json"))
+        .unwrap()
+        .clone();
+    server.db.lock().unwrap().on_query_unlocked = Some((expand, Arc::new(advance)));
+    let moved = source(ask()).unwrap().unwrap();
+    assert_eq!(moved.runs.count, AHEAD_ROWS);
+    assert_eq!(writer.head(id).unwrap().0, 7);
+    assert_eq!(moved.runs.runs[0].seq, Some(7));
+    assert_eq!(reads(), 1);
+    let db = server.db.lock().unwrap();
+    assert!(db
+        .queries
+        .iter()
+        .any(|q| q.contains("LIMIT $2::bigint") && q.contains("FROM brokkr_runs")));
+    for q in &db.queries {
+        assert!(!q.starts_with("SELECT run_id FROM brokkr_runs ORDER"));
+        if q.starts_with("SELECT r.run_id, k.") {
+            assert!(q.contains("WHERE r.run_id IN"), "{q}");
+        }
+    }
+}
+
+#[test]
+fn shared_store_watch_refuses_wrapped_damage_immediately() {
+    use crate::store_target::read::PortReadError;
+    let damage = || brokkr_store::StoreError::Damaged {
+        journal: "queue.db".into(),
+        damage: brokkr_store::Damage::Malformed,
+    };
+    for refusal in [
+        PortReadError::Store(damage()),
+        PortReadError::PostgresStore {
+            target: "pg".into(),
+            source: damage(),
+        },
+    ] {
+        assert!(crate::definitive_watch_error(&refusal.into()));
+    }
+}
+
+#[test]
+fn kept_idle_rejects_active_transcript_run_change_and_wal_wake() {
+    use brokkr_store::ports::subscription::WalWake;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    running_store(&db, "selected");
+    running_store(&db, "other");
+    let mut writer = Store::open(&db).unwrap();
+    writer
+        .append_next(
+            "other",
+            EventType::PhaseEntered,
+            json!({"phase": "w1"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let mut kept = Kept::default();
+    framed(&db, &mut kept, "selected", true);
+    let before = Journal::at(&db);
+    assert!(kept.idle(&asked(""), false, before));
+
+    // Active transcript overlay must not stay idle.
+    assert!(!kept.idle(&asked(""), true, before));
+
+    // Switching selected run must not stay idle.
+    kept.wake = Some(WalWake::arm(&db));
+    let other_ask = tui::Ask {
+        run: Some("other"),
+        ..asked("")
+    };
+    assert!(!kept.idle(&other_ask, false, before));
+
+    // A WAL write wakes the armed watcher so idle returns false.
+    kept.wake = Some(WalWake::arm(&db));
+    writer
+        .append_next(
+            "other",
+            EventType::PhaseEntered,
+            json!({"phase": "w2"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let after = Journal::at(&db);
+    assert!(!kept.fleet.replaced(after));
+    assert!(!kept.idle(&asked(""), false, after));
+}
+
+#[test]
+fn browse_refreshes_on_force_and_fleet_ticks() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = browse(split_reader(dir.path()));
+    let idle = || tui::Ask {
+        run: None,
+        ..asked("")
+    };
+    assert!(source(idle()).unwrap().is_some());
+    assert!(source(idle()).unwrap().is_none());
+    assert!(source(tui::Ask {
+        force: true,
+        ..idle()
+    })
+    .unwrap()
+    .is_some());
+    assert!(source(tui::Ask {
+        fleet: true,
+        ..idle()
+    })
+    .unwrap()
+    .is_some());
 }

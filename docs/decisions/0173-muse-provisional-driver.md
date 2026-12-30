@@ -152,3 +152,113 @@ reported](../evidence/adapters/muse-code-1-4.md#stored-outputs)).
     and never from the row, so no value can reach the error. A row type the
     schema does not list is called `unlisted payload_type`. The refusals of
     the session log, the export and the decision log are unchanged.
+
+## 2026-12-27 — Kept work sessions (#1683)
+
+Status: proposed
+
+1. Under decisions 0075 and 0161 the example adapter declares
+   `muse-session` for the transcript and root. The `work-site` shape covers
+   unboxed work with boundary `not applicable` and hands `none`. The driver
+   stages fresh configuration and keeps only XDG data in a per-session
+   directory under the site's keyed home. The transcript address is that
+   store and the relative dated path to `session.jsonl`.
+2. A qualified rejoin requires the measured isolation and exact 1.4.28
+   identity, the same working directory, and an intact prior log at the
+   offered address. Under the login lock, the driver checks the address
+   and the length and digest of the previously audited log before passing
+   `--session-id`. A declined offer uses the shared refusal token and a
+   fresh UUID for a retained replacement. Without a store the refusal
+   precedes turn completion. Muse can create an empty session
+   under an unknown id, so the id alone cannot establish continuity.
+3. Before publishing a resumed launch, the stream, durable log and export
+   must agree on the session. The export must name that session as its
+   own root and explicitly report `is_copied_context: false`. The log and
+   export must preserve their
+   audited prefixes and identify the previous terminal record, sequence
+   and turn count in a single `session.resumed` before turn work begins.
+   The receipt keeps the creation model for session metadata and the
+   previous pin for reconfiguration. A receipt missing either model
+   declines the offer. The driver checks the new turn's
+   model, calls and usage against its own evidence. A failed continuity
+   check after spawn refuses the turn. The receipt is written only after
+   the projected launch and transcript rows pass the shared masking check.
+4. The local view reads committed prompts, messages, reasoning summaries
+   and tool exchanges in order. The source remains the provider's log.
+   [Measured sessions](../evidence/adapters/muse-code-1-4.md#level-2-sessions-and-resume)
+   cover Linux, a warm turn and a change of model.
+
+## 2026-12-28 — Boxed hands on untrusted Muse Serve (#1684)
+
+Status: proposed
+
+The operator approved Option 2 for Muse Code 1.4.28. This lifts the hold
+in ruling 1 for the [measured MSP shape](../evidence/adapters/muse-code-1-4.md#level-3-boxed-hands).
+The provisional office restriction and rulings 2 and 3 still apply.
+
+1. For a sealed boxed seat, stage the private HOME outside the mounted
+   workspace and inherit the canonical login lock. Run `muse serve` over
+   stdio with `--provider meta --model <pin> --preset empty --disable-sandbox
+   --contributor-mode off -c telemetry.enabled=false -c approval_judge=false`.
+   Set `MUSE_EXPERIMENTAL_SESSION_MCP_ADMISSION=1`,
+   `MUSE_DISABLE_APPROVAL_JUDGE=1` and `MUSE_TELEMETRY=0`. Keep workspace
+   trust off. The empty preset excludes native tools. The engine's MCP
+   command enforces the box, so the exec hook has no role here.
+2. Require `sessionMcp` in the initialize grant after requesting
+   `experimentalApi: true`, `requestedCapabilities: ["sessionMcp"]` and
+   `userInputDialogs: false`. Send `initialized`. On each `session/start`
+   or `session/resume`, set `config.admitSessionMcpServers` and supply only
+   `config.mcpServers.engine` over stdio in `mode: "required"`. Require
+   `admittedSessionMcpServers` to equal `["engine"]` before `turn/start`.
+   Cold start sets `allowAll`. Resume restores it. Check the returned
+   mode, root, workspace, model and prior turn count on both roads.
+   Any admission or startup failure ends the attempt.
+3. The `work-site-boxed` standing covers Linux namespace work. Keep the
+   previous receipt checks. The MSP opening sequence includes root metadata
+   before `session.resumed`. Require ordered agreement of log and export,
+   the pinned model and label, and matching MSP call, task, output and usage
+   evidence. A native proposal may appear only as an unknown-tool rejection.
+4. Narrow ruling 6 only for boxed `serve`. There is no reminder switch.
+   Bind the `reminder.agent.goal-reminder` task and its child session to
+   the foreground turn. Match the child's provider usage attribution to
+   its completed MSP item and add it once to the four foreground token
+   counters. Refuse unaccounted usage and other children. Unboxed
+   `exec` still disables reminders and refuses all reminder children.
+
+## 2026-12-28 — Boxed MSP evidence on resume and at shutdown (#1684)
+
+Status: proposed
+
+1. Bind setup notifications to the admitted session. On resume require the
+   completed prior turn ID and inline item history to agree with the receipt.
+   Keep the final item projections as a rolling digest and check every new
+   sequence against the previous terminal. Check historical model selections
+   under the previous pin and effective selections under the current pin.
+2. Count each foreground stream opening against MSP attempts. A pre-usage
+   retry adds no completed step. Require zero tokens for main-root tool
+   attribution and the recorded policy decision for each operation. Only
+   the reminder roster and its linked display use the same-as-main policy.
+3. Apply ruling 7 to boxed engine calls. The effect, task and MSP outcome
+   must agree, with one final result across the task, tool batch and MSP.
+   A native rejection requires both structured unknown-tool codes.
+4. Require EOF after the terminal notification. The five-second grace
+   applies to serve shutdown. Export retains the remaining attempt budget.
+
+## 2026-12-29 — Boxed task identity and ordered history (#1684)
+
+Status: proposed
+
+1. Only the startup batch may use `runtime.session.task`. The
+   `session_start_intake_v4` row requires `runtime.session`. Every foreground
+   task row, including status, output chunks and references, belongs to the
+   current run. A scheduled retry closes the open attempt before the next
+   stream opens on that task.
+2. A completed effect can carry a failed task in Muse 1.4.28's nested
+   terminal. A failed effect cannot carry a successful task. Apply ruling 7
+   to the agreed result. A zero exit code contradicts failure even as the
+   entire failure reason. A successful workspace command may print a failure
+   prefix before its final zero exit code.
+3. Decline a rejoin before spawn when the receipt and seat disagree on
+   boxed operation. Digest final item revisions in order of first appearance
+   within each turn. Require `boxed.history_format` to be `first_appearance`
+   so older receipts with ID-sorted history start cold.

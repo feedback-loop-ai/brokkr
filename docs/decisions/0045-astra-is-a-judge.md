@@ -4,12 +4,14 @@ Status: accepted (operator ruled in chat, 2026-09-05)
 Date: 2026-09-05
 
 Built: built
+Amends: 0058
 Supersedes in part: 0041, 0043
 Keeps the minting of: contracts/run-manifest.v7.schema.json
 Keeps the minting of: contracts/run-manifest.v8.schema.json
 Keeps the minting of: contracts/realms.v3.schema.json
 Keeps the minting of: contracts/phase-entered-case.v1.schema.json
 Keeps the minting of: contracts/run-manifest.v6.schema.json
+Keeps the minting of: contracts/phase-entered-head.v1.schema.json
 
 ## Context
 

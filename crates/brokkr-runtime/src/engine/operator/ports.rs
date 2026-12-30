@@ -19,7 +19,7 @@ use brokkr_core::{
     },
     EventEnvelope,
 };
-use brokkr_store::ports::{DynJournal, NewEvent};
+use brokkr_store::ports::{CooldownPorts, DynJournal, NewEvent, ProviderLifts};
 use brokkr_store::{QueueRefusal, Store, StoreError};
 use serde_json::Value;
 use time::OffsetDateTime;
@@ -148,14 +148,15 @@ fn prepare_port_lift(
         return Ok(None);
     }
     lift::preflight_events(events, state)?;
-    if journal.coordination().lift_high_water()?.is_none() {
+    let ports = CooldownPorts::new(journal.coordination());
+    if ports.lift_high_water()?.is_none() {
         return Err(StoreError::from(QueueRefusal::LiftUnstorable).into());
     }
-    lift::plan_grants_in_journal(journal, run_id, events, state).map(Some)
+    lift::plan_grants_in_journal(&ports, run_id, events, state).map(Some)
 }
 
 fn persist_port_lifts(
-    journal: &DynJournal,
+    lifts: &dyn ProviderLifts,
     run_id: &str,
     command_id: &str,
     operator: &str,
@@ -165,21 +166,15 @@ fn persist_port_lifts(
     let Some(planned) = planned else {
         return Ok(());
     };
-    if planned.grants.is_empty() {
-        journal
-            .coordination()
-            .mark_lift_handled(run_id, command_id)?;
-        return Ok(());
-    }
-    let new_grants: Vec<_> = planned
-        .grants
-        .iter()
-        .map(|g| g.as_new_for(run_id, command_id, operator, reason))
-        .collect();
-    journal
-        .coordination()
-        .grant_lifts(&new_grants, OffsetDateTime::now_utc())?;
-    Ok(())
+    lift::persist_grants(
+        lifts,
+        run_id,
+        command_id,
+        operator,
+        reason,
+        &planned.grants,
+        OffsetDateTime::now_utc(),
+    )
 }
 
 enum TypedDispatchOutcome {
@@ -232,11 +227,11 @@ fn try_dispatch_command(
     let events = journal.load_verified(run_id)?;
     let state = fold(&events)?;
     let head = Head::tip(&events);
+    // Member retries seal their own pair at the panel's deciding head.
+    // Only plain retries come through this dispatch and can become lifts.
     let command = match asked_command {
-        OperatorCommand::Retry if args.as_object().is_some_and(|m| m.is_empty()) => {
-            retry_command(&state)
-        }
-        other => other,
+        OperatorCommand::Retry => retry_command(&state),
+        OperatorCommand::Lift | OperatorCommand::Release | OperatorCommand::Stop => asked_command,
     };
     if let Some(status) = concluded(&state) {
         return Err(EngineError::AlreadyConcluded {
@@ -245,13 +240,13 @@ fn try_dispatch_command(
             verb: command,
         });
     }
-    let check_req = Commanded {
+    let mut request = Commanded {
         command,
         operator,
         reason,
         args: args.clone(),
     };
-    if let Some(refusal) = input_refusal(&check_req) {
+    if let Some(refusal) = input_refusal(&request) {
         return Ok(DispatchStep::Done(TypedDispatchOutcome::Rejected {
             refusal,
             head_seq: head.seq,
@@ -261,31 +256,12 @@ fn try_dispatch_command(
     let refusal = acceptance_refusal(&state, command);
     let planned_grants =
         prepare_port_lift(journal, run_id, &events, &state, command, refusal.is_none())?;
-    let commanded_args = match &planned_grants {
-        Some(planned) => {
-            serde_json::to_value(&planned.scope).expect("LiftScope always serializes to JSON")
-        }
-        None => args.clone(),
-    };
+    if let Some(planned) = &planned_grants {
+        request.args =
+            serde_json::to_value(&planned.scope).expect("LiftScope always serializes to JSON");
+    }
     let command_id = Uuid::new_v4().to_string();
-    let ts = now_rfc3339();
-    let commanded = seal_commanded(
-        run_id,
-        &head,
-        (&command_id, command, operator, &ts),
-        commanded_args,
-    );
-    let (disp_type, disp_reason) = match refusal {
-        None => (EventType::OperatorAccepted, reason.to_string()),
-        Some(why) => (EventType::OperatorRejected, why.word().to_string()),
-    };
-    let disp = seal_disposition(
-        run_id,
-        &commanded,
-        disp_type,
-        (&command_id, operator, &disp_reason, &ts),
-    );
-    let batch = [commanded, disp];
+    let batch = seal_pair(run_id, &head, &command_id, &request, refusal);
     finish_dispatch_append(
         journal,
         run_id,
@@ -294,6 +270,34 @@ fn try_dispatch_command(
         (&command_id, operator, reason, planned_grants),
         refusal,
     )
+}
+
+pub(super) fn seal_pair(
+    run_id: &str,
+    head: &Head,
+    command_id: &str,
+    request: &Commanded<'_>,
+    refusal: Option<Refusal>,
+) -> [EventEnvelope; 2] {
+    let ts = now_rfc3339();
+    let operator = request.operator;
+    let commanded = seal_commanded(
+        run_id,
+        head,
+        (command_id, request.command, operator, &ts),
+        request.args.clone(),
+    );
+    let (kind, reason) = match refusal {
+        None => (EventType::OperatorAccepted, request.reason),
+        Some(why) => (EventType::OperatorRejected, why.word()),
+    };
+    let disp = seal_disposition(
+        run_id,
+        &commanded,
+        kind,
+        (command_id, operator, reason, &ts),
+    );
+    [commanded, disp]
 }
 
 fn finish_dispatch_append(
@@ -312,7 +316,7 @@ fn finish_dispatch_append(
     match journal.append_envelopes_if_head(run_id, (head.seq, &head.hash), batch) {
         Ok(()) => {
             persist_port_lifts(
-                journal,
+                &CooldownPorts::new(journal.coordination()),
                 run_id,
                 command_id,
                 operator,
@@ -338,7 +342,7 @@ fn finish_dispatch_append(
             // best-effort persist lift grants now (and `sync_port_lifts` will
             // idempotently recover them on the next wait probe if this fails).
             let _ = persist_port_lifts(
-                journal,
+                &CooldownPorts::new(journal.coordination()),
                 run_id,
                 command_id,
                 operator,
@@ -377,7 +381,7 @@ fn dispatch_command_typed(
     })
 }
 
-pub(super) fn dispatch_command_in_journal(
+fn dispatch_command_in_journal(
     journal: &DynJournal,
     run_id: &str,
     asked_command: OperatorCommand,

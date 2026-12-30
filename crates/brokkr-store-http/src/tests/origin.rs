@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 use brokkr_core::envelope::EventType;
-use brokkr_store::ports::{EventLog, NewEvent, RunStarter};
+use brokkr_store::ports::{CoordinationStore, EventLog, NewEvent, RunStarter};
 use brokkr_store::StoreError;
 use serde_json::json;
 
@@ -22,7 +22,7 @@ use super::{
     config, http_refusal, journal, manifest, parity, split_parity, started, token, Dyn, Served,
 };
 use crate::body::{FromReq, StreamReq};
-use crate::op::{Op, OriginOp};
+use crate::op::{EntryOp, LogOp, Op, OriginOp};
 use crate::{HttpStore, HttpStoreError, Scope, Server};
 
 fn run_started(feature: &str) -> NewEvent<'static> {
@@ -178,12 +178,19 @@ fn the_origin_request_is_the_plain_creation_and_the_callers_host() {
     );
 }
 
-/// The paths a server that predates decision 0183 has no operation at.
-fn origin_path(head: &[u8]) -> Option<String> {
+/// The paths a server predating the newer reads and origin operations lacks.
+fn missing_path(head: &[u8]) -> Option<String> {
     let head = String::from_utf8_lossy(head);
     let path = head.split(' ').nth(1)?;
     Op::all()
-        .filter(|op| matches!(op, Op::Origin(_)))
+        .filter(|op| {
+            matches!(
+                op,
+                Op::Origin(_)
+                    | Op::Log(LogOp::ListActiveRunIds | LogOp::FindRunByClaimLease)
+                    | Op::Entry(EntryOp::ListActiveQueue)
+            )
+        })
         .map(Op::path)
         .find(|origin| origin == path)
 }
@@ -195,7 +202,7 @@ fn answer_as_predating(mut client: TcpStream, upstream: SocketAddr, refused: &Mu
     let Some((head, body)) = super::read_request(&mut client) else {
         return;
     };
-    let answer = match origin_path(&head) {
+    let answer = match missing_path(&head) {
         Some(path) => {
             refused.lock().unwrap().push(path);
             let body = r#"{"refusal":"no operation of the contract is at that path"}"#;
@@ -219,8 +226,7 @@ fn answer_as_predating(mut client: TcpStream, upstream: SocketAddr, refused: &Mu
     let _ = client.write_all(&answer);
 }
 
-/// A relay that answers as a server predating the origin operations, in
-/// front of a current one, with the origin paths it refused.
+/// A relay that records the paths it refused before forwarding older operations.
 struct Predating {
     addr: SocketAddr,
     refused: Arc<Mutex<Vec<String>>>,
@@ -255,6 +261,45 @@ impl Drop for Predating {
         let _ = TcpStream::connect(self.addr);
         self.serving.take().unwrap().join().unwrap();
     }
+}
+
+#[test]
+fn dispatch_reads_fall_back_on_an_older_server() {
+    let served = Served::start();
+    let admin = served.client(Scope::Admin);
+    let lease = super::events::linked_dispatch_run(&admin);
+    let read = served.client(Scope::Read);
+    let waiting = admin
+        .enqueue(
+            &brokkr_store::NewEntry {
+                payload: "{}",
+                priority: 1,
+                waits: &[],
+            },
+            "2026-12-10T00:00:01Z",
+        )
+        .unwrap();
+    let pending = admin.queue_entry(waiting).unwrap();
+    assert_eq!(
+        read.list_active_queue().unwrap(),
+        [pending.clone(), admin.queue_entry(lease.entry).unwrap()]
+    );
+    admin
+        .queue_spawn_port(lease.entry, lease.worker, lease.generation, "spawned")
+        .unwrap();
+    let relay = Predating::before(served.addr);
+    let old = relay.client();
+    assert_eq!(old.list_active_run_ids().unwrap(), ["run-a"]);
+    assert_eq!(old.find_run_by_claim_lease("1:worker").unwrap(), ["run-a"]);
+    assert_eq!(old.list_active_queue().unwrap(), [pending]);
+    assert_eq!(
+        *relay.refused.lock().unwrap(),
+        [
+            Op::Log(LogOp::ListActiveRunIds).path(),
+            Op::Log(LogOp::FindRunByClaimLease).path(),
+            Op::Entry(EntryOp::ListActiveQueue).path(),
+        ]
+    );
 }
 
 #[test]

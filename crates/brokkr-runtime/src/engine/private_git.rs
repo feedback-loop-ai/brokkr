@@ -151,7 +151,7 @@ impl Engine {
     /// processes `settled`: only a settled one, over a staged private store,
     /// under an armed effect span.
     pub(super) fn judges_private_head(&self, settled: bool) -> bool {
-        settled && self.private_git.is_some() && self.spans.is_effect_armed()
+        settled && self.attempt.private_git.is_some() && self.attempt.spans.is_effect_armed()
     }
 
     /// Close the armed effect span over a gate's private store. When it found
@@ -168,7 +168,7 @@ impl Engine {
             Some(attempt_id.to_string()),
         )?;
         if defect.is_some() {
-            let _ = self.private_git.take();
+            let _ = self.attempt.private_git.take();
         }
         Ok(defect.is_some())
     }
@@ -184,11 +184,12 @@ impl Engine {
     ) -> Result<(), SequencePrivateGitError> {
         if gate_only
             && self
+                .attempt
                 .private_git
                 .as_ref()
                 .is_some_and(|(_, store)| store.branch_moved())
         {
-            let (_, store) = self.private_git.take().expect("checked above");
+            let (_, store) = self.attempt.private_git.take().expect("checked above");
             let moved = MovedHead {
                 head_at_start: store.baseline().map(str::to_string),
                 head_at_end: store.read_head(),
@@ -199,14 +200,14 @@ impl Engine {
             }
             return Err(SequencePrivateGitError::GateMovedHead { moved });
         }
-        promote_after_run(self.private_git.take(), all_settled)
+        promote_after_run(self.attempt.private_git.take(), all_settled)
             .map(|_| ())
             .map_err(SequencePrivateGitError::Promotion)
     }
 
     /// Observe the work step's private HEAD before a later step can reset it.
     pub(super) fn changed_private_head(&self) -> Option<String> {
-        let (_, store) = self.private_git.as_ref()?;
+        let (_, store) = self.attempt.private_git.as_ref()?;
         store
             .read_head()
             .filter(|head| Some(head.as_str()) != store.baseline())
@@ -222,7 +223,7 @@ impl Engine {
         work_head: Option<String>,
         all_settled: bool,
     ) -> Option<Box<KeptStore<GateDefectKeep>>> {
-        let (_, store) = self.private_git.take()?;
+        let (_, store) = self.attempt.private_git.take()?;
         if !all_settled {
             return Some(Box::new(keep_store_unsettled(
                 store,
@@ -245,7 +246,7 @@ impl Engine {
     /// Append a `KeptStore` recovery notice onto the active attempt stderr
     /// before `append_gate_defect` names and tells it to the operator.
     pub(super) fn append_kept_notice_to_stderr(&mut self, notice: &str) {
-        match &mut self.stderr.active {
+        match &mut self.attempt.stderr.active {
             Some(existing) if !existing.is_empty() => {
                 if !existing.ends_with('\n') {
                     existing.push('\n');
@@ -280,20 +281,21 @@ impl Engine {
         work_ran: bool,
         all_settled: bool,
     ) -> Option<Box<KeptStore<StoreError>>> {
-        self.private_git.as_ref()?;
+        self.attempt.private_git.as_ref()?;
         if !all_settled {
-            return promote_after_run(self.private_git.take(), false).err();
+            return promote_after_run(self.attempt.private_git.take(), false).err();
         }
         if !work_ran
             && self
+                .attempt
                 .private_git
                 .as_ref()
                 .is_some_and(|(_, store)| store.branch_moved())
         {
-            let _ = self.private_git.take();
+            let _ = self.attempt.private_git.take();
             return None;
         }
-        promote_after_run(self.private_git.take(), true).err()
+        promote_after_run(self.attempt.private_git.take(), true).err()
     }
 
     /// Settle any private Git store still held when `Engine::settle` or
@@ -302,7 +304,7 @@ impl Engine {
     /// keeps it reclaimed when the branch advanced without promotion, and
     /// drops it cleanly only when settled with no commits.
     pub(super) fn settle_leftover_private_git(&mut self, unproven: bool, engine_err: Option<&str>) {
-        let Some((_, store)) = self.private_git.take() else {
+        let Some((_, store)) = self.attempt.private_git.take() else {
             return;
         };
         if unproven {

@@ -65,6 +65,31 @@ fn requested(store: &mut Store, run_id: &str) {
         .unwrap();
 }
 
+#[test]
+fn fresh_engine_does_not_pin_the_second_turn() {
+    let body = super::super::tests::single_body(vec!["missing-driver".into()]);
+    let (_dir, mut engine) = super::super::tests::engine(body);
+    assert!(engine.pin_resume_history().is_none());
+    assert!(engine.drive_once().unwrap().is_none());
+    let mut peer = Store::open(engine.store.path()).unwrap();
+    peer.carry(Account::whole(
+        &engine.run_id,
+        &peer.load(&engine.run_id).unwrap(),
+    ));
+    let stop = peer
+        .append_next(
+            &engine.run_id,
+            EventType::RunStopped,
+            json!({"reason": "stop"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let end = engine.drive_once().unwrap().unwrap();
+    assert_eq!(end.state.run, Run::Stopped);
+    assert_eq!(end.state.last_hash, stop.event_hash);
+}
+
 /// A later turn reads, verifies and folds only what landed since the
 /// last: a prefix spoiled after it was read goes unread, where a whole
 /// load refuses it.

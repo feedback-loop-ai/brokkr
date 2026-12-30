@@ -3738,6 +3738,20 @@ fn the_re_walk_of_a_leaf_layer_names_the_first_pinned_key_that_moved() {
 
 // ------------------- decision 0046 ruling 6: every shipped bundle under harness
 
+const DIALECT_BUNDLES: [&str; 4] = [
+    "recipes/commission",
+    "recipes/gpt-flash",
+    "recipes/night-shift",
+    "recipes/triage",
+];
+
+fn refused_bundles(extra: &[&'static str]) -> Vec<&'static str> {
+    let mut expected = DIALECT_BUNDLES.to_vec();
+    expected.extend_from_slice(extra);
+    expected.sort_unstable();
+    expected
+}
+
 /// Every bundle directory under `recipes/`, the one library since #359,
 /// in name order.
 fn shipped_bundles() -> Vec<PathBuf> {
@@ -3820,16 +3834,16 @@ fn assert_refused_at_the_dialect_step(relative: &str, refusal: &str) {
 /// claude's two `hands.harness` members planted as fragments — the
 /// shipped files once the operator's measurement lands — every shipped
 /// bundle without a dialect step compiles under `harness` in a realm
-/// declaring the openspec dialect, fourteen of the seventeen, each hands
-/// site's manifest `boundary` entry reading `harness`; `recipes/gpt-flash`,
+/// declaring the openspec dialect, sixteen of the twenty, each hands
+/// site's manifest `boundary` entry reading `harness`; `recipes/commission`, `recipes/gpt-flash`,
 /// `recipes/night-shift` and `recipes/triage` refuse naming their dialect
 /// step and ruling 4.
 ///
 /// Second half: against the shipped adapters as they stand, claude
-/// declaring no member, exactly six refuse, each naming the ground the
+/// declaring no member, exactly seven refuse, each naming the ground the
 /// compiler reaches first — `recipes/self` at `review` and
 /// `recipes/panel-review` at `review:correctness` naming `claude`,
-/// `hands.harness.gate` and the site; the three dialect bundles at
+/// `hands.harness.gate` and the site; the four dialect bundles at
 /// `analyze:check` — and every other compiles. This half is a pin that
 /// moves for a known reason: the measurement landing, or a decision
 /// admitting the dialect step.
@@ -3860,9 +3874,8 @@ fn every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured()
     // harness like `fast`. Nineteen with `recipes/brokkr-fast` (decision
     // 0087 ruling 4): `fast` on Brokkr's offices, unboxed model seats, so
     // it compiles under harness like `fast`.
-    assert_eq!(dirs.len(), 19, "{dirs:?}");
-    let dialect_bundles = ["recipes/gpt-flash", "recipes/night-shift", "recipes/triage"];
-
+    // Commission inherits the dialect steps from triage.
+    assert_eq!(dirs.len(), 20, "{dirs:?}");
     // Namespace is exactly today.
     for dir in &dirs {
         let name = relative(dir);
@@ -3914,7 +3927,7 @@ fn every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured()
         match compile_shipped(dir, planted.path(), &dialect, Boundary::Harness) {
             Ok(bundle) => {
                 assert!(
-                    !dialect_bundles.contains(&name.as_str()),
+                    !DIALECT_BUNDLES.contains(&name.as_str()),
                     "{name} has a dialect step and may not compile unboxed"
                 );
                 assert_eq!(bundle.boundary, Boundary::Harness);
@@ -3931,7 +3944,7 @@ fn every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured()
             }
             Err(error) => {
                 assert!(
-                    dialect_bundles.contains(&name.as_str()),
+                    DIALECT_BUNDLES.contains(&name.as_str()),
                     "{name} refuses under harness with the members planted: {error}"
                 );
                 assert_refused_at_the_dialect_step(&name, &error.to_string());
@@ -3978,8 +3991,8 @@ fn every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured()
                             "{name}: {refusal}"
                         );
                     }
-                    "recipes/gpt-flash" | "recipes/night-shift" | "recipes/triage" => {
-                        assert_refused_at_the_dialect_step(&name, &refusal);
+                    name if DIALECT_BUNDLES.contains(&name) => {
+                        assert_refused_at_the_dialect_step(name, &refusal);
                     }
                     other => panic!("{other} refuses under harness: {refusal}"),
                 }
@@ -3987,17 +4000,9 @@ fn every_shipped_bundle_compiles_under_harness_once_the_fragments_are_measured()
             }
         }
     }
-    // In name order — the walk's order.
     assert_eq!(
         refused,
-        [
-            "recipes/gpt-flash",
-            "recipes/night-shift",
-            "recipes/panel-review",
-            "recipes/release",
-            "recipes/self",
-            "recipes/triage",
-        ]
+        refused_bundles(&["recipes/panel-review", "recipes/release", "recipes/self"])
     );
 }
 
@@ -4064,15 +4069,7 @@ fn a_measured_claude_gap_is_reported_not_papered_over() {
             refused.push(name);
         }
     }
-    assert_eq!(
-        refused,
-        [
-            "recipes/gpt-flash",
-            "recipes/night-shift",
-            "recipes/release",
-            "recipes/triage"
-        ]
-    );
+    assert_eq!(refused, refused_bundles(&["recipes/release"]));
 }
 
 /// Decision 0035 addendum 2026-09-11: a seat whose concrete lane

@@ -39,9 +39,9 @@ fn refusal(command: Cmd) -> Option<Refusal> {
 fn costs_resolves_latest() {
     let dir = tempfile::tempdir().unwrap();
     let journal = at(&empty_journal(dir.path()));
-    let costs = Cmd::Costs(CostsArgs {
+    let costs = Cmd::Costs(RunReadArgs {
         run: "latest".into(),
-        journal,
+        target: journal.into(),
     });
     assert_eq!(refusal(costs), Some(Refusal::Empty));
 }
@@ -50,12 +50,11 @@ fn costs_resolves_latest() {
 fn resume_resolves_latest() {
     let dir = tempfile::tempdir().unwrap();
     let resume = Cmd::Resume(ResumeArgs {
-        store: None,
         delivery: bundled(workspace().join("recipes/fast")),
         run: "latest".into(),
         journal: at(&empty_journal(dir.path())),
-        repo: None,
         no_view: true,
+        ..Default::default()
     });
     assert_eq!(refusal(resume), Some(Refusal::Empty));
 }
@@ -71,7 +70,7 @@ fn rerun_resolves_latest() {
             ..bundled(PathBuf::new())
         },
         journal: at(&empty_journal(dir.path())),
-        repo: None,
+        ..Default::default()
     });
     assert_eq!(refusal(rerun), Some(Refusal::Empty));
 }
@@ -87,7 +86,7 @@ fn rerun_names_a_resolved_run_it_cannot_load() {
         run: "latest".into(),
         delivery: bundled(workspace().join("recipes/fast")),
         journal: at(&db),
-        repo: None,
+        ..Default::default()
     });
     let unloaded = run(cli(rerun)).unwrap_err();
     assert_eq!(unloaded.to_string(), "loading source run 'broken'");
@@ -256,7 +255,7 @@ fn compare_resolves_both_runs() {
         Cmd::Compare(CompareArgs {
             run_a: run_a.into(),
             run_b: run_b.into(),
-            journal: at(&db),
+            target: at(&db).into(),
         })
     };
     assert_eq!(

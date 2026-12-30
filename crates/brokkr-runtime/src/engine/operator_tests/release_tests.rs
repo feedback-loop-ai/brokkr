@@ -53,15 +53,15 @@ impl Killed {
             unstaked_lease(&mut engine, ATTEMPT)
         };
         in_flight(&mut engine, ATTEMPT);
-        let held = engine.held.as_ref().unwrap();
+        let held = engine.attempt.held.as_ref().unwrap();
         assert_eq!(spawning(held, "work", None), Ok(()));
         if let Some(group) = group {
             crate::engine::broker::settlement::release::spawned(held, "work", group);
         }
         if settled {
-            ended(&mut engine.held, "work", &Cleanup::Settled);
+            ended(&mut engine.attempt.held, "work", &Cleanup::Settled);
         }
-        engine.held = None;
+        engine.attempt.held = None;
         Killed {
             dirs: [dir, home],
             engine,

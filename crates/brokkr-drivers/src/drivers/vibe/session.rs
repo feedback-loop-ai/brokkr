@@ -15,6 +15,9 @@ const IDENTITY_LIMIT: u64 = 64 * 1024;
 pub(crate) struct Identity {
     pub(crate) session_id: String,
     pub(crate) workdir: String,
+    pub(crate) model: String,
+    pub(crate) thinking: String,
+    pub(crate) boxed: bool,
     pub(crate) turn_ids: Vec<String>,
 }
 

@@ -63,7 +63,7 @@ fn exec_start(dir: &Path) -> (Vec<String>, Value) {
 fn a_resume_to_a_driver_that_declares_no_receipt_launches_nothing() {
     let _env = EnvGuard::lock();
     let silent = declaring(false);
-    assert_eq!(silent, [AdapterKind::Exec, AdapterKind::Muse]);
+    assert_eq!(silent, [AdapterKind::Exec]);
     let refusal = "resume exchange refused: resume offered to a driver that declares no resume";
     // Each kind's (whether it answered capabilities then one failed result,
     // that result's error, whether its command spawned), all compared at once.
@@ -129,6 +129,7 @@ fn a_driver_that_declares_receipt_holds_a_well_formed_offer() {
         AdapterKind::Agy,
         AdapterKind::Pi,
         AdapterKind::Grok,
+        AdapterKind::Muse,
         AdapterKind::Vibe,
     ];
     assert_eq!(receivers, expected);
@@ -248,8 +249,13 @@ fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
     let section = guide.split_once("## Resume —").unwrap().1;
     let silent = declaring(false);
     let names: Vec<_> = silent.iter().map(|kind| kind.command_name()).collect();
+    let verb = if names.len() == 1 {
+        "declares"
+    } else {
+        "declare"
+    };
     assert!(section.contains(&format!(
-        "Only `{}` declare no `resume` receipt.",
+        "Only `{}` {verb} no `resume` receipt.",
         names.join("` and `")
     )));
     let rows: Vec<_> = section
@@ -263,16 +269,25 @@ fn the_resume_docs_name_the_kinds_that_declare_no_receipt() {
         })
         .collect();
     assert_eq!(rows, names);
-    let source = include_str!("../../adapters.rs");
     let title: Vec<_> = silent.iter().map(|kind| format!("{kind:?}")).collect();
-    let expected = format!("/// {} declare no `resume` receipt.", title.join(" and "));
-    assert_eq!(
-        source
-            .lines()
-            .filter(|line| line.starts_with(&expected))
-            .count(),
-        2
+    let prefix = if title.len() == 1 { "Only " } else { "" };
+    let expected = format!(
+        "/// {prefix}{} {verb} no `resume` receipt.",
+        title.join(" and ")
     );
+    for (module, source) in [
+        ("adapters", include_str!("../../adapters.rs")),
+        ("dispatch", include_str!("../dispatch.rs")),
+    ] {
+        assert_eq!(
+            source
+                .lines()
+                .filter(|line| line.starts_with(&expected))
+                .count(),
+            1,
+            "{module} must document the non-resuming kinds once"
+        );
+    }
 }
 
 pub(in crate::adapters) fn invoke_with_secrets(
@@ -286,14 +301,13 @@ pub(in crate::adapters) fn invoke_with_secrets(
 ) -> Result<super::super::Invocation, String> {
     let binary = crate::overrides::read(crate::overrides::Override::of_driver(kind)).unwrap();
     let pinned = super::super::Pinned::of(&binary, extra);
-    super::super::invoke_with_stager(
+    super::super::SeatInvocation {
         kind,
         pinned,
         prompt,
-        &SeatStart::for_invocation(input, probe),
+        start: &SeatStart::for_invocation(input, probe),
         session,
         secrets,
-        &mut |row| emit(&row.row),
-        super::super::stage_prompt,
-    )
+    }
+    .invoke_with_stager(&mut |row| emit(&row.row), super::super::stage_prompt)
 }

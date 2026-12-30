@@ -93,6 +93,60 @@ fn a_kind_the_reader_does_not_know_is_unsupported_and_never_discovered() {
     assert_eq!((read.kind, read.path, read.turns.len()), (None, None, 0));
 }
 
+#[test]
+fn muse_discovery_reads_the_dated_log_and_refuses_a_linked_day() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let id = "01a26cb1-1a67-74b2-a511-eeb987b4fb15";
+    let locator = format!("muse/sessions/2026/12/13/{id}/session.jsonl");
+    let reference = common("muse-session", &locator, home.to_str().unwrap());
+    let file = home.join(&locator);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(
+        &file,
+        include_bytes!(
+            "../../../../docs/evidence/adapters/muse-code-1-4/seat-hook-gate-updated.session.jsonl"
+        ),
+    )
+    .unwrap();
+    let read = read_common(&reference);
+    assert_eq!(read.path.as_deref(), file.to_str());
+    assert_eq!(read.turns[0].role, brokkr_view::transcript::Role::User);
+    assert_eq!(
+        read.full_session,
+        Some(format!("full session: path {:?}", file))
+    );
+    let alias = home.join("alias");
+    std::os::unix::fs::symlink(&home, &alias).unwrap();
+    let linked = common("muse-session", &locator, alias.to_str().unwrap());
+    assert_eq!(
+        read_common(&linked).unavailable,
+        Some(Unavailable::UnsafePath)
+    );
+    let day = home.join("muse/sessions/2026/12/13");
+    let saved = home.join("saved");
+    std::fs::rename(&day, &saved).unwrap();
+    std::os::unix::fs::symlink(&saved, &day).unwrap();
+    assert_eq!(
+        read_common(&reference).unavailable,
+        Some(Unavailable::UnsafePath)
+    );
+    for invalid in [
+        locator.replace("muse/sessions", "other"),
+        locator.replace("2026", "202x"),
+        locator.replace("2026", "26"),
+        locator.replace(id, "bad"),
+        locator.replace("session.jsonl", "other.jsonl"),
+        format!("{locator}/trailing"),
+    ] {
+        let bad = common("muse-session", &invalid, home.to_str().unwrap());
+        assert_eq!(
+            read_common(&bad).unavailable,
+            Some(Unavailable::InvalidReference)
+        );
+    }
+}
+
 /// Claude: the exact filename in one immediate project directory; a
 /// duplicate is ambiguous, a symlink is unsafe, and no content is read.
 #[cfg(unix)]

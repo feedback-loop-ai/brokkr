@@ -87,6 +87,164 @@ fn two_pending_latched(
 }
 
 #[test]
+fn pg_active_queue_filters_entries_and_wait_owners_in_one_snapshot() {
+    use brokkr_store::ports::CoordinationStore;
+    use brokkr_store::{EntryId, EntryState, Wait, WaitOn};
+
+    let (srv, _) = seeded(vec![
+        (1, entry("claimed", Some(LEASE), Some("spawned"))),
+        (2, entry("claimed", Some(LEASE), Some("unspawned"))),
+        (3, entry("held", None, None)),
+        (4, entry("launching", Some(LEASE), None)),
+        (5, entry("pending", None, None)),
+        (6, entry("dropped", None, None)),
+        (7, entry("claimed", Some(LEASE), None)),
+        (8, entry("claimed", Some(LEASE), Some(""))),
+    ]);
+    let coord = crate::PgCoordinationStore::connect(&srv.config()).unwrap();
+    {
+        let mut db = srv.db.lock().unwrap();
+        for id in [1, 7, 8] {
+            db.queue_spawned_at.insert(id, "now".into());
+        }
+        db.queue_waits.insert((1, 2), "invalid".into());
+        for owner in [5, 7, 8] {
+            db.queue_waits
+                .insert((owner, 1), WaitOn::Completed.word().into());
+        }
+        db.queries.clear();
+    }
+    let entries = coord.list_active_queue().unwrap();
+    assert_eq!(
+        entries.iter().map(|e| e.id.0).collect::<Vec<_>>(),
+        [3, 4, 5, 7, 8, 2]
+    );
+    for entry in &entries[2..5] {
+        assert_eq!(
+            entry.waits,
+            [Wait {
+                entry: EntryId(1),
+                on: WaitOn::Completed
+            }]
+        );
+    }
+    for entry in &entries[3..5] {
+        assert_eq!(entry.state, EntryState::Launching);
+    }
+    let db = srv.db.lock().unwrap();
+    assert_eq!(
+        db.queries[0],
+        "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    );
+    assert_eq!(db.queries.last().unwrap(), "COMMIT");
+    // Entries, waits, and realm claim marks are read in one snapshot statement (#1811, #1792).
+    assert_eq!(
+        db.queries
+            .iter()
+            .filter(|q| q.contains("e.spawned_at IS NULL") && q.contains("brokkr_queue_waits"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn pg_list_queue_skips_dropped_entries() {
+    use brokkr_store::ports::CoordinationStore;
+    let (srv, _) = seeded(vec![
+        (1, entry("pending", None, None)),
+        (2, entry("dropped", None, None)),
+    ]);
+    let coord = crate::PgCoordinationStore::connect(&srv.config()).unwrap();
+    let ids: Vec<i64> = coord
+        .list_queue()
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.id.0)
+        .collect();
+    assert_eq!(ids, [1]);
+}
+
+#[test]
+fn pg_active_queue_refuses_unknown_status() {
+    use brokkr_store::ports::CoordinationStore;
+    let (srv, _) = seeded(vec![(1, entry("unknown", None, None))]);
+    let coord = crate::PgCoordinationStore::connect(&srv.config()).unwrap();
+    assert!(matches!(
+        coord.list_active_queue(),
+        Err(brokkr_store::StoreError::Io(err)) if err.kind() == std::io::ErrorKind::InvalidData
+            && err.to_string() == "unknown queue entry status 'unknown'"
+    ));
+}
+
+#[test]
+fn pg_legacy_claimed_launches_reconcile() {
+    use brokkr_store::ports::CoordinationStore;
+    use brokkr_store::{EntryId, EntryState, Generation};
+
+    for (status, link) in [
+        ("claimed", None),
+        ("claimed", Some("")),
+        ("launching", Some("")),
+    ] {
+        let (srv, _) = seeded(vec![
+            (1, entry(status, Some(LEASE), link)),
+            (2, entry(status, Some(LEASE), link)),
+        ]);
+        let coord = crate::PgCoordinationStore::connect(&srv.config()).unwrap();
+        coord.dispatch_hold(101).unwrap();
+        let generation = coord.dispatch_hold(102).unwrap();
+        {
+            let mut db = srv.db.lock().unwrap();
+            for id in [1, 2] {
+                db.queue_spawned_at.insert(id, "now".into());
+            }
+        }
+        let entries = coord.list_active_queue().unwrap();
+        assert_eq!(entries.len(), 2);
+        for entry in &entries {
+            assert_eq!(entry.state, EntryState::Launching);
+            assert_eq!(
+                coord.queue_entry_claim_lease(entry.id).unwrap(),
+                Some((LEASE.into(), Generation(1)))
+            );
+        }
+
+        let linked = EntryId(1);
+        let reclaimed = EntryId(2);
+        coord
+            .queue_reconcile_link(linked, "D2", generation, "run-1", "found")
+            .unwrap();
+        coord
+            .queue_reconcile_reclaim(reclaimed, "D2", generation, "stranded")
+            .unwrap();
+        assert_eq!(
+            coord.queue_entry(linked).unwrap().state,
+            EntryState::Claimed {
+                run: "run-1".into(),
+                merged: false
+            }
+        );
+        assert_eq!(
+            coord.queue_entry_claim_lease(linked).unwrap(),
+            Some(("2:D2".into(), generation))
+        );
+        assert_eq!(
+            coord.queue_entry(reclaimed).unwrap().state,
+            EntryState::Queued
+        );
+        assert_eq!(coord.queue_entry_claim_lease(reclaimed).unwrap(), None);
+        for id in [linked, reclaimed] {
+            assert!(!coord.queue_entry_spawned(id).unwrap());
+        }
+        assert_eq!(srv.db.lock().unwrap().queue_entries[&2].5, None);
+        assert_eq!(
+            coord.list_active_queue().unwrap(),
+            coord.list_queue().unwrap()
+        );
+    }
+}
+
+#[test]
 fn mock_queue_position_counts_only_active_entries_ahead_in_one_realm() {
     let (srv, mut client) = seeded(vec![
         (1, entry("pending", None, None)),
@@ -95,28 +253,22 @@ fn mock_queue_position_counts_only_active_entries_ahead_in_one_realm() {
         (4, entry("done", None, Some("run-4"))),
         (5, entry("claimed", Some(LEASE), Some(""))),
         (6, entry("pending", None, None)),
+        (9, entry("pending", None, None)),
+        (10, entry("pending", None, None)),
     ]);
     srv.db
         .lock()
         .unwrap()
         .queue_realms
-        .insert(6, "other".into());
-    let position = "SELECT COUNT(*) + 1 FROM brokkr_queue_entries
-     WHERE (status IN ('pending', 'held', 'launching') OR (status = 'claimed' AND COALESCE(run_id, '') = ''))
-       AND realm IS NOT DISTINCT FROM $3
-       AND (priority > $1::bigint OR (priority = $1::bigint AND id < $2::bigint))";
-    assert_eq!(
-        rows(&mut client, position, &[Some("5"), Some("9"), None]),
-        vec![vec![Some("4".to_string())]]
-    );
-    assert_eq!(
-        rows(
+        .extend([(6, "other".into()), (10, "other".into())]);
+    for (id, ahead) in [("9", "3"), ("10", "1")] {
+        let row = rows(
             &mut client,
-            position,
-            &[Some("5"), Some("9"), Some("other")]
-        ),
-        vec![vec![Some("2".to_string())]]
-    );
+            crate::coordination::SELECT_QUEUE_ENTRY_SQL,
+            &[Some(id)],
+        );
+        assert_eq!(row[0][11].as_deref(), Some(ahead));
+    }
 }
 
 #[test]
@@ -142,7 +294,7 @@ fn mock_launching_lease_updates_skip_linked_foreign_and_missing_rows() {
     let link = "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1 WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $3";
     let reclaim = "UPDATE brokkr_queue_entries SET status = 'pending', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
     let hold = "UPDATE brokkr_queue_entries SET status = 'held', claimed_by = NULL, claimed_at = NULL WHERE id = $1::bigint AND status = 'launching' AND run_id IS NULL AND claimed_by = $2";
-    let reconcile_link = "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3 WHERE id = $2::bigint AND status = 'launching' AND run_id IS NULL";
+    let reconcile_link = "UPDATE brokkr_queue_entries SET status = 'claimed', run_id = $1, claimed_by = $3, spawned_at = NULL WHERE id = $2::bigint AND (status IN ('launching', 'claimed') AND (run_id IS NULL OR run_id = ''))";
     for id in ["2", "3", "9"] {
         assert_eq!(
             affected(&mut client, link, &[Some("run-x"), Some(id), Some(LEASE)]),
@@ -184,8 +336,8 @@ fn mock_linked_claim_adopt_spawn_and_payload_updates_need_their_row() {
         (2, entry("claimed", Some(LEASE), None)),
         (3, entry("launching", Some(LEASE), Some("run-3"))),
     ]);
-    let adopt = "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND spawned_at IS NULL AND claimed_by = $2";
-    let spawn = "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id IS NOT NULL AND claimed_by = $3";
+    let adopt = "UPDATE brokkr_queue_entries SET claimed_by = $3 WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND spawned_at IS NULL AND claimed_by = $2";
+    let spawn = "UPDATE brokkr_queue_entries SET spawned_at = COALESCE(spawned_at, $2) WHERE id = $1::bigint AND status = 'claimed' AND run_id <> '' AND claimed_by = $3";
     let spawned = "SELECT spawned_at FROM brokkr_queue_entries WHERE id = $1::bigint";
     let repin = "UPDATE brokkr_queue_entries SET payload = $2 WHERE id = $1::bigint";
     let lease_run = "UPDATE brokkr_runs SET claim_lease = $2 WHERE run_id = $1";
@@ -435,12 +587,11 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
         "FROM brokkr_queue_waits w JOIN brokkr_queue_entries e ON e.id = w.awaits ",
         "WHERE w.entry_id = $1::bigint ORDER BY w.awaits ASC"
     );
-    let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
-    let list_entries = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.status <> 'dropped' ORDER BY CASE WHEN e.status IN ('pending', 'held', 'launching') OR COALESCE(run_id, '') = '' THEN 0 ELSE 1 END, e.priority DESC, e.id ASC");
+    let select_entry = crate::coordination::SELECT_QUEUE_ENTRY_SQL;
     let queries = [
         (awaited, &[Some("1")][..]),
-        (select_entry.as_str(), &[Some("1")][..]),
-        (list_entries.as_str(), &[][..]),
+        (select_entry, &[Some("1")][..]),
+        (crate::coordination::LIST_QUEUE_SQL, &[][..]),
         (
             insert_merge,
             &[
@@ -486,7 +637,6 @@ fn mock_queue_merge_sql_matches_exact_predicates_enforces_fk_and_table_presence(
 }
 
 const INFO_SCHEMA_COLS_SQL: &str = "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = $1";
-const MERGE_SNAPSHOT_PREFIX_SQL: &str = "SELECT e.id, e.status, e.priority, e.payload, e.added_at, e.run_id, (SELECT MAX(r.seq) FROM brokkr_queue_repins r WHERE r.entry_id = e.id), l.seq, l.finding, e.realm, (EXISTS (SELECT 1 FROM brokkr_queue_merges m WHERE m.entry_id = e.id))::int FROM brokkr_queue_entries e LEFT JOIN LATERAL ( SELECT seq, finding FROM brokkr_queue_latches WHERE entry_id = e.id AND released_at IS NULL ORDER BY seq DESC LIMIT 1 ) l ON TRUE";
 
 #[test]
 fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
@@ -495,7 +645,7 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
     let catalog_probe = "SELECT has_any_column_privilege(c.oid, 'SELECT')::int FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = current_schema() AND c.relname = $1 AND c.relkind IN ('r', 'p')";
     let catalog_cols = crate::test_support::schema_sql::CATALOG_COLUMNS_SQL;
     let format_type_cols = crate::test_support::schema_sql::FORMAT_TYPE_COLUMNS_SQL;
-    let select_entry = format!("{MERGE_SNAPSHOT_PREFIX_SQL} WHERE e.id = $1::bigint");
+    let select_entry = crate::coordination::SELECT_QUEUE_ENTRY_SQL;
 
     {
         let mut db = srv.db.lock().unwrap();
@@ -543,7 +693,7 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         .len(),
         1
     );
-    let err = client.query(&select_entry, &[Some("1")]).unwrap_err();
+    let err = client.query(select_entry, &[Some("1")]).unwrap_err();
     assert!(
         matches!(&err, PgError::Server { sqlstate, .. } if sqlstate == "42501"),
         "missing entry_id SELECT must fail with 42501: {err:?}"
@@ -553,7 +703,7 @@ fn mock_queue_merge_column_grants_gate_catalog_and_exists_predicates() {
         "brokkr_queue_merges".into(),
         ["entry_id".into()].into_iter().collect(),
     );
-    assert!(rows(&mut client, &select_entry, &[Some("1")]).is_empty());
+    assert!(rows(&mut client, select_entry, &[Some("1")]).is_empty());
 
     {
         let mut db = srv.db.lock().unwrap();

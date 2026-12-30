@@ -14,7 +14,7 @@
 
 use std::cell::{Cell, Ref, RefCell};
 use std::collections::HashSet;
-use std::fs::OpenOptions;
+use std::fs::{File, OpenOptions};
 use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
@@ -27,15 +27,14 @@ use crate::secret::{BoundSecret, Secret};
 /// Upper bound on reading a watched staged credential file on refresh.
 /// Pi's recorded `google-ai-ultra` entry is under 1 KiB; 1 MiB is ample while
 /// keeping every refresh read bounded (F5).
-pub(crate) const MAX_STAGED_REFRESH_BYTES: usize = 1024 * 1024;
+pub const MAX_STAGED_REFRESH_BYTES: usize = 1024 * 1024;
 
 /// Outcome of parsing a watched staged credential file.
-pub(crate) enum StagedRead {
-    /// Bytes did not parse as a credential entry (for example half-written JSON
-    /// or depth past the parser's limit). Mid-turn this enters a stale window
-    /// and records the snapshot; the stale window can end only when a later
-    /// valid version byte-extends every snapshot seen in it. On the
-    /// authoritative final check it refuses.
+pub enum StagedRead {
+    /// The regular-file watcher holds mid-turn rows until a valid version
+    /// byte-extends every unparseable snapshot. An unparseable final read
+    /// refuses. Database refreshes latch `InvalidContent` immediately,
+    /// including mid-turn.
     Unparseable,
     /// Bytes parsed cleanly and satisfied every staging rule.
     Valid(Vec<(&'static str, Vec<u8>)>),
@@ -52,12 +51,12 @@ pub(crate) type SecretReader = fn(&[u8]) -> StagedRead;
 
 /// Reads a staged SQLite credential store through its own path so committed
 /// WAL frames are observed and one read never parses a torn byte copy.
-pub(crate) type StagedPathReader = fn(&Path) -> StagedRead;
+type StagedPathReader = Box<dyn Fn(&Path) -> StagedRead>;
 
 /// Why reading a watched staged credential file refused the turn. Names only
 /// the staged path and violation kind, never any file bytes.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum StagedRefreshError {
+pub enum StagedRefreshError {
     #[error(
         "staged credential path '{}' is a symbolic link and cannot be read",
         path.display()
@@ -137,7 +136,14 @@ struct DatabaseWatch {
     last_counter: u32,
 }
 
+/// Result of an atomic check by a driver that also publishes staged files.
+pub struct StagedUpdate {
+    pub secrets: Vec<(&'static str, Vec<u8>)>,
+    pub violation: Option<StagedRefreshError>,
+}
+
 enum StagedSource {
+    Coordinated(Box<dyn Fn() -> StagedUpdate>),
     File(StagedFile),
     Database(DatabaseWatch),
 }
@@ -173,7 +179,7 @@ pub(crate) struct AttemptSecrets {
     inner: Rc<MaskInner>,
 }
 
-pub(crate) fn sha256(bytes: &[u8]) -> [u8; 32] {
+pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
@@ -252,6 +258,12 @@ impl AttemptSecrets {
         );
     }
 
+    /// Use the publisher's synchronized digest and first violation. A second
+    /// history here would miss rotations between two quiet stream checkpoints.
+    pub(crate) fn watch_coordinated(&self, path: PathBuf, check: Box<dyn Fn() -> StagedUpdate>) {
+        self.watch(path, Vec::new(), StagedSource::Coordinated(check));
+    }
+
     /// Watch a staged SQLite credential database. Its reader opens the
     /// database path read-only, so each live check sees every committed WAL
     /// change and an unreadable or malformed credential latches a refusal
@@ -260,7 +272,7 @@ impl AttemptSecrets {
         &self,
         path: PathBuf,
         initial: Vec<(&'static str, Vec<u8>)>,
-        reader: StagedPathReader,
+        reader: impl Fn(&Path) -> StagedRead + 'static,
     ) {
         // A staged database whose header identity cannot be read is refused
         // immediately rather than watched with its identity check omitted.
@@ -274,7 +286,7 @@ impl AttemptSecrets {
             path.clone(),
             initial,
             StagedSource::Database(DatabaseWatch {
-                reader,
+                reader: Box::new(reader),
                 identity,
                 last_counter,
             }),
@@ -331,6 +343,13 @@ impl AttemptSecrets {
         let staged = staged.as_mut().expect("has_staged implies staged");
         let StagedCredential { path, seen, source } = staged;
         match source {
+            StagedSource::Coordinated(check) => {
+                let update = check();
+                append_unseen(bindings, seen, update.secrets);
+                if let Some(error) = update.violation {
+                    violation.get_or_insert(error);
+                }
+            }
             StagedSource::File(file) => {
                 refresh_file(path, seen, file, bindings, stale, violation, mode);
             }
@@ -346,6 +365,13 @@ impl AttemptSecrets {
     pub(crate) fn verify_staged(&self) -> Result<(), StagedRefreshError> {
         self.refresh_mode(RefreshMode::Final);
         self.violation().map_or(Ok(()), Err)
+    }
+
+    /// Verify and borrow the same mask for spawn. A second refresh between
+    /// verification and spawn could latch a new violation.
+    pub(crate) fn verified_bindings(&self) -> Result<Ref<'_, [BoundSecret]>, StagedRefreshError> {
+        self.verify_staged()?;
+        Ok(self.bindings())
     }
 
     /// Borrow the unified masked set without refreshing the staged file.
@@ -481,21 +507,22 @@ fn refresh_database(
     bindings: &mut Vec<BoundSecret>,
     violation: &mut Option<StagedRefreshError>,
 ) {
-    let replaced = match (watch.identity, read_database_identity(path)) {
+    match (watch.identity, read_database_identity(path)) {
         (Some(initial), Ok(Some(current)))
             if current.file_id == initial.file_id
                 && current.generation == initial.generation
                 && current.change_counter >= watch.last_counter =>
         {
             watch.last_counter = current.change_counter;
-            false
         }
-        _ => true,
-    };
-    if replaced {
-        violation.get_or_insert(StagedRefreshError::InvalidContent {
-            path: path.to_path_buf(),
-        });
+        _ => {
+            violation.get_or_insert(StagedRefreshError::InvalidContent {
+                path: path.to_path_buf(),
+            });
+            // The service opens the path again. Never hand it a rejected
+            // identity, especially a symlink or a writerless FIFO.
+            return;
+        }
     }
     match (watch.reader)(path) {
         StagedRead::Valid(entries) => {
@@ -553,12 +580,19 @@ fn record_unparseable(
     }
 }
 
-fn read_database_identity(path: &Path) -> io::Result<Option<DatabaseIdentity>> {
-    let mut file = OpenOptions::new()
+fn open_staged_reader(path: &Path) -> io::Result<File> {
+    OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(path)?;
+        .open(path)
+}
+
+fn read_database_identity(path: &Path) -> io::Result<Option<DatabaseIdentity>> {
+    let mut file = open_staged_reader(path)?;
     let meta = file.metadata()?;
+    if !meta.is_file() || !crate::services::opencode_database_files_regular(path) {
+        return Ok(None);
+    }
     let mut header = [0_u8; 100];
     let mut read = 0;
     while read < header.len() {
@@ -574,6 +608,9 @@ fn read_database_identity(path: &Path) -> io::Result<Option<DatabaseIdentity>> {
     let mut generation = [0_u8; 8];
     generation[..4].copy_from_slice(&header[60..64]);
     generation[4..].copy_from_slice(&header[68..72]);
+    if generation[..4] == [0; 4] || generation[4..] == [0; 4] {
+        return Ok(None);
+    }
     Ok(Some(DatabaseIdentity {
         file_id: (u128::from(meta.dev()) << 64) | u128::from(meta.ino()),
         generation,
@@ -581,9 +618,8 @@ fn read_database_identity(path: &Path) -> io::Result<Option<DatabaseIdentity>> {
     }))
 }
 
-fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefreshError> {
-    let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
-    let mut file = match OpenOptions::new().read(true).custom_flags(flags).open(path) {
+pub fn read_bounded_regular(path: &Path, limit: usize) -> Result<Vec<u8>, StagedRefreshError> {
+    let mut file = match open_staged_reader(path) {
         Ok(file) => file,
         Err(err) if err.raw_os_error() == Some(libc::ELOOP) => {
             return Err(StagedRefreshError::Symlink {
@@ -642,4 +678,4 @@ fn append_unseen(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

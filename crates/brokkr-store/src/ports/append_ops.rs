@@ -11,7 +11,97 @@ use serde_json::Value;
 
 use crate::{seat_record, SeatRecordVersion, StoreError};
 
-use super::{validate_started_manifests, verify_chain_checked};
+use super::{
+    validate_started_manifests, verify_chain_checked, ClearAppend, CooldownLockCheck,
+    CoordinationStore, EventLog, OffsetDateTime, PendingEvents,
+};
+
+/// Shared implementation for the coordination adapters. Refuse lost
+/// proofs before a forwarding adapter can run local code. Leave callback
+/// checks to the locking backend, and prepare inside its transaction.
+#[doc(hidden)]
+pub fn append_under_fence(
+    coordination: &(impl CoordinationStore + ?Sized),
+    log: &dyn EventLog,
+    (run_id, routes, now): (&str, &[(&str, &str)], OffsetDateTime),
+    load_pending: PendingEvents<'_>,
+    check_lock: CooldownLockCheck<'_>,
+    append: ClearAppend<'_>,
+) -> Result<EventEnvelope, StoreError> {
+    if matches!(check_lock, CooldownLockCheck::Lost) {
+        return Err(super::LockProofLost.into());
+    }
+    // The fence has only two participants. Use the log owner for the
+    // absent projection port and check before acquiring route epochs.
+    let owner = log.store_identity();
+    super::check_port_topology(owner, owner, coordination.store_identity())?;
+    coordination.append_clear_fenced_checked(
+        run_id,
+        routes,
+        now,
+        load_pending,
+        check_lock,
+        &mut || {
+            log.prepare_route_fence(run_id, routes)?;
+            append().inspect_err(|_| {
+                AppendState::of(log, run_id).invalidate_shared(run_id);
+            })
+        },
+    )
+}
+
+/// A shared append can still roll back until the route fence closes.
+/// Its page row must wait and projection failure must abort the write.
+pub(super) enum AppendState<'a> {
+    Committed,
+    Shared(&'a dyn EventLog),
+}
+
+impl<'a> AppendState<'a> {
+    pub(super) fn of(log: &'a dyn EventLog, run_id: &str) -> Self {
+        if log.in_shared_fence_tx(run_id) {
+            Self::Shared(log)
+        } else {
+            Self::Committed
+        }
+    }
+
+    fn invalidate_shared(&self, run_id: &str) -> bool {
+        match self {
+            Self::Shared(log) => {
+                log.poison_shared_fence(run_id);
+                true
+            }
+            Self::Committed => false,
+        }
+    }
+
+    /// Resolve projection failure before returning to the fenced callback.
+    /// A shared write is provisional. Even a caller that catches this error
+    /// must leave the transaction unable to commit. Only durable events can
+    /// repair a divergent projection by replaying the verified stream.
+    pub(super) fn finish_projection(
+        &self,
+        head: &EventEnvelope,
+        result: Result<(), StoreError>,
+        replay: impl FnOnce() -> Result<(), StoreError>,
+    ) -> Result<(), StoreError> {
+        let Err(source) = result else {
+            return Ok(());
+        };
+        if self.invalidate_shared(&head.run_id) {
+            return Err(StoreError::FencedAppendRolledBack {
+                run_id: head.run_id.clone(),
+                source: Box::new(source),
+            });
+        }
+        match source {
+            StoreError::DivergentEventLog { .. } => replay(),
+            other => Err(other),
+        }
+        .map_err(|source| StoreError::projection_lag(head, source))
+    }
+}
 
 /// A stored event row `(sql_seq, sql_hash, envelope)` passed to
 /// [`verify_stored_head`].

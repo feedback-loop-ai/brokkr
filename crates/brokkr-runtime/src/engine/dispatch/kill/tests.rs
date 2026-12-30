@@ -89,6 +89,7 @@ fn only_opencode_driver_spawns_match_attempt_deadline_delivery() {
         serving: None,
         class: None,
         charter: None,
+        egress: None,
     };
     assert!(truncated.driver_launch().is_empty());
     assert!(!receives_attempt_deadline(&truncated));

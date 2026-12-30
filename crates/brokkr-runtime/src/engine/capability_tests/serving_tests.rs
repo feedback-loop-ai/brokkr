@@ -473,6 +473,11 @@ fn an_altered_isolation_intent_is_refused_at_the_door() {
 #[test]
 fn a_sealed_boundary_boxes_exactly_where_core_rules_it() {
     for boundary in brokkr_core::realms::BOUNDARIES {
+        // Whole remote turns never lower into a local sealed MCP launch.
+        if boundary == brokkr_core::realms::Boundary::MicroVm {
+            assert_eq!(SealedBoundary::named(boundary.word()), None);
+            continue;
+        }
         let sealed = SealedBoundary::named(boundary.word()).unwrap();
         assert_eq!(sealed.boxes(), boundary.is_boxed(), "{boundary}");
     }

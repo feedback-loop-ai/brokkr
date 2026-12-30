@@ -67,6 +67,35 @@ fn assert_tampered_chain(
 }
 
 #[test]
+fn sqlite_active_run_scan_refuses_non_start_genesis() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let ports = SqlitePorts::new(&store);
+    let journal = sqlite_journal(&store);
+    journal
+        .create_run("prior", &sample_manifest("scan"))
+        .unwrap();
+    assert_eq!(ports.list_active_run_ids().unwrap(), Vec::<String>::new());
+    journal
+        .append_event(
+            "prior",
+            plain_event(
+                EventType::PhaseEntered,
+                json!({"phase": "implement"}),
+                None,
+                "2026-11-25T10:00:00Z",
+            ),
+        )
+        .unwrap();
+    assert!(matches!(
+        ports.list_active_run_ids(),
+        Err(StoreError::Import(err)) if matches!(*err, ImportError::Verify(
+            VerifyError::Fold(FoldError::FirstEventNotRunStarted { seq: 1 })
+        ))
+    ));
+}
+
+#[test]
 fn sqlite_store_satisfies_event_log_and_projection_ports() {
     let dir = tempdir().unwrap();
     let store = Store::open(&dir.path().join("forge.db")).unwrap();
@@ -963,7 +992,7 @@ fn colocated_projection_propagates_token_count_out_of_range() {
     assert!(!lag_err.is_contention());
     assert!(matches!(
         lag_err,
-        StoreError::ProjectionLag { ref run_id, ref source }
+        StoreError::ProjectionLag { ref run_id, ref source, .. }
             if run_id == "tok-lag"
                 && matches!(
                     source.as_ref(),
@@ -2000,4 +2029,91 @@ fn colocated_apply_envelopes_rebuilds_lagging_rows_with_cross_kind_corruption() 
         ports.run_metadata("no-such-run"),
         Err(StoreError::RunNotFound(_))
     ));
+}
+
+#[test]
+fn sqlite_subscription_wakes_and_resumes_a_filtered_backlog() {
+    use crate::ports::subscription::Cursor;
+    use std::time::Duration;
+
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("live.db");
+    let store = Store::open(&db).unwrap();
+    let ports = SqlitePorts::new(&store);
+    let mut cursor = Cursor {
+        run_id: "one".into(),
+        after: 0,
+        event_type: None,
+    };
+    let mut idle = ports.subscriber().unwrap()().unwrap();
+    assert!(!idle.wait(Duration::ZERO).unwrap());
+    assert!(idle.catch_up(&cursor).unwrap().events.is_empty());
+    let mut writer = Store::open(&db).unwrap();
+    for run in ["another", "one"] {
+        writer
+            .create_run(run, "watch", "fast", &sample_manifest("watch"))
+            .unwrap();
+        writer
+            .append_next(
+                run,
+                EventType::RunStarted,
+                started_payload("watch"),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let refused = crate::with_sqlite_commit_guard(
+        || false,
+        || writer.append_next("one", EventType::RunCompleted, json!({}), None, None),
+    );
+    assert!(matches!(refused, Err(StoreError::LockLost)));
+    assert_eq!(idle.catch_up(&cursor).unwrap().through, 1);
+    // Leave the reader untouched while the writer runs past its page.
+    for _ in 0..10 {
+        writer
+            .append_next(
+                "one",
+                EventType::PhaseEntered,
+                json!({"phase":"build"}),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    assert!(idle.wait(Duration::from_secs(1)).unwrap());
+    assert!(!idle.wait(Duration::from_millis(150)).unwrap());
+    assert!(!idle.wait(Duration::ZERO).unwrap());
+    let page = idle.catch_up(&cursor).unwrap();
+    assert_eq!((page.through, page.lagged), (8, true));
+    let seqs = |page: &crate::ports::subscription::Delivery| {
+        page.events.iter().map(|e| e.seq).collect::<Vec<_>>()
+    };
+    assert_eq!(seqs(&page), (1..=8).collect::<Vec<_>>());
+    drop(idle);
+    let mut resumed = ports.subscriber().unwrap()().unwrap();
+    cursor.after = page.through;
+    let tail = resumed.catch_up(&cursor).unwrap();
+    assert_eq!(seqs(&tail), [9, 10, 11]);
+    assert!(!tail.lagged);
+    cursor.after = 0;
+    cursor.event_type = Some(EventType::RunStarted);
+    let filtered = resumed.catch_up(&cursor).unwrap();
+    assert_eq!(seqs(&filtered), [1]);
+    cursor.after = filtered.through;
+    let last = resumed.catch_up(&cursor).unwrap();
+    assert_eq!((last.through, last.events.len()), (11, 0));
+    cursor.after = 12;
+    assert!(matches!(
+        resumed.catch_up(&cursor),
+        Err(StoreError::UnknownHead { seq: 12 })
+    ));
+    let mut fallback = crate::ports::subscription::WalWake::arm(&dir.path().join("missing"));
+    assert!(!fallback.wait(Duration::ZERO));
+    let opener = ports.subscriber().unwrap();
+    drop((writer, resumed, store));
+    let replacement = dir.path().join("replacement.db");
+    drop(Store::open(&replacement).unwrap());
+    std::fs::rename(replacement, &db).unwrap();
+    assert!(matches!(opener(), Err(StoreError::JournalIdentityChanged(path)) if path == db));
 }

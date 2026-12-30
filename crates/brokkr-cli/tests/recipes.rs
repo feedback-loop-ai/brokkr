@@ -1043,6 +1043,7 @@ fn list_warns_when_a_derived_recipes_base_is_missing() {
 fn refused() -> std::collections::BTreeMap<(&'static str, &'static str), String> {
     let specifying = [
         ("triage", "triage -> brokkr-fast -> fast"),
+        ("commission", "commission -> triage -> brokkr-fast -> fast"),
         (
             "night-shift",
             "night-shift -> triage -> brokkr-fast -> fast",

@@ -58,6 +58,29 @@ pub(crate) const BODY_MAX_HEADER: &str = "x-brokkr-body-max";
 #[serde(deny_unknown_fields)]
 pub(crate) struct Empty {}
 
+/// The local lease shared by claims made in one dispatcher generation.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ClaimLeaseLookup {
+    pub(crate) lease: String,
+}
+
+/// The original empty request lists every run. Only the bounded
+/// form asks for a count alongside its ids.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub(crate) enum RunIdsReq {
+    After { after: String, limit: NonZeroU32 },
+    All {},
+}
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(crate) enum RunIdsReply {
+    Batch((Vec<String>, u64)),
+    All(Vec<String>),
+}
+
 /// One run.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,10 +99,19 @@ pub(crate) struct ManifestReq {
 /// A run, its manifest and its whole stream.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct StreamReq {
+pub(crate) struct StreamReq<M = Value> {
     pub(crate) run_id: String,
-    pub(crate) manifest: Value,
+    pub(crate) manifest: M,
     pub(crate) envelopes: Vec<EventEnvelope>,
+}
+
+/// A single export with its destination receipt. Older servers refuse
+/// the separate operation before they can import without the receipt.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdoptionReq {
+    pub(crate) stream: StreamReq<brokkr_store::ports::AdoptionManifest>,
+    pub(crate) arrival: brokkr_store::Arrival,
 }
 
 /// A queue claim's lease.

@@ -17,6 +17,56 @@ use super::panel::{retried_two_route_panel, route_host};
 use super::*;
 use crate::engine::Engine;
 
+#[test]
+fn egress_denied_during_a_cooldown_probe_keeps_the_journal_foldable() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let mut command = standard_command(dir.path());
+    let request = r#"python3 -c '
+import json, socket, sys
+args = next(iter(json.loads(sys.argv[1])["mcpServers"].values()))["args"]
+path = json.loads(args[args.index("--reach")+1])["egress"]["socket"]["path"]
+s = socket.socket(socket.AF_UNIX)
+s.connect(path)
+s.sendall(b"GET / HTTP/1.1\r\nHost: blocked.example.test\r\n\r\n")
+assert s.makefile().readline().strip() == "HTTP/1.1 403 Forbidden"
+' "$1" || exit 1
+glog denied"#;
+    command[2] = command[2].replace("glog probe", &format!("glog probe\n{request}"));
+    command.extend(["driver".to_string(), "{hands_mcp_json}".into()]);
+    let body = single_body(command);
+    let mut engine = started_with_reach(dir.path(), "worktree", body, work(2), &["work"]);
+    let spec = HandsSpec::parse(&json!({"kind":"workspace","egress":{"rules":[]}})).unwrap();
+    crate::engine::tests::set_site_hands(&mut engine.bundle, "work", spec);
+    engine.cooldown.host = Some(host(dir.path(), 1, 10));
+    let (mut engine, _) = with_clock(engine);
+    let watch = crate::engine::tests::driver_stderr::Watch::on(dir.path(), &mut engine);
+    let result = engine.drive();
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let state = fold(&events).unwrap();
+    result.unwrap();
+    let (told, held) = watch.told_and_held();
+    assert_eq!(held.last(), Some(&EventType::EffectFailed));
+    assert_eq!(
+        told,
+        "egress denied: {\"denied\":{\"host_not_allowed\":1},\"site\":\"work\"}\n"
+    );
+    assert_eq!(
+        logs(dir.path(), "all"),
+        [
+            "work:attempt:refuse",
+            "work:probe",
+            "work:denied",
+            "work:attempt:succeed"
+        ],
+        "unexpected driver order"
+    );
+    // The fixture's next phase has a deliberately missing driver.
+    assert_eq!(state.phase.as_deref(), Some("review"));
+    assert_eq!(state.run.status(), Status::AwaitingOperator);
+    assert_eq!(state.seq, events.last().unwrap().seq);
+}
+
 /// The instant a test's clock reads when its run starts.
 fn start_of(now: &Arc<Mutex<OffsetDateTime>>) -> OffsetDateTime {
     *now.lock().unwrap()
@@ -72,6 +122,15 @@ fn stop_after(
     at: OffsetDateTime,
 ) {
     engine.cooldown.clock = clock_acting(now, Acting::At(at), move || append_stop(&db, &run));
+}
+
+fn cooldown_row_count(db: &Path) -> i64 {
+    rusqlite::Connection::open(db)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM provider_cooldowns", [], |row| {
+            row.get(0)
+        })
+        .unwrap()
 }
 
 /// One site's stored rounds on `event_seq`, in round order.
@@ -563,13 +622,32 @@ fn a_version_three_journal_parks_its_probe_unheld_and_writes_no_row() {
         reason.contains("the journal's queue storage is not one this binary writes"),
         "{reason}"
     );
-    let count: i64 = rusqlite::Connection::open(&db)
-        .unwrap()
-        .query_row("SELECT COUNT(*) FROM provider_cooldowns", [], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert_eq!(count, 0, "a version 3 journal wrote a probe round");
+    assert_eq!(
+        cooldown_row_count(&db),
+        0,
+        "a version 3 journal wrote a probe round"
+    );
+}
+
+/// The same NoTable outcome the PostgreSQL ports return, reached here
+/// after a probe has taken its hold and before it can renew the round.
+#[test]
+fn no_table_after_a_probe_parks_without_renewing_or_releasing() {
+    own_engine!();
+    let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::RefuseThenAnswer, None, 2);
+    engine.cooldown.host = Some(host(dir.path(), 30, 1000));
+    let db = dir.path().join("forge.db");
+    let writer = db.clone();
+    engine.cooldown.clock = clock_on_probe(&now, dir.path(), true, move || {
+        alter_journal(
+            &writer,
+            "UPDATE meta SET value = '3' WHERE key = 'queue_schema'",
+        );
+    });
+    let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
+    assert_eq!(reason, "the cool-down probe for claude/first was refused again by the provider: rate_limit: slow down");
+    assert_eq!(super::held_route::unended_holds(&db), 1);
+    assert_eq!(cooldown_row_count(&db), 1);
 }
 
 /// A store refusal while reading the aggregate parks by the store's words,

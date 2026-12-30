@@ -3,13 +3,15 @@
 //! streaming, and client-disconnect separation for the host-side egress proxy
 //! (proposed decision 0146).
 
-use std::io::{BufReader, Read, Write};
+use std::io::{self, BufRead, Read, Write};
+
+use zeroize::Zeroizing;
 
 use crate::hands_data::egress::{EgressDenyReason, HttpMethod};
 
 use super::http::{
     collect_connection_tokens, has_bare_ctl, is_hop_by_hop, parse_content_length_value,
-    parse_header_line, read_head_bounded, HeadReadError, HeaderList, COPY_BUF_BYTES,
+    parse_header_line, read_head_bounded, HeadReadError, COPY_BUF_BYTES,
 };
 use super::tls::UpstreamStream;
 use super::{DeadlinedClient, ProxyConfig};
@@ -18,10 +20,38 @@ use super::{DeadlinedClient, ProxyConfig};
 /// response must arrive.
 const MAX_INTERIM_RESPONSES: usize = 8;
 
-struct ParsedResponse {
+// Keep read-ahead (including bytes past an interim head) in wiped storage too.
+struct ResponseReader<'a> {
+    upstream: &'a mut UpstreamStream,
+    buffer: Zeroizing<[u8; COPY_BUF_BYTES]>,
+    unread: std::ops::Range<usize>,
+}
+
+impl BufRead for ResponseReader<'_> {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        if self.unread.is_empty() {
+            self.unread = 0..self.upstream.read(&mut *self.buffer)?;
+        }
+        Ok(&self.buffer[self.unread.clone()])
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.unread.start += amount;
+    }
+}
+
+impl Read for ResponseReader<'_> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = self.fill_buf()?.read(out)?;
+        self.consume(n);
+        Ok(n)
+    }
+}
+
+struct ParsedResponse<'a> {
     status: u16,
-    status_line: String,
-    headers: HeaderList,
+    status_line: &'a str,
+    headers: Vec<(&'a str, &'a str)>,
     content_length: Option<u64>,
 }
 
@@ -53,27 +83,38 @@ pub(super) fn relay_response(
     client: &mut DeadlinedClient,
     request_method: HttpMethod,
     config: &ProxyConfig,
+    secrets: &[crate::secret::BoundSecret],
 ) -> Result<u16, RelayError> {
-    let mut reader = BufReader::with_capacity(COPY_BUF_BYTES, upstream);
-    let parsed =
-        read_final_response_head(&mut reader, request_method, config).map_err(|reason| {
-            RelayError {
-                reason,
-                response_head_written: false,
-            }
-        })?;
-    let out = serialize_response_head(&parsed);
+    let mut reader = ResponseReader {
+        upstream,
+        buffer: Zeroizing::new([0; COPY_BUF_BYTES]),
+        unread: 0..0,
+    };
+    let mut head;
+    let mut interim_count = 0;
+    let parsed = loop {
+        head = read_response_head(&mut reader, config.max_response_header_bytes)?;
+        let parsed = parse_response(&head, request_method, config.max_response_body_bytes)
+            .map_err(RelayError::before_head)?;
+        if parsed.status >= 200 {
+            break parsed;
+        }
+        interim_count += 1;
+        if parsed.status == 101 || interim_count > MAX_INTERIM_RESPONSES {
+            return Err(RelayError::before_head(
+                EgressDenyReason::UpstreamProtocolError,
+            ));
+        }
+    };
+    let body = !is_bodyless_response(request_method, parsed.status);
+    let out = prepare_response(&mut reader, &parsed, body, config, secrets)?;
     if client.write_all(&out).is_err() {
         client.shutdown();
         return Ok(parsed.status);
     }
 
-    if !is_bodyless_response(request_method, parsed.status) {
-        let body_res = match parsed.content_length {
-            Some(cl) => copy_exact_bounded(&mut reader, client, cl),
-            None => copy_eof_bounded(&mut reader, client, config.max_response_body_bytes),
-        };
-        match body_res {
+    if body && secrets.is_empty() {
+        match copy_body(&mut reader, client, &parsed, config) {
             Ok(BodyCopyOutcome::Complete) => {}
             Ok(BodyCopyOutcome::ClientWriteFailed) => {
                 client.shutdown();
@@ -91,38 +132,94 @@ pub(super) fn relay_response(
     Ok(parsed.status)
 }
 
-fn read_final_response_head<R: Read>(
-    reader: &mut BufReader<R>,
-    request_method: HttpMethod,
+fn prepare_response(
+    reader: &mut impl Read,
+    parsed: &ParsedResponse,
+    body: bool,
     config: &ProxyConfig,
-) -> Result<ParsedResponse, EgressDenyReason> {
-    let mut interim_count = 0usize;
-    loop {
-        let head = match read_head_bounded(reader, config.max_response_header_bytes) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) | Err(HeadReadError::Truncated | HeadReadError::Io) => {
-                return Err(EgressDenyReason::UpstreamProtocolError);
-            }
-            Err(HeadReadError::TooLarge) => return Err(EgressDenyReason::ResponseTooLarge),
-        };
-        let parsed = parse_response(&head, request_method, config.max_response_body_bytes)?;
-        if parsed.status == 101 {
-            return Err(EgressDenyReason::UpstreamProtocolError);
+    secrets: &[crate::secret::BoundSecret],
+) -> Result<Zeroizing<Vec<u8>>, RelayError> {
+    let buffered = if body && !secrets.is_empty() {
+        parsed
+            .content_length
+            .unwrap_or(config.max_response_body_bytes)
+    } else {
+        0
+    };
+    let mut out = serialize_response_head(parsed, buffered)?;
+    // An allowlisted service may reflect its request headers. Check the
+    // complete bounded wire response before releasing even the first byte
+    // when credentials are held, including across upstream read boundaries.
+    if !secrets.is_empty() {
+        if body {
+            copy_body(reader, &mut *out, parsed, config).map_err(RelayError::before_head)?;
         }
-        if (100..=199).contains(&parsed.status) {
-            interim_count += 1;
-            if interim_count > MAX_INTERIM_RESPONSES {
-                return Err(EgressDenyReason::UpstreamProtocolError);
-            }
-            continue;
+        if crate::secret::contains_bound_secret(&out, secrets) {
+            return Err(RelayError::before_head(
+                EgressDenyReason::RawCredentialRejected,
+            ));
         }
-        return Ok(parsed);
+    }
+    Ok(out)
+}
+
+fn copy_body(
+    reader: &mut impl Read,
+    writer: &mut impl Write,
+    parsed: &ParsedResponse,
+    config: &ProxyConfig,
+) -> Result<BodyCopyOutcome, EgressDenyReason> {
+    match parsed.content_length {
+        Some(cl) => copy_exact_bounded(reader, writer, cl),
+        None => copy_eof_bounded(reader, writer, config.max_response_body_bytes),
     }
 }
 
-fn serialize_response_head(parsed: &ParsedResponse) -> Vec<u8> {
+impl RelayError {
+    fn before_head(reason: EgressDenyReason) -> Self {
+        Self {
+            reason,
+            response_head_written: false,
+        }
+    }
+}
+
+fn read_response_head(
+    reader: &mut impl BufRead,
+    limit: usize,
+) -> Result<Zeroizing<Vec<u8>>, RelayError> {
+    match read_head_bounded(reader, limit) {
+        Ok(Some(bytes)) => Ok(bytes),
+        Ok(None) | Err(HeadReadError::Truncated | HeadReadError::Io) => Err(
+            RelayError::before_head(EgressDenyReason::UpstreamProtocolError),
+        ),
+        Err(HeadReadError::TooLarge) => {
+            Err(RelayError::before_head(EgressDenyReason::ResponseTooLarge))
+        }
+    }
+}
+
+fn serialize_response_head(
+    parsed: &ParsedResponse,
+    buffered: u64,
+) -> Result<Zeroizing<Vec<u8>>, RelayError> {
     let hop_tokens = collect_connection_tokens(&parsed.headers);
-    let mut out = format!("{}\r\nConnection: close\r\n", parsed.status_line).into_bytes();
+    let framing = b"\r\nConnection: close\r\n";
+    // Reserve before writing even the status line. Reflections can occur
+    // in the head too, and growth would free an unwiped allocation.
+    let head = parsed.status_line.len()
+        + framing.len()
+        + 2
+        + parsed
+            .headers
+            .iter()
+            .map(|(name, val)| name.len() + val.len() + 4)
+            .sum::<usize>();
+    let mut out = Zeroizing::new(Vec::new());
+    out.try_reserve_exact(head.saturating_add(usize::try_from(buffered).unwrap_or(usize::MAX)))
+        .map_err(|_| RelayError::before_head(EgressDenyReason::ResponseTooLarge))?;
+    out.extend_from_slice(parsed.status_line.as_bytes());
+    out.extend_from_slice(framing);
     for (name, val) in &parsed.headers {
         if is_hop_by_hop(name, &hop_tokens) {
             continue;
@@ -133,14 +230,14 @@ fn serialize_response_head(parsed: &ParsedResponse) -> Vec<u8> {
         out.extend_from_slice(b"\r\n");
     }
     out.extend_from_slice(b"\r\n");
-    out
+    Ok(out)
 }
 
 fn parse_response(
     head: &[u8],
     request_method: HttpMethod,
     max_body: u64,
-) -> Result<ParsedResponse, EgressDenyReason> {
+) -> Result<ParsedResponse<'_>, EgressDenyReason> {
     let text = std::str::from_utf8(&head[..head.len() - 4])
         .map_err(|_| EgressDenyReason::UpstreamProtocolError)?;
     let (status_line, header_block) = match text.split_once("\r\n") {
@@ -157,34 +254,39 @@ fn parse_response(
         None => (Vec::new(), None),
     };
     for tok in collect_connection_tokens(&headers) {
-        if tok == "content-length" || tok == "transfer-encoding" {
+        if tok.eq_ignore_ascii_case("content-length")
+            || tok.eq_ignore_ascii_case("transfer-encoding")
+        {
             return Err(EgressDenyReason::UpstreamProtocolError);
         }
     }
     Ok(ParsedResponse {
         status,
-        status_line: status_line.to_string(),
+        status_line,
         headers,
         content_length,
     })
 }
 
-type ParsedHeaders = (Vec<(String, String)>, Option<u64>);
+type ParsedHeaders<'a> = (Vec<(&'a str, &'a str)>, Option<u64>);
 
 fn parse_response_headers(
     block: &str,
     bodyless: bool,
     max_body: u64,
-) -> Result<ParsedHeaders, EgressDenyReason> {
+) -> Result<ParsedHeaders<'_>, EgressDenyReason> {
     let mut headers = Vec::new();
     let mut content_length: Option<u64> = None;
     for line in block.split("\r\n") {
         let (name, val) = parse_header_line(line).ok_or(EgressDenyReason::UpstreamProtocolError)?;
+        if name.eq_ignore_ascii_case("content-encoding") && !val.eq_ignore_ascii_case("identity") {
+            return Err(EgressDenyReason::RawCredentialRejected);
+        }
         if name.eq_ignore_ascii_case("transfer-encoding") {
             return Err(EgressDenyReason::UpstreamProtocolError);
         }
         if name.eq_ignore_ascii_case("content-length") {
-            let cl = parse_content_length_value(&val, content_length.is_some())
+            let cl = parse_content_length_value(val, content_length.is_some())
                 .ok_or(EgressDenyReason::UpstreamProtocolError)?;
             if !bodyless && cl > max_body {
                 return Err(EgressDenyReason::ResponseTooLarge);

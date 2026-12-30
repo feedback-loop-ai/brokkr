@@ -36,6 +36,11 @@ fn migration_admitted(client: &mut crate::PgClient, run: &crate::PgMigrationRun<
 fn started_edge_run() -> (MockPgServer, PgStore) {
     let srv = MockPgServer::start();
     let store = PgStore::connect(&srv.config()).unwrap();
+    import_edge_run(&store);
+    (srv, store)
+}
+
+fn import_edge_run(store: &PgStore) {
     let m1 = sample_manifest("edge-1");
     let e1 = sealed_env(
         "m-run-1",
@@ -48,8 +53,41 @@ fn started_edge_run() -> (MockPgServer, PgStore) {
     store
         .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
         .unwrap();
-    store.rebuild_from(&store).unwrap();
-    (srv, store)
+    store.rebuild_from(store).unwrap();
+}
+
+#[test]
+fn pg_claim_lookup_uses_partial_index_and_returns_every_exact_match() {
+    let (srv, store) = started_edge_run();
+    let lease = "1:worker\\\0";
+    let encoded = crate::schema::encode_pg_text(lease);
+    {
+        let mut db = srv.db.lock().unwrap();
+        assert!(db.queries.iter().any(|q| q == "CREATE INDEX IF NOT EXISTS brokkr_runs_claim_lease_idx ON brokkr_runs (md5(claim_lease)) WHERE claim_lease IS NOT NULL"));
+        assert!(!db
+            .queries
+            .iter()
+            .any(|q| q.contains("brokkr_events_genesis_idx")));
+        db.run_claim_leases
+            .insert("m-run-1".into(), encoded.to_string());
+        db.run_claim_leases
+            .insert("m-run-2".into(), encoded.to_string());
+        db.run_claim_leases
+            .insert("other".into(), "1:worker".into());
+        db.queries.clear();
+    }
+    assert_eq!(
+        store.find_run_by_claim_lease(lease).unwrap(),
+        ["m-run-1", "m-run-2"]
+    );
+    assert_eq!(
+        srv.db.lock().unwrap().queries,
+        ["SELECT run_id FROM brokkr_runs WHERE md5(claim_lease) = md5($1) AND claim_lease = $1 ORDER BY run_id ASC"]
+    );
+    assert_eq!(
+        store.find_run_by_claim_lease("2:worker").unwrap(),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
@@ -57,6 +95,11 @@ fn journal_end_to_end_over_split_pg_ports_and_unified_pg_store() {
     let srv = MockPgServer::start();
     let cfg = srv.config();
     let journal = PgStore::connect(&cfg).expect("pg store").into_dyn_journal();
+
+    // The borrowed, boxed coordinator must preserve the no-lease answer.
+    let coord = journal.coordination();
+    assert!(!CoordinationStore::may_hold_cooldown_append_lock(&coord));
+    assert!(coord.lock_cooldown_append().unwrap().is_none());
 
     let m = sample_manifest("slice-3-feature");
     journal.create_run("run-alpha", &m).expect("create run");
@@ -187,6 +230,47 @@ fn verify_unified_import_and_rebuild(m: &Value, ndjson: &str, expected_hash: &st
         .expect("append beta");
     assert_eq!(unified.rebuild_from(&unified).unwrap(), 3);
     assert_eq!(unified.list_runs().unwrap().len(), 2);
+}
+
+#[test]
+fn single_export_persists_arrival_across_postgres_connections() {
+    let (_source, store) = started_edge_run();
+    let events = store.read_stream("m-run-1", 1).unwrap();
+    let server = MockPgServer::start();
+    let cfg = server.config();
+    let log = PgStore::connect(&cfg).unwrap();
+    let arrival = brokkr_store::Arrival {
+        imported_at: "2026-12-10T00:00:01Z".into(),
+        imported_from: "foreign.ndjson".into(),
+    };
+    assert!(matches!(
+        log.adopt_run_stream("m-run-1", &sample_manifest("foreign").try_into().unwrap(), &events, &arrival),
+        Err(StoreError::InvalidManifest { run_id, reason: brokkr_store::ManifestRefusal::Unattested })
+            if run_id == "m-run-1"
+    ));
+    assert!(matches!(log.arrival("m-run-1"), Err(StoreError::RunNotFound(id)) if id == "m-run-1"));
+    let stream = store.into_dyn_journal().export_ndjson("m-run-1").unwrap();
+    let writer = log.into_dyn_journal();
+    let receipt = writer
+        .import_run(
+            &stream,
+            &Default::default(),
+            std::path::Path::new(r#"a"b\c.ndjson"#),
+        )
+        .unwrap();
+    assert_eq!(
+        writer.event_log().arrival("m-run-1").unwrap(),
+        Some(receipt.arrival.clone())
+    );
+    let reader = PgStore::connect_read_only(&cfg).unwrap();
+    assert_eq!(reader.arrival("m-run-1").unwrap(), Some(receipt.arrival));
+    server
+        .db
+        .lock()
+        .unwrap()
+        .omit_tables
+        .insert("brokkr_arrivals".into());
+    assert_eq!(reader.arrival("m-run-1").unwrap(), None);
 }
 
 #[test]
@@ -1974,5 +2058,75 @@ fn pg_journal_append_scales_o1_without_full_stream_reads_or_prefix_scans() {
             event_type: EventType::PhaseEntered,
             ..
         })
+    ));
+}
+
+#[test]
+fn postgres_subscription_wakes_on_commit_and_resumes_without_a_shared_session() {
+    use brokkr_store::ports::subscription::Cursor;
+    use std::time::Duration;
+
+    let server = MockPgServer::start();
+    let store = PgStore::connect(&server.config()).unwrap();
+    // Observe the asynchronous import notification before testing idle.
+    let mut feed = store.subscriber().unwrap()().unwrap();
+    import_edge_run(&store);
+    assert!(feed.wait(Duration::from_secs(1)).unwrap());
+    let mut cursor = Cursor {
+        run_id: "m-run-1".into(),
+        after: 1,
+        event_type: None,
+    };
+    assert!(feed.catch_up(&cursor).unwrap().events.is_empty());
+    assert!(!feed.wait(Duration::from_millis(1)).unwrap());
+    let head = store.head(&cursor.run_id).unwrap();
+    let mut hash = head.1.clone();
+    let batch: Vec<_> = (2..=11)
+        .map(|seq| {
+            let event = sealed_env(
+                &cursor.run_id,
+                seq,
+                &hash,
+                EventType::PhaseEntered,
+                json!({"phase":"work"}),
+                "2026-11-28T10:01:00Z",
+            );
+            hash.clone_from(&event.event_hash);
+            event
+        })
+        .collect();
+    store
+        .append_envelopes(&cursor.run_id, (head.0, &head.1), &batch)
+        .unwrap();
+    assert!(feed.wait(Duration::from_secs(1)).unwrap());
+    let first = feed.catch_up(&cursor).unwrap();
+    assert!(first.lagged);
+    assert_eq!(first.through, 9);
+    cursor.after = first.through;
+    assert!(!feed.wait(Duration::ZERO).unwrap());
+    server.kill_connection(server.last_query_connection("LISTEN "));
+    assert!(matches!(
+        feed.wait(Duration::from_secs(1)),
+        Err(StoreError::Io(_))
+    ));
+    assert!(matches!(feed.catch_up(&cursor), Err(StoreError::Io(_))));
+    drop(feed);
+    let mut reopened = store.subscriber().unwrap()().unwrap();
+    let rest = reopened.catch_up(&cursor).unwrap();
+    assert_eq!(rest.through, 11);
+    assert!(!rest.lagged);
+    let received: Vec<_> = first
+        .events
+        .iter()
+        .chain(&rest.events)
+        .map(|e| e.seq)
+        .collect();
+    assert_eq!(received, (2..=11).collect::<Vec<_>>());
+    server.db.lock().unwrap().search_path = MockSearchPath::Schemas(vec!["moved".to_string()]);
+    assert!(matches!(
+        store.subscriber().unwrap()(),
+        Err(StoreError::UnsupportedTopology(
+            brokkr_store::TopologyRefusal::EventLogMismatch
+        ))
     ));
 }

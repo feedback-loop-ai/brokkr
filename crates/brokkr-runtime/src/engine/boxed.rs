@@ -205,6 +205,7 @@ impl super::Engine {
                     .map_or(Ok(()), |kept| self.prepare_unboxed(kept, command));
             };
             let (reach, place) = self
+                .attempt
                 .reach
                 .sealed(spec)
                 .and_then(|reach| sealed_store(reach).map(|place| (reach, place)))

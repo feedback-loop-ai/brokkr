@@ -591,3 +591,21 @@ fn base_recipe_digest_reflects_junction_base_structure_and_targets() {
     assert_ne!(d_stage_a, d_end_done);
     assert_ne!(d_end_done, d_end_stop);
 }
+
+#[test]
+fn base_recipe_digest_ignores_virtual_egress_pins_and_keeps_real_files() {
+    let base_manifest = sample_manifest("base", &"a".repeat(64));
+    let expected = base_recipe_digest(&base_manifest, None);
+
+    let mut with_virtual = base_manifest.clone();
+    with_virtual["files"]["./@egress/implement"] = serde_json::json!("1".repeat(64));
+    assert_eq!(base_recipe_digest(&with_virtual, None), expected);
+
+    let mut with_real_egress_dir = base_manifest.clone();
+    with_real_egress_dir["files"]["@egress/work"] = serde_json::json!("2".repeat(64));
+    assert_ne!(base_recipe_digest(&with_real_egress_dir, None), expected);
+
+    let mut non_object_files = base_manifest;
+    non_object_files["files"] = serde_json::Value::Null;
+    assert_ne!(base_recipe_digest(&non_object_files, None), expected);
+}

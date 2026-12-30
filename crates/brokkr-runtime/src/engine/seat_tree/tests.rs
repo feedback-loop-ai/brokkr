@@ -750,6 +750,7 @@ fn unboxed_propagates_max_cpus_and_concurrency_hints_and_fails_closed() {
         network: false,
         binds: Vec::new(),
         max_cpus: Some(1),
+        egress: None,
     };
     let built = unboxed(&mut eng, ids(), &spec).unwrap();
     assert_eq!(
@@ -819,6 +820,7 @@ fn model_seat_fixture(boundary: Boundary) -> (tempfile::TempDir, Engine, Vec<Str
         network: true,
         binds: Vec::new(),
         max_cpus: Some(1),
+        egress: None,
     };
     let (dir, mut eng) = engine(single_body(model_cmd.clone()));
     eng.boundary = boundary;
@@ -1046,6 +1048,7 @@ fn build_unboxed_env_preserves_non_utf8_home_and_paths_verbatim() {
     ];
     let spec = HandsSpec {
         max_cpus: Some(1),
+        egress: None,
         binds: vec![Bind {
             path: "~/.cargo".to_string(),
             mode: BindMode::Ro,

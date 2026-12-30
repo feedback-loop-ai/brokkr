@@ -228,6 +228,15 @@ fn blocks(text: &str) -> Result<Vec<Block>, Unread> {
     }
 }
 
+/// One-based source lines outside code fences, for the decision register.
+pub(crate) fn prose_lines(text: &str) -> impl Iterator<Item = usize> {
+    blocks(text)
+        .expect("closed Markdown fences")
+        .into_iter()
+        .filter(|block| !block.fenced)
+        .flat_map(|block| block.first..block.first + block.text.lines().count())
+}
+
 /// A doc as these rules read it, or why it cannot be read.
 fn doc(path: &str, text: &str) -> Result<Doc, Unreadable> {
     let path = path.to_string();

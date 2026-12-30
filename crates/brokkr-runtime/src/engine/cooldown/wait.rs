@@ -213,7 +213,7 @@ impl Engine {
         round: &NextRound,
         unrecorded: u64,
     ) -> Result<Extension, EngineError> {
-        let lease = self.held.take();
+        let lease = self.attempt.held.take();
         let ended = match self.moved_from_the_effect()? {
             true => Extension::Stopped,
             false => match self.record_extension(waits, maxima, round, unrecorded) {
@@ -223,7 +223,7 @@ impl Engine {
                 Err(error) => Extension::Parked(park_of(&error)),
             },
         };
-        self.held = lease;
+        self.attempt.held = lease;
         let unended = self.end_own_hold(&round.provider, &round.route);
         let ended = unended.map_or(ended, Extension::Parked);
         self.settle_probe(ended)

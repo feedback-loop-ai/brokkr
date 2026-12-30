@@ -5,7 +5,7 @@ Date: 2026-09-05
 
 Built: partial (#269) — `seatbelt` owes its lifetime gate and refuses at start; `container` is built as outer-container execution (decision 0142)
 Supersedes in part: 0008
-Amended by: 0063, 0107, 0142
+Amended by: 0063, 0107, 0142, 0191
 
 ## Context
 
@@ -323,3 +323,10 @@ The current evidence inventory is
 [the Seatbelt evidence residuals](../../openspec/changes/boundary-seatbelt-slice-ii/evidence-residuals.md).
 The earlier specify artifacts document the upstream return; their old R1/R2/R4
 observables must be reconciled to this addendum before dependent implementation.
+
+## Addendum — 2026-12-28
+
+[Decision 0191](0191-ephemeral-turn-executors.md) adds the sixth
+boundary, `microvm`, for a whole ephemeral driver turn. Its service
+probe, host-owned evidence and teardown obligations are independent of
+outer-wall reporting (#217) and the container ruling in decision 0142.

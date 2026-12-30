@@ -114,7 +114,10 @@ pub use damage::Damage;
 pub use demand::{Unended, UsageEvent, UsageRow};
 pub use error::{StoreError, TopologyRefusal};
 pub use event_index::IndexFault;
-pub use import::{verified_events, verify_export, Adoption, Arrival, ImportError, VerifyError};
+pub use import::{
+    admit_run_id, verified_events, verify_export, Adoption, Arrival, ImportError, ImportSidecar,
+    VerifyError,
+};
 pub use literal::{probe_sqlite_path, reject_hard_linked_sqlite};
 pub use opening::Opened;
 pub use orders::OrderRefusal;

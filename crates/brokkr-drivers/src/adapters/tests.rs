@@ -538,20 +538,19 @@ fn served_model_evidence_is_strict_and_dsh_reads_nested_usage_chunks() {
 fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
     let tpl = ["true".into(), "{prompt_file}".into()];
     let mut steps = Vec::new();
-    let staged = invoke_with_stager(
-        AdapterKind::Exec,
-        Pinned::of("exec", &tpl),
-        "prompt",
-        &SeatStart::for_invocation(&json!({}), false),
-        None,
-        crate::drivers::secret_mask::AttemptSecrets::new(Vec::new()),
-        &mut |d| steps.push(d.step),
-        |_| {
-            Err(PromptStageError::Create(std::io::Error::other(
-                "staging refused",
-            )))
-        },
-    );
+    let staged = SeatInvocation {
+        kind: AdapterKind::Exec,
+        pinned: Pinned::of("exec", &tpl),
+        prompt: "prompt",
+        start: &SeatStart::for_invocation(&json!({}), false),
+        session: None,
+        secrets: AttemptSecrets::new(Vec::new()),
+    }
+    .invoke_with_stager(&mut |d| steps.push(d.step), |_| {
+        Err(PromptStageError::Create(std::io::Error::other(
+            "staging refused",
+        )))
+    });
     assert_eq!(
         staged.err().as_deref(),
         Some("could not stage the prompt: staging refused")

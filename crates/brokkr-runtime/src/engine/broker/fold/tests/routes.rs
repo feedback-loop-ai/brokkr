@@ -66,7 +66,7 @@ fn a_live_half_record_is_not_read_while_any_driver_of_its_attempt_is_unresolved(
     let mut live = Site::folding();
     live.laid(&Fault::Partial.ledger(&live));
     let before = fs::read(live.ledger()).unwrap();
-    witnessed(&mut live.engine.held, &unresolved());
+    witnessed(&mut live.engine.attempt.held, &unresolved());
     let folded = live.fold(succeeded());
     assert_eq!((folded.refused, live.rows()), (None, vec![]));
     assert_eq!(fs::read(live.ledger()).unwrap(), before);
@@ -100,8 +100,8 @@ fn every_member_is_witnessed_before_any_member_is_read() {
         ..report(succeeded(), "")
     };
     let reports = vec![
-        ("docs".to_string(), report(succeeded(), ""), begun),
-        ("sibling".to_string(), sibling, None),
+        (report(succeeded(), ""), begun, Default::default()),
+        (sibling, None, Default::default()),
     ];
     let engine = &mut site.engine;
     let run = engine.run_id.clone();
@@ -281,7 +281,7 @@ fn a_driver_killed_at_its_deadline_settles_its_interrupted_call() {
 pub(super) fn restart(site: &mut Site) -> (EventType, Value) {
     let _stood = Coordinated::at(&site.home());
     let engine = &mut site.engine;
-    engine.held = None;
+    engine.attempt.held = None;
     let run = engine.run_id.clone();
     let in_flight = Cursor::EffectInFlight {
         effect_id: EFFECT.into(),
@@ -333,7 +333,10 @@ fn an_attempt_its_engine_could_not_conclude_is_restarted_indeterminate_without_a
     let folded = died.fold(succeeded());
     let protocol = Failure::Protocol.to_string();
     assert_eq!(folded.settled_outcome(), failed(&protocol));
-    let (ledger, held) = (fs::read(died.ledger()).unwrap(), died.engine.held.clone());
+    let (ledger, held) = (
+        fs::read(died.ledger()).unwrap(),
+        died.engine.attempt.held.clone(),
+    );
     restarted(&mut died);
     assert_eq!(died.rows(), [row(1, "lookup", "succeeded")]);
     assert_eq!(fs::read(died.ledger()).unwrap(), ledger);
@@ -350,7 +353,7 @@ fn an_attempt_its_engine_could_not_conclude_is_restarted_indeterminate_without_a
     fail_event(failed_store.engine.store.path(), "effect/checkpointed");
     let handed = concluded(&mut failed_store, Duration::from_secs(10));
     assert!(forced(&handed), "{handed:?}");
-    let held = failed_store.engine.held.clone();
+    let held = failed_store.engine.attempt.held.clone();
     let settled = failed_store.engine.settle(ATTEMPT, handed.map(drop));
     assert_eq!(recheck(held.as_ref().unwrap()), Ok(()));
     assert!(forced(&settled), "{settled:?}");

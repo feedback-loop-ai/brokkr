@@ -11,16 +11,16 @@ use std::{
 use brokkr_core::seat::{is_clean_transcript_path, is_grok_session_id, GROK_TRANSCRIPT_KIND};
 use brokkr_protocol::{adapter_data::KEPT_SESSION_HOME, DeclaredTranscriptKind};
 use rustix::fs::{
-    flock, mkdirat, openat, statat, symlinkat, unlinkat, AtFlags, Dir, FileType, FlockOperation,
-    Mode, OFlags,
+    flock, mkdirat, openat, renameat, statat, symlinkat, unlinkat, AtFlags, Dir, FileType,
+    FlockOperation, Mode, OFlags,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{launch, session, PROVIDER};
+use super::{boxed, launch, session, PROVIDER};
 use crate::{
     adapter_data::AdapterKind,
-    adapters::{mcp, step::Emitted, LaunchHold, LaunchPlan, LaunchTerminal, RootSession},
+    adapters::{step::Emitted, LaunchHold, LaunchPlan, LaunchTerminal, RootSession},
     drivers::{
         durable_home::{open_dir, DurableHome, StoreOpenError},
         kept_rejoin::{masks, settle_launch, Decline, Rule},
@@ -71,6 +71,21 @@ pub(super) struct Identity {
     pub(super) history_bytes: usize,
     pub(super) history_sha256: String,
     pub(super) turns: u64,
+    #[serde(default)]
+    pub(super) boxed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) events_bytes: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) events_sha256: Option<String>,
+}
+
+impl Identity {
+    fn events(&self) -> Option<boxed::EventsPrefix<'_>> {
+        Some(boxed::EventsPrefix {
+            bytes_len: self.events_bytes?,
+            sha256: self.events_sha256.as_deref()?,
+        })
+    }
 }
 
 #[derive(Deserialize)]
@@ -134,7 +149,7 @@ impl Start {
         root: &DurableHome,
         id: String,
         auth: &Path,
-        config: &str,
+        config: Option<&str>,
     ) -> Result<Self, StoreError> {
         let cold = Self::cold(root, id)?;
         stage_kept_home(cold.lock().dir(), auth, config)?;
@@ -171,6 +186,7 @@ impl Start {
         match self {
             Self::Cold { .. } => None,
             Self::Rejoin { identity, .. } => Some(session::PreTurn {
+                events: identity.events(),
                 bytes_len: identity.history_bytes,
                 sha256: &identity.history_sha256,
             }),
@@ -208,30 +224,51 @@ impl TurnPlan {
     pub(super) fn plan(
         ctx: &LaunchContext<'_>,
         probe: bool,
-        isolated: &mcp::Isolated,
+        resumes: bool,
         workdir: &str,
         auth: &Path,
-        gate_config: &str,
+        gate_config: Option<&str>,
         new_id: impl FnOnce() -> String,
     ) -> Result<Self, launch::Error> {
-        match ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) {
-            Some(home) => Ok(Self::Kept(Box::new(KeptTurn::plan(
-                ctx,
-                home,
-                isolated,
-                workdir,
-                auth,
-                gate_config,
-                new_id,
-            )?))),
-            None => Ok(Self::Unretained {
+        let Some(home) = ctx.input.get(KEPT_SESSION_HOME).filter(|_| !probe) else {
+            return Ok(Self::Unretained {
                 decline: if ctx.session.is_some() {
-                    assessment(ctx, isolated, None::<()>)?.1.err()
+                    assessment(ctx, resumes, None::<()>)?.1.err()
                 } else {
                     None
                 },
-            }),
-        }
+            });
+        };
+        let path = home
+            .as_str()
+            .filter(|text| is_clean_transcript_path(text))
+            .map(Path::new)
+            .ok_or(launch::Error::Target)?;
+        let (transcript, standing) = assessment(ctx, resumes, Some(()))?;
+        let root = DurableHome::open_for_launch(path, launch::Error::Target)?;
+        root.check_site_for_launch(launch::Error::KeptSite)?;
+        let qualify = standing.is_ok();
+        let offered = ctx.session.map(|id| {
+            REJOIN.offer(ctx.input, standing)?;
+            open_offer(&root, id, ctx.input, workdir, auth, gate_config)
+        });
+        let cold_id = new_id();
+        let (start, refusal) = match offered.transpose() {
+            Ok(Some(start)) => (start, None),
+            declined => (
+                Start::cold_staged(&root, cold_id.clone(), auth, gate_config)?,
+                declined.err(),
+            ),
+        };
+        Ok(Self::Kept(Box::new(KeptTurn {
+            start,
+            transcript,
+            qualify,
+            version: None,
+            refusal,
+            root,
+            cold_id,
+        })))
     }
 
     pub(super) fn decline(&self) -> Option<&Decline> {
@@ -267,70 +304,31 @@ impl TurnPlan {
     }
 }
 
-impl KeptTurn {
-    fn plan(
-        ctx: &LaunchContext<'_>,
-        home: &Value,
-        isolated: &mcp::Isolated,
-        workdir: &str,
-        auth: &Path,
-        gate_config: &str,
-        new_id: impl FnOnce() -> String,
-    ) -> Result<Self, launch::Error> {
-        let path = home
-            .as_str()
-            .filter(|text| is_clean_transcript_path(text))
-            .map(Path::new)
-            .ok_or(launch::Error::Target)?;
-        let (transcript, standing) = assessment(ctx, isolated, Some(()))?;
-        let root = DurableHome::open_for_launch(path, launch::Error::Target)?;
-        root.check_site_for_launch(launch::Error::KeptSite)?;
-        let qualify = standing.is_ok();
-        let offered = ctx.session.map(|id| {
-            REJOIN.offer(ctx.input, standing)?;
-            open_offer(&root, id, ctx.input, workdir, auth, gate_config)
-        });
-        let cold_id = new_id();
-        let (start, refusal) = match offered.transpose() {
-            Ok(Some(start)) => (start, None),
-            declined => (
-                Start::cold_staged(&root, cold_id.clone(), auth, gate_config)?,
-                declined.err(),
-            ),
-        };
-        Ok(Self {
-            start,
-            transcript,
-            qualify,
-            version: None,
-            refusal,
-            root,
-            cold_id,
-        })
-    }
-}
-
 fn assessment<H>(
     ctx: &LaunchContext<'_>,
-    isolation: &mcp::Isolated,
+    resumes: bool,
     home: Option<H>,
 ) -> Result<(bool, Result<H, Decline>), launch::Error> {
     let transcript = DeclaredTranscriptKind::read_from(ctx.input)
         .map_err(|_| launch::Error::Declaration)?
         == Some(REJOIN.kind);
     let assessment = REJOIN
-        .assess(
-            ctx.input,
-            transcript,
-            isolation.resumes_sealed(PROVIDER, REJOIN.standing.1),
-            home,
-        )
+        .assess(ctx.input, transcript, resumes, home)
         .map_err(|_| launch::Error::Declaration)?;
     Ok((transcript, assessment))
 }
 
-fn check_offer_identity(identity: &Identity, id: &str, workdir: &str) -> Result<(), Decline> {
-    if identity.session_id != id
+fn check_offer_identity(
+    identity: &Identity,
+    id: &str,
+    workdir: &str,
+    boxed: bool,
+) -> Result<(), Decline> {
+    if identity.boxed != boxed
+        || identity.events_bytes.is_some() != boxed
+        || identity.events_sha256.is_some() != boxed
+        || identity.events_bytes == Some(0)
+        || identity.session_id != id
         || identity.turns == 0
         || identity.history_bytes == 0
         || identity.history_sha256.len() != 64
@@ -352,7 +350,7 @@ fn open_offer(
     input: &Value,
     workdir: &str,
     auth: &Path,
-    gate_config: &str,
+    gate_config: Option<&str>,
 ) -> Result<Start, Decline> {
     let target = Target::from_input(input).map_err(Decline::instance_changed)?;
     if target.provider_id != id || !is_grok_session_id(id) || target.persistence_locator != id {
@@ -364,13 +362,18 @@ fn open_offer(
         .map_err(|error| Decline::instance_changed(StoreError::Open(error)))?;
     let lock = StoreLock::acquire(dir).map_err(Decline::instance_changed)?;
     let identity = read_identity_in(&lock).map_err(Decline::instance_changed)?;
-    check_offer_identity(&identity, id, workdir)?;
-    let bytes = session::read_history_bytes(&home, id)
+    check_offer_identity(&identity, id, workdir, gate_config.is_none())?;
+    let (path, bytes) = session::read_history_bytes(&home, id)
         .map_err(|_| Decline::instance_changed(StoreError::HistoryChanged))?;
     if bytes.len() != identity.history_bytes
         || session::sha256_hex(&bytes) != identity.history_sha256
     {
         return Err(Decline::instance_changed(StoreError::HistoryChanged));
+    }
+    if let Some(prefix) = identity.events() {
+        prefix
+            .verify_offer(&path)
+            .map_err(Decline::instance_changed)?;
     }
     stage_kept_home(lock.dir(), auth, gate_config).map_err(Decline::instance_changed)?;
     Ok(Start::Rejoin {
@@ -404,7 +407,7 @@ fn write_private_file(dir: &File, name: &str, bytes: &[u8]) -> Result<(), StoreE
     let fd = openat(
         dir,
         name,
-        OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::RUSR | Mode::WUSR,
     )
     .map_err(io::Error::from)?;
@@ -420,7 +423,12 @@ fn write_identity_in(lock: &StoreLock, identity: &Identity) -> Result<(), StoreE
     if bytes.len() as u64 > IDENTITY_LIMIT {
         return Err(StoreError::IdentityTooLarge);
     }
-    write_private_file(lock.dir(), IDENTITY_FILE, &bytes)
+    let dir = lock.dir();
+    let pending = ".brokkr-identity.tmp";
+    write_private_file(dir, pending, &bytes)?;
+    renameat(dir, pending, dir, IDENTITY_FILE).map_err(io::Error::from)?;
+    dir.sync_all()?;
+    Ok(())
 }
 
 fn scrub_dir(dir: &File, keep: &[&[u8]]) -> Result<(), StoreError> {
@@ -460,29 +468,44 @@ fn verify_sessions_dir(grok: &File) -> Result<(), StoreError> {
     }
 }
 
-/// Scrub `$HOME` and `$HOME/.grok` to the strict Brokkr allowlist, then stage
-/// `.grok/auth.json` (symlink) and `.grok/config.toml` (0600 regular file)
-/// without following symlinks on `.grok`, `.grok/sessions`, or `config.toml`.
-pub(super) fn stage_kept_home(dir: &File, auth: &Path, config: &str) -> Result<(), StoreError> {
-    scrub_dir(dir, &[IDENTITY_FILE.as_bytes(), b".grok"])?;
+fn ensure_grok_dir(dir: &File) -> Result<File, StoreError> {
     match mkdirat(dir, ".grok", Mode::RWXU) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::EXIST) => {}
+        Ok(()) | Err(rustix::io::Errno::EXIST) => {}
         Err(error) => return Err(io::Error::from(error).into()),
     }
-    let grok = open_dir(dir, ".grok")?;
-    match statat(&grok, "auth.json", AtFlags::SYMLINK_NOFOLLOW) {
+    open_dir(dir, ".grok").map_err(StoreError::from)
+}
+
+fn clear_auth_symlink(grok: &File) -> Result<(), StoreError> {
+    match statat(grok, "auth.json", AtFlags::SYMLINK_NOFOLLOW) {
         Ok(meta) if FileType::from_raw_mode(meta.st_mode) == FileType::Symlink => {
-            unlinkat(&grok, "auth.json", AtFlags::empty()).map_err(io::Error::from)?;
+            unlinkat(grok, "auth.json", AtFlags::empty()).map_err(io::Error::from)?;
+            Ok(())
         }
-        Ok(_) => return Err(StoreError::AuthNotSymlink),
-        Err(rustix::io::Errno::NOENT) => {}
-        Err(error) => return Err(io::Error::from(error).into()),
+        Ok(_) => Err(StoreError::AuthNotSymlink),
+        Err(rustix::io::Errno::NOENT) => Ok(()),
+        Err(error) => Err(io::Error::from(error).into()),
     }
+}
+
+/// Scrub `$HOME` and `$HOME/.grok` to the strict Brokkr allowlist, then stage
+/// `.grok/auth.json` and, for native hands, `.grok/config.toml` (0600)
+/// without following symlinks on `.grok`, `.grok/sessions`, or `config.toml`.
+pub(super) fn stage_kept_home(
+    dir: &File,
+    auth: &Path,
+    config: Option<&str>,
+) -> Result<(), StoreError> {
+    scrub_dir(dir, &[IDENTITY_FILE.as_bytes(), b".grok"])?;
+    let grok = ensure_grok_dir(dir)?;
+    clear_auth_symlink(&grok)?;
     scrub_dir(&grok, &[b"sessions"])?;
     verify_sessions_dir(&grok)?;
     symlinkat(auth, &grok, "auth.json").map_err(io::Error::from)?;
-    write_private_file(&grok, "config.toml", config.as_bytes())
+    if let Some(config) = config {
+        write_private_file(&grok, "config.toml", config.as_bytes())?;
+    }
+    Ok(())
 }
 
 pub(super) fn publish(
@@ -532,6 +555,9 @@ pub(super) fn publish(
         let next = Identity {
             session_id: session_id.to_owned(),
             cwd: cwd.to_owned(),
+            boxed: proof.events.is_some(),
+            events_bytes: proof.events.as_ref().map(|events| events.bytes_len),
+            events_sha256: proof.events.as_ref().map(|events| events.sha256.clone()),
             history_bytes: proof.bytes_len,
             history_sha256: proof.sha256.clone(),
             turns,

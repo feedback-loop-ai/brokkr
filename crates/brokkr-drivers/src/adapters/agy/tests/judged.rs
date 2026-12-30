@@ -46,11 +46,7 @@ pub(super) fn driven_with(
     world.set(&bin);
     let input = world.input(None);
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", pin]));
-    let pinned = super::super::super::Pinned {
-        binary: &binary,
-        extra: &extra,
-        idempotency_key: None,
-    };
+    let pinned = super::super::super::Pinned::of(&binary, &extra);
     let mut rows = Vec::new();
     let turn = drive(
         pinned,
@@ -373,11 +369,7 @@ fn drive_on(bin: &Path, input: &Value, bindings: &[secret::BoundSecret]) -> Resu
 /// What `then` makes of a seat of `bin` pinned to [`FLASH`].
 fn pinned_on<T>(bin: &Path, then: impl FnOnce(super::super::super::Pinned<'_>) -> T) -> T {
     let (binary, extra) = (bin.to_string_lossy(), argv(&["--model", FLASH]));
-    then(super::super::super::Pinned {
-        binary: &binary,
-        extra: &extra,
-        idempotency_key: None,
-    })
+    then(super::super::super::Pinned::of(&binary, &extra))
 }
 
 /// One launch is one turn, and a known row that does not type fails it; an

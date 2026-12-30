@@ -299,6 +299,14 @@ fn a_late_event_that_names_no_attempt_ends_concluded_beneath() {
     assert_eq!(events.last().unwrap().event_type, EventType::RunStopped);
 }
 
+fn run_with_pending_stop() -> (tempfile::TempDir, Engine, Box<dyn FnOnce()>) {
+    let dir = tempfile::tempdir().unwrap();
+    let run_id = journaled(dir.path(), Vec::new());
+    let engine = resumed(dir.path(), &run_id);
+    let stop = operator_stop(dir.path(), &run_id);
+    (dir, engine, stop)
+}
+
 /// A step the engine decides between effects: an operator's stop is
 /// accepted after the engine folded `Cursor::Start` and before it enters
 /// the phase. Unfenced, `phase/entered` landed at `Cursor::Stop` and the
@@ -306,11 +314,8 @@ fn a_late_event_that_names_no_attempt_ends_concluded_beneath() {
 /// the run on the next drive.
 #[test]
 fn a_step_between_effects_does_not_land_over_an_operator_stop() {
-    let dir = tempfile::tempdir().unwrap();
-    let run_id = journaled(dir.path(), Vec::new());
-    let mut engine = resumed(dir.path(), &run_id);
-
-    after_the_fold(operator_stop(dir.path(), &run_id));
+    let (_dir, mut engine, stop) = run_with_pending_stop();
+    after_the_fold(stop);
     let error = engine.drive().unwrap_err();
 
     let events = refused(&engine, error, 1, 3);
@@ -413,7 +418,7 @@ fn a_refused_start_discards_its_gate_observation() {
     engine.store.hold_probe(&hold, now).unwrap();
     engine.heads = heads::HeadReads::scripted(&["gate-head"]);
     let _ = engine.begin_effect_span(true, false, false);
-    engine.covering = Some(verdict::Covering::of(false));
+    engine.attempt.covering = Some(verdict::Covering::of(false));
 
     let effect_id = "effect-1";
     let attempt_id = "attempt-1";
@@ -422,7 +427,10 @@ fn a_refused_start_discards_its_gate_observation() {
     assert!(!engine
         .start_admitted(started, attempt_id, &launched)
         .unwrap());
-    assert_eq!(engine.covering, None, "the refused start kept covering");
+    assert_eq!(
+        engine.attempt.covering, None,
+        "the refused start kept covering"
+    );
     engine
         .finish_gate_head_check(heads::Span::Effect, effect_id, None)
         .unwrap();
@@ -431,4 +439,26 @@ fn a_refused_start_discards_its_gate_observation() {
         None,
         "the refused start left the effect span armed"
     );
+}
+
+#[test]
+fn a_stop_that_takes_the_start_head_discards_the_armed_gate() {
+    let (_dir, mut engine, stop) = run_with_pending_stop();
+    let work = engine.bundle.seats.get_mut("work").unwrap();
+    work.gate = crate::bundle::GateAssessment::AllGate;
+    work.gate_read = Some(serde_json::from_value(json!({"mode": "delta"})).unwrap());
+
+    before_the_start(stop);
+    let error = engine.drive().unwrap_err();
+    let events = refused(&engine, error, 3, 5);
+    assert_eq!(events[2].payload["gate_read"]["mode"], "full");
+    assert_eq!(events[4].event_type, EventType::OperatorAccepted);
+    assert!(engine.attempt.active_gate_read.is_none());
+    assert_eq!(engine.attempt.covering, None);
+    assert!(!engine.attempt.spans.is_effect_armed());
+
+    assert_eq!(engine.drive().unwrap().state.run, Run::Stopped);
+    let stopped = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(stopped.len(), 6);
+    assert_eq!(stopped[5].event_type, EventType::RunStopped);
 }

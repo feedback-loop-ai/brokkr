@@ -73,3 +73,50 @@ access. Native read tools of an unboxed seat can reach that database.
   for credentials).
 - `deny.toml` lists `brokkr-drivers` as a `rusqlite` wrapper for this
   single credential-staging role only.
+
+## Addendum 2026-12-27 — Private seat state service (#1814)
+
+Status: proposed
+
+The CLI supplies `OpenCodeSeatState` from `brokkr-provider-io` through
+`DriverServices`. The two operations share a service boundary with the
+OpenCode process (decision 0071 ruling 2). Preparation stages the single
+active credential under the driver's private directory lease. Completion
+reads the entire rotation history at each live checkpoint and before the
+final result. The driver owns validation, masking, continuity checks and
+cleanup. Neither a database connection nor SQL crosses this boundary.
+
+Preparation must leave a readable SQLite header with a fresh generation
+in `user_version` and `application_id`. The driver checks continuity before
+the version probe and again before the turn. An invalid staged database
+refuses the launch before any harness child starts.
+
+A boxed Google AI Ultra launch or driver probe without the service refuses
+before credential lookup with `opencode google-ai-plan requires an OpenCode seat state service`.
+Other routes and harnesses require no OpenCode service. The standalone
+conformance probe continues to exclude OpenCode.
+
+## Addendum 2026-12-28 — Staged identity at spawn (#1814)
+
+Status: proposed
+
+Only a regular file with both generation words nonzero can establish
+the staged identity. If the identity check fails, the driver refuses
+without asking the service to reopen the path. The version probe and
+the turn each use the mask from their last successful verification.
+A violation during that verification prevents the child from starting.
+
+## Addendum 2026-12-28 — Staged credentials at export and probe (#1814)
+
+Status: proposed
+
+OpenCode verifies the staged database again before each session export.
+The driver and the SQLite service both require a regular database file
+and reject symlinks or other nonregular files at its journal, WAL and
+shared-memory paths. SQLite can block on a writerless journal even for
+a read-only connection.
+
+Before any live version probe, the driver verifies its staged credentials
+and supplies the same mask to the probe. This includes Pi's inherited
+environment and Vibe's isolated home. A failure keeps the driver's own
+refusal and prevents the probe from starting.

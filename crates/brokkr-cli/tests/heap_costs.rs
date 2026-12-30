@@ -144,7 +144,7 @@ fn journal(dir: &Path, name: &str, events: usize, each: usize) -> PathBuf {
     generate(&store, &fleet(NOW, beside as u64, Width::Narrow)).unwrap();
     for run in RUNS {
         let origin = dir.join(format!("{run}.ndjson"));
-        let adopted = store.import_run(&exported(run, each), &json!({}), &origin);
+        let adopted = store.import_run(&exported(run, each), &Default::default(), &origin);
         assert_eq!(adopted.unwrap().events, each, "{run} is adopted whole");
     }
     eprintln!("{name}: {events} events in {:?}", started.elapsed());
